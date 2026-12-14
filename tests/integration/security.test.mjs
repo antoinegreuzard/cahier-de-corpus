@@ -148,7 +148,9 @@ test("login throttling rejects repeated guesses but preserves valid keys behind 
 test("session and admin request limits precede storage and parsing without blocking logout or key-authenticated maintenance", async (t) => {
   const sessions = new Map();
   const lookup = t.mock.method(sessions, "get");
-  const { request, headers } = await fixture(t, { sessionStore: sessions });
+  const { request, post, token, headers } = await fixture(t, {
+    sessionStore: sessions,
+  });
   let now = Date.now();
   t.mock.method(Date, "now", () => now);
   const cookie = "maria_session=" + randomBytes(32).toString("hex");
@@ -160,7 +162,20 @@ test("session and admin request limits precede storage and parsing without block
     assert.equal(response.status, 200);
     assert.deepEqual(await response.json(), { authenticated: false });
   }
+  const limitedProbe = await sessionProbe();
+  assert.equal(limitedProbe.status, 429);
+  assert.equal(limitedProbe.headers.get("retry-after"), "60");
   assert.equal(lookup.mock.callCount(), 60);
+
+  for (let i = 0; i < 120; i++) {
+    const response = await post(
+      "/api/session",
+      { token },
+      { "content-type": "application/json" },
+    );
+    assert.equal(response.status, 200);
+    await response.body?.cancel();
+  }
 
   const limited = await request("/api/session", {
     method: "POST",
@@ -197,6 +212,42 @@ test("session and admin request limits precede storage and parsing without block
 
   now += 60_000;
   assert.equal((await sessionProbe()).status, 200);
+});
+
+test("a cookie-authenticated administrator can import all 1,000 records in one window", async (t) => {
+  const { post, store, token, viewerToken } = await fixture(t);
+  const now = Date.now();
+  t.mock.method(Date, "now", () => now);
+  const json = { "content-type": "application/json" };
+  const cookieFor = async (key) => {
+    const login = await post("/api/session", { token: key }, json);
+    assert.equal(login.status, 200);
+    return login.headers.getSetCookie()[0].split(";")[0];
+  };
+
+  const cookie = await cookieFor(token);
+  for (let i = 0; i < 1_000; i++) {
+    const imported = await post(
+      "/api/admin/import",
+      {
+        documents: [{ ...record, sourceKey: `manifest/${i}.md` }],
+        historical: true,
+      },
+      { ...json, cookie },
+    );
+    assert.equal(imported.status, 200, `manifest record ${i + 1}`);
+    await imported.body?.cancel();
+  }
+  assert.equal(store.pendingCount(), 1_000);
+
+  const reader = await cookieFor(viewerToken);
+  const denied = await post(
+    "/api/admin/import",
+    { documents: [record] },
+    { ...json, cookie: reader },
+  );
+  assert.equal(denied.status, 401);
+  assert.equal(store.pendingCount(), 1_000);
 });
 
 test("concurrent imports and publications create only one immutable version and one publication", async (t) => {

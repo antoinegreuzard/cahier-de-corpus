@@ -95,8 +95,11 @@ export function createApp({
   const sessions = sessionStore || new Map<string, Session>();
   const readers = new ReaderAccess(store.db, accountLogin?.email);
   const allowFailedLogin = loginLimit();
-  const allowSessionRequest = requestLimit(60);
+  const allowSessionProbe = requestLimit(60);
+  const allowSessionLogin = requestLimit(120);
   const allowAdminRequest = requestLimit(120);
+  // One browser manifest can send a request for each of its 1,000 records.
+  const allowImportRequest = requestLimit(1_200);
   const hasAdminKey = (req: Request) =>
     equal(req.get("authorization")?.replace(/^Bearer /, ""), token);
   let exporting = false;
@@ -119,7 +122,11 @@ export function createApp({
     if (sessionRequest && req.method === "DELETE") return next();
     // Batch maintenance already presents the admin key and needs no session lookup.
     if (!sessionRequest && hasAdminKey(req)) return next();
-    const allow = sessionRequest ? allowSessionRequest : allowAdminRequest;
+    let allow = allowAdminRequest;
+    if (sessionRequest)
+      allow = req.method === "POST" ? allowSessionLogin : allowSessionProbe;
+    else if (req.method === "POST" && path === "/api/admin/import")
+      allow = allowImportRequest;
     if (!allow(clientAddress(req))) return tooManyRequests(res);
     next();
   });
