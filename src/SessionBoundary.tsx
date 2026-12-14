@@ -8,8 +8,8 @@ import { Shell } from "./Shell.tsx";
 export function LegacyNavigation() {
   useEffect(() => {
     const convert = () => {
-      const url = legacyLocation(location.hash);
-      if (url) location.replace(url);
+      const path = legacyLocation(location.hash);
+      if (path) location.replace(location.origin + path);
     };
     convert();
     addEventListener("hashchange", convert);

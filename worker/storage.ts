@@ -51,6 +51,8 @@ export function durableSessions(
   db.exec(
     "CREATE TABLE IF NOT EXISTS reader_sessions (id TEXT PRIMARY KEY, epoch TEXT NOT NULL, grant_id TEXT NOT NULL, expiry INTEGER NOT NULL)",
   );
+  // Session IDs come from crypto.randomBytes(32). The epoch incorporates the
+  // service keys so rotating them invalidates sessions at the next lookup.
   const digest = (value: string) =>
     createHash("sha256").update(value).digest("hex");
   const epoch = digest(credentialEpoch);

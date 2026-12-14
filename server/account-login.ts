@@ -3,6 +3,7 @@ import type { Database } from "./database.ts";
 import { createHash, randomBytes } from "node:crypto";
 import * as oauth from "oauth4webapi";
 import { oauthState } from "./oauth-state.ts";
+import { requestLimit } from "./login-limit.ts";
 import type { ReaderAccess } from "./reader-access.ts";
 
 type Provider = "github" | "google";
@@ -57,6 +58,8 @@ const endpoints = new Set([
   "https://api.github.com/user",
   "https://api.github.com/user/emails",
 ]);
+// Lookup digests cover random browser bindings and OAuth replay identifiers.
+// Keep their representation compatible with states created before an upgrade.
 const hash = (value: string) =>
   createHash("sha256").update(value).digest("hex");
 export const requestCookie = (req: Request, name: string) =>
@@ -79,7 +82,7 @@ export function mountAccountLogin(
     db,
     config,
     publicOrigin,
-    secureCookies,
+    clientAddress,
     issueSession,
     readers,
     stateSecret,
@@ -88,7 +91,7 @@ export function mountAccountLogin(
     db: Database;
     config?: AccountLogin;
     publicOrigin?: string;
-    secureCookies: boolean;
+    clientAddress: (request: Request) => string;
     issueSession: (req: Request, res: Response, grantId?: string) => void;
     readers: ReaderAccess;
     stateSecret: string;
@@ -115,12 +118,9 @@ export function mountAccountLogin(
   db.exec(
     "CREATE TABLE IF NOT EXISTS oauth_consumed_states (state TEXT PRIMARY KEY, expires INTEGER NOT NULL)",
   );
-  const cookieOptions = {
-    httpOnly: true,
-    sameSite: "lax" as const,
-    secure: secureCookies,
-    path: "/api/auth",
-  };
+  const callbackWindowMs = 60_000;
+  const allowCallback = requestLimit(12, callbackWindowMs);
+  const cookiePath = "/api/auth";
   const safeFetch: typeof fetch = async (input, options) => {
     if (!endpoints.has(String(input)))
       throw new Error("Endpoint OAuth refusé.");
@@ -161,7 +161,13 @@ export function mountAccountLogin(
       binding: hash(binding),
       expires: Date.now() + 600000,
     });
-    res.cookie("maria_oauth", binding, { ...cookieOptions, maxAge: 600000 });
+    res.cookie("maria_oauth", binding, {
+      httpOnly: true,
+      secure: true,
+      sameSite: "lax",
+      path: cookiePath,
+      maxAge: 600000,
+    });
     // The challenge calculation is asynchronous; Express propagates rejections.
     return oauth.calculatePKCECodeChallenge(verifier).then((challenge) => {
       const url = new URL(servers[provider].authorization_endpoint!);
@@ -182,7 +188,19 @@ export function mountAccountLogin(
   });
 
   app.get("/api/auth/:provider/callback", async (req, res) => {
-    res.clearCookie("maria_oauth", cookieOptions);
+    if (!allowCallback(clientAddress(req)))
+      return res
+        .set("Retry-After", String(callbackWindowMs / 1000))
+        .status(429)
+        .json({
+          error: "Trop de tentatives de connexion. Réessayez plus tard.",
+        });
+    res.clearCookie("maria_oauth", {
+      httpOnly: true,
+      secure: true,
+      sameSite: "lax",
+      path: cookiePath,
+    });
     try {
       const name = String(req.params.provider),
         credential = credentials(name);

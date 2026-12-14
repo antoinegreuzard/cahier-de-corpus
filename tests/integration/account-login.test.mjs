@@ -189,6 +189,29 @@ for (const provider of ["github", "google"]) {
   });
 }
 
+test("OAuth cookies remain secure and callback limits apply per client before provider calls", async (t) => {
+  let client = "192.0.2.1";
+  const f = await fixture(t, {
+    app: { secureCookies: false, clientAddress: () => client },
+  });
+  const login = await f.start(); // Verifies HttpOnly, Secure and SameSite=Lax.
+  for (let attempt = 0; attempt < 12; attempt++)
+    assert.equal((await f.get("/api/auth/github/callback")).status, 302);
+
+  const blocked = await f.callback(login);
+  assert.equal(blocked.status, 429);
+  assert.equal(blocked.headers.get("retry-after"), "60");
+  assert.equal(f.remote.calls.length, 0);
+
+  client = "192.0.2.2";
+  const completed = await f.callback(login);
+  assert.equal(completed.status, 200);
+  const cleared = completed.headers
+    .getSetCookie()
+    .find((cookie) => cookie.startsWith("maria_oauth="));
+  assert.match(cleared, /Path=\/api\/auth.*HttpOnly.*Secure.*SameSite=Lax/);
+});
+
 test("OAuth refuses missing, mismatched, expired, denied and duplicate state before contacting providers", async (t) => {
   const f = await fixture(t);
   const login = await f.start();
