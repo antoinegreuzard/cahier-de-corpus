@@ -1,0 +1,76 @@
+import { Miniflare, convertV4MiniflareOptions } from "miniflare";
+import { randomBytes } from "node:crypto";
+import { readFileSync } from "node:fs";
+
+/** @param {{port?: number, persistence?: string, admin?: string, reader?: string, oauth?: Record<string, string>, probe?: boolean, coverage?: boolean, r2?: boolean, outboundService?: (request: Request) => Promise<Response>}} [options] */
+export function createCloud({
+  port,
+  persistence,
+  admin = randomBytes(32).toString("hex"),
+  reader = randomBytes(32).toString("hex"),
+  oauth = {},
+  outboundService,
+  probe = false,
+  r2 = false,
+  coverage = process.env.MARIA_WORKER_COVERAGE === "true",
+} = {}) {
+  const bundle = coverage
+    ? ".local/coverage-worker/index.js"
+    : ".local/worker-bundle/index.js";
+  const options = convertV4MiniflareOptions({
+    name: "lettre-maria",
+    modules: true,
+    ...(coverage ? { inspectorPort: 0, inspectorHost: "127.0.0.1" } : {}),
+    ...(probe
+      ? {
+          script: readFileSync(bundle, "utf8").replace(
+            "  async corpusOperation(operation, args) {",
+            `  async readingDiagnostics() { await this.ready; return { databaseBytes: this.ctx.storage.sql.databaseSize, metrics: this.store.db.metrics(), alarm: await this.ctx.storage.getAlarm() }; }
+  async readingHistoryProbe() { await this.ready; const sql=this.ctx.storage.sql, current=this.store.getSetting('corpusPublished'); this.ctx.storage.transactionSync(()=>{for(let i=0;i<100;i++){const id='probe-history-'+i; sql.exec("INSERT INTO corpus_runs(id,manifest_hash,state,created_at) VALUES(?,?,'published','2026-01-01T00:00:00Z')",id,id);sql.exec("INSERT INTO corpus_entries(run_id,library_id,path,metadata,fingerprint,sha256,version) SELECT ?,library_id,path,metadata,fingerprint,sha256,version FROM corpus_entries WHERE run_id=?",id,current);}}); }
+  async corpusOperation(operation, args) {`,
+          ),
+        }
+      : { scriptPath: bundle }),
+    compatibilityDate: "2026-10-24",
+    compatibilityFlags: ["nodejs_compat", "global_fetch_strictly_public"],
+    kvNamespaces: ["OAUTH_KV"],
+    ...(r2 ? { r2Buckets: ["CORPUS_R2"] } : {}),
+    bindings: {
+      MARIA_ADMIN_TOKEN: admin,
+      MARIA_VIEWER_TOKEN: reader,
+      SECURE_COOKIES: "false",
+      PUBLIC_APP_ORIGIN: "https://maria.example.test",
+      ...oauth,
+    },
+    durableObjects: { ARCHIVE: { className: "MariaArchive", useSQLite: true } },
+    assets: {
+      directory: "public",
+      binding: "ASSETS",
+      run_worker_first: true,
+      routerConfig: { has_user_worker: true },
+    },
+    cf: false,
+    ...(outboundService ? { outboundService } : {}),
+    ...(port ? { port, host: "127.0.0.1" } : {}),
+  });
+  if (persistence) options.resourcePersistencePath = persistence;
+  options.telemetry = { enabled: false };
+  options.unsafeInspectDurableObjects = true;
+  const mf = new Miniflare(options);
+  if (coverage) {
+    const dispose = mf.dispose.bind(mf);
+    let disposed = false;
+    mf.dispose = async () => {
+      if (disposed) return;
+      disposed = true;
+      try {
+        const { collectWorker } =
+          await import("../../scripts/test-coverage/worker.mjs");
+        await collectWorker(mf);
+      } finally {
+        await dispose();
+      }
+    };
+  }
+  return { mf, admin, reader };
+}

@@ -1,0 +1,115 @@
+:root {
+  color-scheme: light;
+  font-family: system-ui, sans-serif;
+  color: #25312f;
+  background: #f6f3eb;
+}
+body {
+  margin: 0;
+  padding: 2rem 1rem;
+}
+main {
+  max-width: 42rem;
+  margin: 5vh auto;
+  line-height: 1.65;
+}
+h1 {
+  font-family: Georgia, serif;
+  line-height: 1.2;
+  font-weight: 400;
+}
+a {
+  color: #285f55;
+}
+button {
+  font: inherit;
+  padding: 0.65rem 1rem;
+  margin: 0.5rem 0.5rem 0.5rem 0;
+  border: 1px solid #285f55;
+  border-radius: 0.3rem;
+  cursor: pointer;
+  color: #285f55;
+  background: white;
+}
+button[value="approve"] {
+  color: white;
+  background: #285f55;
+}
+:focus-visible {
+  outline: 3px solid #b38743;
+  outline-offset: 3px;
+}
+
+/* OAuth return only: Work consent shares this stylesheet. */
+.connection-return {
+  min-height: 100svh;
+  box-sizing: border-box;
+  display: grid;
+  place-items: center;
+  background: #f7f6f1;
+  color: #30362c;
+}
+.connection-return .connection-card {
+  box-sizing: border-box;
+  width: min(100%, 30rem);
+  margin: 0;
+  padding: clamp(1.5rem, 5vw, 3rem);
+  border: 1px solid #ddded2;
+  border-radius: 0.65rem;
+  background: #fdfcf8;
+}
+.connection-brand {
+  display: flex;
+  align-items: center;
+  gap: 0.8rem;
+  margin: 0 0 2rem;
+  font-weight: 600;
+}
+.connection-brand span {
+  font:
+    italic 2.2rem Georgia,
+    serif;
+  color: #586646;
+}
+.connection-confirmation {
+  color: #586646;
+  font-size: 0.85rem;
+  margin: 0 0 0.5rem;
+}
+.connection-return h1 {
+  font-size: clamp(1.65rem, 6vw, 2rem);
+  margin: 0 0 0.8rem;
+}
+.connection-progress {
+  color: #62695b;
+  display: flex;
+  gap: 0.65rem;
+  align-items: center;
+  margin: 0 0 1.5rem;
+}
+.connection-progress span {
+  width: 0.8rem;
+  height: 0.8rem;
+  flex-shrink: 0;
+  border: 2px solid #ddded2;
+  border-top-color: #586646;
+  border-radius: 50%;
+  animation: connection-spin 0.9s linear infinite;
+}
+.connection-return .connection-fallback {
+  color: #465537;
+  display: inline-flex;
+  align-items: center;
+  min-height: 44px;
+  text-underline-offset: 0.25em;
+}
+@keyframes connection-spin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .connection-progress span {
+    animation: none;
+  }
+}

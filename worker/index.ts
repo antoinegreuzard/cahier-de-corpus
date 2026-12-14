@@ -1,0 +1,686 @@
+import type { ErrorRequestHandler } from "express";
+import type { Store } from "../server/archive.ts";
+import { DurableObject } from "cloudflare:workers";
+import { handleAsNodeRequest } from "cloudflare:node";
+import { createServer } from "node:http";
+import { isIP } from "node:net";
+import { createStore } from "../server/archive.ts";
+import { createApp } from "../server/app.ts";
+import {
+  accountLoginConfig,
+  type AccountEnvironment,
+} from "../server/account-login.ts";
+import { nextPublication, tick } from "../server/schedule.ts";
+import { durableDatabase, durableSessions } from "./storage.ts";
+import type { SessionStore } from "../shared/types.ts";
+import {
+  parseLibraryScope,
+  type LibraryScope,
+} from "../scripts/library-sync/scope.ts";
+import {
+  libraryTransfer,
+  readLibraryBundle,
+  TransferError,
+} from "../server/library-transfer.ts";
+import { connectionEpoch, connectionRoute } from "./connection.ts";
+import {
+  createCorpus,
+  CORPUS_MANIFEST_LIMIT,
+  parseCorpusManifest,
+  requireCorpus,
+} from "../server/corpus.ts";
+import { readManifest, receiveCorpusFile } from "./corpus-transfer.ts";
+import { readCorpusPack, PACK_LIMIT } from "../server/corpus-pack.ts";
+import { downloadWorkFile } from "../server/work-file.ts";
+import {
+  isDailyCorpusQuota,
+  transferFailure,
+} from "../server/transfer-failure.ts";
+import { blobKey } from "../server/corpus-blobs.ts";
+import {
+  createCorpusBlobs,
+  type WritableCorpusBlobs,
+  type StagedCorpusBlob,
+} from "../server/corpus-storage.ts";
+import { createCorpusRetention } from "../server/corpus-retention.ts";
+import { contentIndex, type ContentIndex } from "../server/content-index.ts";
+
+import { PREVIEW_BYTES, previewOrigin } from "../shared/preview.ts";
+import { seedPreview } from "../server/preview-fixtures.ts";
+import {
+  CORPUS_R2_BATCHES_PER_RUN,
+  createCorpusR2Rollout,
+  type CorpusR2Rollout,
+} from "./corpus-r2-rollout.ts";
+import {
+  corpusR2WorkflowRun,
+  type CorpusR2GitHubEnvironment,
+} from "./corpus-r2-oidc.ts";
+
+type RetentionEnvironment = Env & {
+  CORPUS_RETENTION_TRIGGER_PERCENT?: string;
+  CORPUS_RETENTION_TARGET_PERCENT?: string;
+  CORPUS_R2?: R2Bucket;
+  CORPUS_R2_SETTINGS?: string;
+  MARIA_CORPUS_FOLDER_ID?: string;
+  MARIA_LIBRARY_SCOPE?: string;
+};
+
+export class MariaArchive extends DurableObject<RetentionEnvironment> {
+  private ready: Promise<void>;
+  private store!: Store;
+  private port!: number;
+  private sessions!: SessionStore;
+  private library: {
+    transfers: ReturnType<typeof libraryTransfer>;
+    folderId: string;
+    scope: LibraryScope;
+  } | null = null;
+  private corpus!: ReturnType<typeof createCorpus>;
+  private corpusBlobs!: WritableCorpusBlobs;
+  private corpusRetention!: ReturnType<typeof createCorpusRetention>;
+  private reading!: ContentIndex;
+  private corpusR2: CorpusR2Rollout | null = null;
+  constructor(ctx: DurableObjectState, env: RetentionEnvironment) {
+    super(ctx, env);
+    this.ready = ctx.blockConcurrencyWhile(async () => {
+      const token = this.env.MARIA_ADMIN_TOKEN,
+        viewerToken = this.env.MARIA_VIEWER_TOKEN;
+      if (
+        !token ||
+        !viewerToken ||
+        token.length < 32 ||
+        viewerToken.length < 32 ||
+        token === viewerToken
+      )
+        throw new Error(
+          "Deux clés privées distinctes de 32 caractères minimum sont requises.",
+        );
+      const db = durableDatabase(ctx.storage);
+      this.store = createStore(db);
+      const preview = this.env.APP_ENV === "preview";
+      if (preview) previewOrigin(this.env.PUBLIC_APP_ORIGIN);
+      const accountLogin = preview
+        ? undefined
+        : accountLoginConfig(this.env as Env & AccountEnvironment);
+      this.sessions = durableSessions(
+        db,
+        token +
+          ":" +
+          viewerToken +
+          (accountLogin ? ":" + JSON.stringify(accountLogin) : ""),
+      );
+      const folderId = preview ? undefined : env.MARIA_CORPUS_FOLDER_ID;
+      if (
+        folderId &&
+        /^[a-f0-9]{32}$/.test(folderId) &&
+        env.MARIA_LIBRARY_SCOPE
+      ) {
+        const scope = parseLibraryScope(env.MARIA_LIBRARY_SCOPE);
+        this.library = {
+          transfers: libraryTransfer(this.store, scope),
+          folderId,
+          scope,
+        };
+      }
+      this.corpus = createCorpus(this.store, folderId);
+      this.corpusRetention = createCorpusRetention(
+        this.store,
+        () => ctx.storage.sql.databaseSize,
+        preview ? { files: PREVIEW_BYTES, database: PREVIEW_BYTES } : undefined,
+        {
+          background: !preview,
+          triggerPercent: Number(env.CORPUS_RETENTION_TRIGGER_PERCENT ?? 85),
+          targetPercent: Number(env.CORPUS_RETENTION_TARGET_PERCENT ?? 75),
+          databaseReserved: () => this.corpusBlobs.databaseReserved(),
+          protectR2Mirrors:
+            !preview &&
+            Boolean(
+              env.CORPUS_R2 ||
+              db
+                .prepare(
+                  "SELECT 1 FROM sqlite_schema WHERE name='corpus_r2_objects' AND type='table'",
+                )
+                .get(),
+            ),
+          protectReferenced: () =>
+            this.corpusR2?.preserveSqliteInventory() ?? false,
+          forecastExclusions: () =>
+            this.corpusR2 ? this.corpusR2.sqliteForecastExclusions() : [],
+        },
+      );
+      this.corpusBlobs = createCorpusBlobs(
+        db,
+        preview ? PREVIEW_BYTES : undefined,
+        () => ctx.storage.sql.databaseSize,
+        this.corpusRetention.makeRoom,
+        () => {
+          if (this.corpusRetention.wake()) ctx.waitUntil(this.schedule());
+        },
+      );
+      if (!preview) {
+        this.corpusR2 = createCorpusR2Rollout(
+          this.store,
+          this.corpusBlobs,
+          env.CORPUS_R2,
+          env.CORPUS_R2_SETTINGS,
+          () => ctx.waitUntil(this.schedule()),
+        );
+      }
+      const blobs = this.corpusR2 ?? this.corpusBlobs;
+      this.reading = contentIndex(
+        this.store,
+        { corpus: this.corpus, blobs, hasOriginal: this.corpusR2?.has },
+        () => ctx.storage.sql.databaseSize,
+      );
+      const app = createApp({
+        store: this.store,
+        token,
+        viewerToken,
+        privateMode: true,
+        clientAddress: (req) => req.get("x-maria-client-address") || "unknown",
+        publicOrigin: this.env.PUBLIC_APP_ORIGIN,
+        secureCookies: this.env.SECURE_COOKIES !== "false",
+        accountLogin,
+        sessionStore: this.sessions,
+        botId: {
+          required: this.env.MARIA_BOTID_REQUIRED === "true",
+          secret: (this.env as Env & { MARIA_BOTID_SECRET?: string })
+            .MARIA_BOTID_SECRET,
+        },
+        writeBudget: preview
+          ? { used: () => ctx.storage.sql.databaseSize, limit: PREVIEW_BYTES }
+          : undefined,
+        corpusAccess: {
+          reading: this.reading,
+          scheduleReading: () => this.schedule(),
+          corpus: this.corpus,
+          blobs,
+          storage: () => this.corpusRetention.status(this.corpusBlobs.pinned()),
+          r2Status: this.corpusR2?.snapshot,
+          r2Maintenance: this.corpusR2
+            ? async (action, runId) => {
+                const result = await this.corpusR2!.execute(action, runId);
+                await this.schedule();
+                return result;
+              }
+            : undefined,
+          beforePublish: this.corpusR2
+            ? async (runId) => {
+                requireCorpus(
+                  await this.corpusR2!.checkAvailability(runId),
+                  "CORPUS_R2_VERIFICATION_PENDING",
+                );
+              }
+            : undefined,
+          removeRootArchives: () =>
+            this.corpusRetention.removeRootArchives(this.corpusBlobs.pinned()),
+        },
+        zipLimits: {
+          archiveBytes: 10 * 1024 * 1024,
+          totalBytes: 20 * 1024 * 1024,
+        },
+      });
+      const errorHandler: ErrorRequestHandler = (error, req, res, _next) =>
+        res.status(error.status || 500).json({
+          error:
+            error.status === 413
+              ? "Lot trop volumineux."
+              : "La requête a échoué.",
+        });
+      app.use(errorHandler);
+      const server = createServer(app).listen(0);
+      const address = server.address();
+      if (!address || typeof address === "string")
+        throw new Error("Port HTTP Cloudflare indisponible.");
+      this.port = address.port;
+      if (preview) await seedPreview(this.store, this.corpus, this.corpusBlobs);
+      else {
+        this.corpusRetention.wake();
+        tick(this.store);
+        if (!this.corpusR2) this.corpus.publishDue();
+        await this.schedule();
+      }
+    });
+  }
+  async fetch(request: Request) {
+    await this.ready;
+    return handleAsNodeRequest(this.port, request);
+  }
+  async connectionIdentity(cookie: string) {
+    await this.ready;
+    const id = cookie
+      .split(";")
+      .map((c) => c.trim())
+      .find((c) => c.startsWith("maria_session="))
+      ?.slice("maria_session=".length);
+    const session = id ? this.sessions.get(id) : undefined;
+    return session?.role === "admin" && session.expiry > Date.now()
+      ? {
+          userId: this.store.getSetting("instanceId"),
+          epoch: connectionEpoch(this.env),
+        }
+      : null;
+  }
+  async connectionUserId() {
+    await this.ready;
+    return this.store.getSetting("instanceId");
+  }
+  async libraryStatus() {
+    await this.ready;
+    if (!this.library) return { error: "LIBRARY_SCOPE_NOT_CONFIGURED" };
+    try {
+      return this.library.transfers.status();
+    } catch (error) {
+      return {
+        error:
+          error instanceof TransferError ? error.code : "TRANSFER_UNAVAILABLE",
+      };
+    }
+  }
+  async libraryPreview(bytes: Uint8Array) {
+    await this.ready;
+    if (!this.library) return { error: "LIBRARY_SCOPE_NOT_CONFIGURED" };
+    const { transfers, folderId, scope } = this.library;
+    try {
+      return transfers.preview(
+        await readLibraryBundle(Buffer.from(bytes), folderId, scope),
+      );
+    } catch (error) {
+      return {
+        error:
+          error instanceof TransferError ? error.code : "TRANSFER_UNAVAILABLE",
+      };
+    }
+  }
+  async libraryApply(bytes: Uint8Array, proposalId: string) {
+    await this.ready;
+    if (!this.library) return { error: "LIBRARY_SCOPE_NOT_CONFIGURED" };
+    const { transfers, folderId, scope } = this.library;
+    try {
+      return transfers.apply(
+        await readLibraryBundle(Buffer.from(bytes), folderId, scope),
+        proposalId,
+      );
+    } catch (error) {
+      return {
+        error:
+          error instanceof TransferError ? error.code : "TRANSFER_UNAVAILABLE",
+      };
+    }
+  }
+  async publishDue() {
+    await this.ready;
+    if (this.env.APP_ENV === "preview") return null;
+    try {
+      const now = new Date();
+      const quotaUntil = this.corpusRetention.quotaUntil();
+      if (quotaUntil !== null && quotaUntil > now.getTime()) return null;
+      const publication = tick(this.store, now);
+      if (!this.corpusR2) this.corpus.publishDue(now);
+      else {
+        const pending = this.corpus.pending();
+        if (
+          pending &&
+          Date.parse(pending.releaseAt) <= now.getTime() &&
+          this.r2PublicationRetry() <= now.getTime()
+        ) {
+          try {
+            const available = await this.corpusR2.checkAvailability(
+              pending.runId,
+            );
+            if (available && this.corpus.pending()?.runId === pending.runId)
+              this.corpus.publishDue(now);
+            if (this.r2PublicationRetry())
+              this.store.setSetting("corpusR2PublicationRetry", "");
+          } catch (error) {
+            const code = transferFailure(error);
+            if (!code.startsWith("CORPUS_R2_")) throw error;
+            this.store.setSetting(
+              "corpusR2PublicationRetry",
+              String(now.getTime() + 5 * 60_000),
+            );
+            this.store.setSetting(
+              "corpusLastAttempt",
+              JSON.stringify({
+                at: now.toISOString(),
+                operation: "publish",
+                outcome: "failed",
+                code,
+              }),
+            );
+          }
+        }
+        const r2Cleanup = this.corpusR2.nextCleanup();
+        if (r2Cleanup !== null && r2Cleanup <= now.getTime())
+          await this.corpusR2.cleanup();
+      }
+      const cleanup = this.corpusRetention.next();
+      if (cleanup !== null && cleanup <= now.getTime())
+        this.corpusRetention.step(this.corpusBlobs.pinned(), now.getTime());
+      else await this.reading.step(now);
+      return publication;
+    } catch (error) {
+      const code = transferFailure(error);
+      if (!isDailyCorpusQuota(code)) throw error;
+      this.corpusRetention.pauseForQuota(code);
+      return null;
+    } finally {
+      await this.schedule();
+    }
+  }
+  private r2PublicationRetry() {
+    return this.corpusR2
+      ? Number(this.store.getSetting("corpusR2PublicationRetry") || 0)
+      : 0;
+  }
+  private async schedule() {
+    if (this.env.APP_ENV === "preview") {
+      await this.ctx.storage.deleteAlarm();
+      return;
+    }
+    const now = Date.now();
+    const quotaUntil = this.corpusRetention.quotaUntil();
+    if (quotaUntil !== null && quotaUntil > now) {
+      await this.ctx.storage.setAlarm(quotaUntil);
+      return;
+    }
+    const pending = this.corpus.pending();
+    await this.ctx.storage.setAlarm(
+      Math.min(
+        Date.parse(nextPublication(new Date(now))),
+        pending
+          ? Math.max(
+              now + 1000,
+              Date.parse(pending.releaseAt),
+              this.r2PublicationRetry(),
+            )
+          : Infinity,
+        this.reading.next() ?? Infinity,
+        this.corpusRetention.next() ?? Infinity,
+        this.corpusR2?.nextCleanup() ?? Infinity,
+      ),
+    );
+  }
+  async alarm() {
+    await this.publishDue();
+  }
+  async corpusR2CopyBatch(run: string, index = 1) {
+    await this.ready;
+    return (
+      this.corpusR2?.copyBatch(run, index) ?? {
+        status: "paused",
+        copied: 0,
+        bytes: 0,
+        reason: "CORPUS_R2_MIGRATION_NOT_READY",
+      }
+    );
+  }
+  async corpusOperation(operation: string, args: Record<string, unknown>) {
+    await this.ready;
+    if (this.env.APP_ENV === "preview")
+      return { error: "WORK_DISABLED_IN_PREVIEW" };
+    const folderId = this.env.MARIA_CORPUS_FOLDER_ID;
+    if (
+      this.env.APP_ENV === "production" &&
+      !/^[a-f0-9]{32}$/.test(folderId ?? "")
+    )
+      return { error: "CORPUS_FOLDER_NOT_CONFIGURED" };
+    const tracked = operation === "begin" || operation === "commit";
+    const previousAlarm = this.corpusRetention.next();
+    const at = new Date().toISOString();
+    const record = (outcome: string, code?: string) => {
+      if (tracked)
+        this.store.setSetting(
+          "corpusLastAttempt",
+          JSON.stringify({ at, operation, outcome, ...(code ? { code } : {}) }),
+        );
+    };
+    const finish = <T>(value: T) => {
+      record("success");
+      return value;
+    };
+    try {
+      record("running");
+      if (operation === "begin") {
+        const manifest = parseCorpusManifest(
+          await readManifest(String(args.url)),
+          folderId,
+        );
+        this.corpusRetention.makeRoom(
+          0,
+          3 * CORPUS_MANIFEST_LIMIT,
+          this.corpusBlobs.pinned(),
+        );
+        const started = this.corpus.begin(manifest);
+        if (started.run?.state === "staging")
+          this.corpusRetention.anticipate(started.run.id);
+        return finish({ ...started, storage: this.corpusRetention.progress() });
+      }
+      if (operation === "status")
+        return {
+          ...this.corpus.status(
+            args.runId ? String(args.runId) : undefined,
+            Number(args.offset) || 0,
+          ),
+          storage: this.corpusRetention.progress(),
+        };
+      if (operation === "file")
+        return await receiveCorpusFile(
+          this.corpus,
+          this.corpusR2?.writer(
+            String(args.libraryId),
+            blobKey(String(args.sha256)),
+          ) ?? this.corpusBlobs,
+          String(args.runId),
+          String(args.libraryId),
+          String(args.url),
+          args.metadataAfter,
+          String(args.sha256),
+        );
+      if (operation === "pack") {
+        const runId = String(args.runId);
+        const files = await readCorpusPack(
+          await downloadWorkFile(String(args.url), fetch, PACK_LIMIT),
+          this.corpus,
+          runId,
+        );
+        const targets = new Map<string, WritableCorpusBlobs>();
+        const groups = new Map<
+          WritableCorpusBlobs,
+          { key: string; bytes: number }[]
+        >();
+        for (const file of files) {
+          const key = blobKey(file.sha256);
+          const target =
+            this.corpusR2?.writer(file.libraryId, key) ?? this.corpusBlobs;
+          // A shared digest needs just one backend. Prefer R2 if either file is part of its pilot.
+          if (!targets.has(key) || target !== this.corpusBlobs)
+            targets.set(key, target);
+        }
+        for (const file of files) {
+          const key = blobKey(file.sha256);
+          const target = targets.get(key)!;
+          const group = groups.get(target) ?? [];
+          group.push({ key, bytes: file.data.length });
+          groups.set(target, group);
+        }
+        const releases = [...groups].map(([target, group]) =>
+          target.hold(group.map((file) => file.key)),
+        );
+        const staged = new Map<string, StagedCorpusBlob>();
+        try {
+          for (const [target, group] of groups) target.prepare(group);
+          for (const f of files)
+            if (!staged.has(f.sha256))
+              staged.set(
+                f.sha256,
+                await targets
+                  .get(blobKey(f.sha256))!
+                  .stage(
+                    blobKey(f.sha256),
+                    new Response(f.data).body!,
+                    f.data.length,
+                  ),
+              );
+          this.store.db.transaction(() => {
+            for (const blob of staged.values()) blob.commit();
+            for (const f of files)
+              this.corpus.received(
+                runId,
+                f.libraryId,
+                f.metadataAfter,
+                f.sha256,
+              );
+          });
+        } finally {
+          for (const blob of staged.values()) blob.dispose();
+          for (const release of releases) release();
+        }
+        return { received: files.length, runId };
+      }
+      if (operation === "commit") {
+        const runId = String(args.runId);
+        const receipt = this.corpus.commit(
+          runId,
+          await readManifest(String(args.url)),
+        );
+        // A complete batch finishing after 20:00 becomes eligible immediately.
+        await this.schedule();
+        return finish(receipt);
+      }
+      return { error: "INVALID_CORPUS_OPERATION" };
+    } catch (error) {
+      const code = transferFailure(error, "CORPUS_TRANSFER_UNAVAILABLE");
+      this.corpusRetention.pauseForQuota(code);
+      try {
+        record("failed", code);
+      } catch {
+        /* Quota failures must not hide the original error. */
+      }
+      return { error: code };
+    } finally {
+      if (previousAlarm !== this.corpusRetention.next()) {
+        await this.schedule().catch((error: unknown) => {
+          const code = transferFailure(error);
+          if (!isDailyCorpusQuota(code)) throw error;
+          this.corpusRetention.pauseForQuota(code);
+        });
+      }
+    }
+  }
+}
+
+function archive(env: Env) {
+  return env.ARCHIVE.get(env.ARCHIVE.idFromName("lettre-maria"));
+}
+export default {
+  async fetch(
+    request: Request,
+    env: Env & CorpusR2GitHubEnvironment,
+    ctx: ExecutionContext,
+  ) {
+    const pathname = new URL(request.url).pathname;
+    if (pathname === "/api/ops/corpus-r2-batch") {
+      const headers = { "Cache-Control": "no-store" };
+      if (env.APP_ENV !== "production")
+        return new Response(null, { status: 404, headers });
+      if (request.method !== "POST")
+        return new Response(null, {
+          status: 405,
+          headers: { ...headers, Allow: "POST" },
+        });
+      const run = await corpusR2WorkflowRun(request, env);
+      if (!run) return new Response(null, { status: 401, headers });
+      const index = Number(request.headers.get("x-maria-r2-batch") ?? "1");
+      if (
+        !Number.isInteger(index) ||
+        index < 1 ||
+        index > CORPUS_R2_BATCHES_PER_RUN
+      )
+        return new Response(null, { status: 400, headers });
+      try {
+        return Response.json(await archive(env).corpusR2CopyBatch(run, index), {
+          headers,
+        });
+      } catch (error) {
+        return Response.json(
+          {
+            status: "paused",
+            copied: 0,
+            bytes: 0,
+            reason: transferFailure(error, "CORPUS_R2_COPY_FAILED"),
+          },
+          { headers },
+        );
+      }
+    }
+    if (/^\/feed\.xml\/?$/.test(pathname))
+      return new Response(null, {
+        status: 410,
+        headers: {
+          "Cache-Control": "no-store",
+          "X-Content-Type-Options": "nosniff",
+        },
+      });
+    if (env.APP_ENV === "preview") {
+      try {
+        previewOrigin(env.PUBLIC_APP_ORIGIN);
+      } catch {
+        return new Response(null, { status: 503 });
+      }
+      if (!pathname.startsWith("/api/") || pathname.startsWith("/api/auth/"))
+        return new Response(null, { status: 404 });
+    } else {
+      const connection = await connectionRoute(request, env, ctx);
+      if (connection) return connection;
+    }
+    if (pathname.startsWith("/api/")) {
+      if (!env.MARIA_ADMIN_TOKEN || !env.MARIA_VIEWER_TOKEN)
+        return Response.json(
+          {
+            error:
+              "Les clés privées de l’application doivent être configurées.",
+          },
+          { status: 503 },
+        );
+      // Cloudflare supplies this network identity. Never trust caller-provided
+      // X-Forwarded-For, X-Real-IP or the internal header across the DO bridge.
+      const headers = new Headers(request.headers);
+      const address = headers.get("cf-connecting-ip") || "";
+      headers.set(
+        "x-maria-client-address",
+        isIP(address) ? address : "unknown",
+      );
+      return archive(env).fetch(new Request(request, { headers }));
+    }
+    if (!["/connection.css", "/favicon.svg"].includes(pathname)) {
+      const target = URL.parse(env.PUBLIC_APP_ORIGIN);
+      if (!target || target.origin !== env.PUBLIC_APP_ORIGIN)
+        return new Response(null, { status: 503 });
+      target.pathname = pathname;
+      target.search = new URL(request.url).search;
+      return new Response(null, {
+        status: 307,
+        headers: { Location: target.href, "Cache-Control": "no-store" },
+      });
+    }
+    const asset = await env.ASSETS.fetch(request);
+    const response = new Response(asset.body, asset);
+    response.headers.set(
+      "Content-Security-Policy",
+      "default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:; connect-src 'self'; object-src 'none'; base-uri 'self'; frame-ancestors 'none'",
+    );
+    response.headers.set("X-Content-Type-Options", "nosniff");
+    response.headers.set("Referrer-Policy", "same-origin");
+    response.headers.set("X-Frame-Options", "DENY");
+    return response;
+  },
+  async scheduled(
+    _event: ScheduledController,
+    env: Env,
+    ctx: ExecutionContext,
+  ) {
+    if (env.APP_ENV !== "preview") ctx.waitUntil(archive(env).publishDue());
+  },
+} satisfies ExportedHandler<Env>;

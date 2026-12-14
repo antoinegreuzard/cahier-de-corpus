@@ -1,0 +1,1141 @@
+{
+  "baseline": "d0cc9ff",
+  "date": "2026-10-31",
+  "meaning": "Traçabilité documentaire ; présence de tests ne signifie ni couverture exhaustive des assertions ni validation de production.",
+  "routes": {
+    "app/page.tsx": "specs/001-lecture-recherche",
+    "app/documents/page.tsx": "specs/001-lecture-recherche",
+    "app/documents/[id]/page.tsx": "specs/008-notes-carnet",
+    "app/corpus/page.tsx": "specs/002-corpus-complet",
+    "app/journal/page.tsx": "specs/009-journal-historique",
+    "app/historique/page.tsx": "specs/009-journal-historique",
+    "app/administration/page.tsx": "specs/006-connexion-comptes",
+    "app/layout.tsx": "specs/007-sessions-privees",
+    "app/not-found.tsx": "specs/010-navigation-accessibilite"
+  },
+  "features": [
+    {
+      "directory": "specs/001-lecture-recherche",
+      "title": "Lecture, recherche et accueil",
+      "sources": [
+        "src/Documents.tsx",
+        "src/Corpus.tsx",
+        "src/FilePreview.tsx",
+        "src/IndexAdmin.tsx",
+        "src/HomeDocumentsAdmin.tsx",
+        "server/content-index.ts",
+        "server/document-catalog.ts",
+        "server/home-documents.ts"
+      ],
+      "requirements": [
+        {
+          "id": "FR-001",
+          "story": "US1",
+          "acceptance": "AC-001",
+          "task": "T003",
+          "tests": ["tests/integration/document-catalog.test.mjs"],
+          "manual": null
+        },
+        {
+          "id": "FR-002",
+          "story": "US1",
+          "acceptance": "AC-002",
+          "task": "T003",
+          "tests": [
+            "tests/browser/reading.spec.mjs",
+            "tests/browser/search-navigation.spec.mjs"
+          ],
+          "manual": null
+        },
+        {
+          "id": "FR-003",
+          "story": "US1",
+          "acceptance": "AC-003",
+          "task": "T003",
+          "tests": ["tests/integration/content-index.test.mjs"],
+          "manual": null
+        },
+        {
+          "id": "FR-004",
+          "story": "US2",
+          "acceptance": "AC-004",
+          "task": "T004",
+          "tests": [
+            "tests/browser/formats.spec.mjs",
+            "tests/unit/file-preview.test.mjs",
+            "tests/integration/file-preview.test.mjs"
+          ],
+          "manual": null
+        },
+        {
+          "id": "FR-005",
+          "story": "US2",
+          "acceptance": "AC-005",
+          "task": "T004",
+          "tests": [
+            "tests/browser/reading.spec.mjs",
+            "tests/integration/content-index.test.mjs"
+          ],
+          "manual": null
+        },
+        {
+          "id": "FR-006",
+          "story": "US3",
+          "acceptance": "AC-006",
+          "task": "T005",
+          "tests": [
+            "tests/integration/coverage-details.test.mjs",
+            "tests/browser/home-coverage.spec.mjs"
+          ],
+          "manual": null
+        },
+        {
+          "id": "FR-007",
+          "story": "US3",
+          "acceptance": "AC-007",
+          "task": "T005",
+          "tests": [
+            "tests/integration/content-index.test.mjs",
+            "tests/integration/coverage-details.test.mjs",
+            "tests/browser/reading.spec.mjs"
+          ],
+          "manual": null
+        },
+        {
+          "id": "FR-008",
+          "story": "US3",
+          "acceptance": "AC-008",
+          "task": "T005",
+          "tests": [
+            "tests/integration/home-documents.test.mjs",
+            "tests/browser/home-coverage.spec.mjs"
+          ],
+          "manual": null
+        },
+        {
+          "id": "FR-009",
+          "story": "US2",
+          "acceptance": "AC-009",
+          "task": "T004",
+          "tests": [
+            "tests/unit/file-preview.test.mjs",
+            "tests/browser/formats.spec.mjs"
+          ],
+          "manual": null
+        }
+      ]
+    },
+    {
+      "directory": "specs/002-corpus-complet",
+      "title": "Transfert, publication et conservation du corpus",
+      "sources": [
+        "docs/corpus-r2-rollout.md",
+        "docs/work-corpus-prompt.txt",
+        "server/corpus.ts",
+        "server/corpus-r2-budget.ts",
+        "server/corpus-storage.ts",
+        "server/corpus-retention.ts",
+        "server/corpus-reader.ts",
+        "shared/corpus.ts",
+        "src/CorpusStorageAdmin.tsx",
+        "worker/corpus-r2.ts",
+        "worker/corpus-transfer.ts",
+        "worker/index.ts"
+      ],
+      "requirements": [
+        {
+          "id": "FR-001",
+          "story": "US1",
+          "acceptance": "AC-001",
+          "task": "T003",
+          "tests": ["tests/integration/corpus.test.mjs"],
+          "manual": null
+        },
+        {
+          "id": "FR-002",
+          "story": "US1",
+          "acceptance": "AC-002",
+          "task": "T003",
+          "tests": [
+            "tests/cloud/corpus-resume.test.mjs",
+            "tests/integration/corpus.test.mjs",
+            "tests/integration/corpus-counters.test.mjs"
+          ],
+          "manual": null
+        },
+        {
+          "id": "FR-003",
+          "story": "US1",
+          "acceptance": "AC-003",
+          "task": "T003",
+          "tests": [
+            "tests/integration/corpus-upload-atomic.test.mjs",
+            "tests/integration/corpus-storage.test.mjs"
+          ],
+          "manual": null
+        },
+        {
+          "id": "FR-004",
+          "story": "US2",
+          "acceptance": "AC-004",
+          "task": "T004",
+          "tests": ["tests/integration/corpus.test.mjs"],
+          "manual": null
+        },
+        {
+          "id": "FR-005",
+          "story": "US2",
+          "acceptance": "AC-005",
+          "task": "T004",
+          "tests": ["tests/integration/corpus.test.mjs"],
+          "manual": null
+        },
+        {
+          "id": "FR-006",
+          "story": "US3",
+          "acceptance": "AC-006",
+          "task": "T005",
+          "tests": [
+            "tests/integration/corpus-retention.test.mjs",
+            "tests/integration/corpus-storage.test.mjs"
+          ],
+          "manual": null
+        },
+        {
+          "id": "FR-007",
+          "story": "US3",
+          "acceptance": "AC-007",
+          "task": "T005",
+          "tests": ["tests/integration/corpus-retention.test.mjs"],
+          "manual": null
+        },
+        {
+          "id": "FR-008",
+          "story": "US3",
+          "acceptance": "AC-008",
+          "task": "T005",
+          "tests": [
+            "tests/cloud/corpus-html-security.test.mjs",
+            "tests/integration/corpus-read-release.test.mjs"
+          ],
+          "manual": null
+        },
+        {
+          "id": "FR-009",
+          "story": "US3",
+          "acceptance": "AC-009",
+          "task": "T007",
+          "tests": [
+            "tests/cloud/corpus.test.mjs",
+            "tests/integration/corpus-retention.test.mjs"
+          ],
+          "manual": "Vérifier la reprise dans un espace Work de test"
+        },
+        {
+          "id": "FR-010",
+          "story": "US3",
+          "acceptance": "AC-010",
+          "task": "T008",
+          "tests": [
+            "tests/integration/corpus-retention.test.mjs",
+            "tests/browser/reading.spec.mjs"
+          ],
+          "manual": null
+        },
+        {
+          "id": "FR-011",
+          "story": "US4",
+          "acceptance": "AC-011",
+          "task": "T009",
+          "tests": ["tests/integration/corpus-r2-budget.test.mjs"],
+          "manual": "Vérifier le stockage privé R2 avec des données fictives"
+        },
+        {
+          "id": "FR-012",
+          "story": "US4",
+          "acceptance": "AC-012",
+          "task": "T010",
+          "tests": [
+            "tests/cloud/corpus-r2-storage.test.mjs",
+            "tests/cloud/corpus-r2-rollout.test.mjs"
+          ],
+          "manual": "Vérifier le stockage privé R2 avec des données fictives"
+        },
+        {
+          "id": "FR-013",
+          "story": "US4",
+          "acceptance": "AC-013",
+          "task": "T011",
+          "tests": ["tests/cloud/corpus-r2-rollout.test.mjs"],
+          "manual": "Vérifier le stockage privé R2 avec des données fictives"
+        },
+        {
+          "id": "FR-014",
+          "story": "US4",
+          "acceptance": "AC-014",
+          "task": "T012",
+          "tests": ["tests/cloud/corpus-r2-rollout.test.mjs"],
+          "manual": "Vérifier le stockage privé R2 avec des données fictives"
+        }
+      ]
+    },
+    {
+      "directory": "specs/003-connecteur-work",
+      "title": "Connexion et transferts Work",
+      "sources": [
+        "worker/connection.ts",
+        "worker/mcp.ts",
+        "server/library-transfer.ts",
+        "server/work-file.ts",
+        "server/sync-status.ts"
+      ],
+      "requirements": [
+        {
+          "id": "FR-001",
+          "story": "US1",
+          "acceptance": "AC-001",
+          "task": "T003",
+          "tests": ["tests/cloud/connection.test.mjs"],
+          "manual": null
+        },
+        {
+          "id": "FR-002",
+          "story": "US1",
+          "acceptance": "AC-002",
+          "task": "T003",
+          "tests": ["tests/cloud/connection.test.mjs"],
+          "manual": null
+        },
+        {
+          "id": "FR-003",
+          "story": "US2",
+          "acceptance": "AC-003",
+          "task": "T004",
+          "tests": [
+            "tests/integration/library-transfer.test.mjs",
+            "tests/cloud/connection.test.mjs"
+          ],
+          "manual": null
+        },
+        {
+          "id": "FR-004",
+          "story": "US2",
+          "acceptance": "AC-004",
+          "task": "T004",
+          "tests": ["tests/integration/library-transfer.test.mjs"],
+          "manual": null
+        },
+        {
+          "id": "FR-005",
+          "story": "US3",
+          "acceptance": "AC-005",
+          "task": "T005",
+          "tests": [
+            "tests/unit/sync-status.test.mjs",
+            "tests/browser/application.spec.mjs"
+          ],
+          "manual": null
+        },
+        {
+          "id": "FR-006",
+          "story": "US3",
+          "acceptance": "AC-006",
+          "task": "T005",
+          "tests": [],
+          "manual": "Vérifier le transfert et son rejeu sur des données fictives dans Work v3."
+        },
+        {
+          "id": "FR-007",
+          "story": "US2",
+          "acceptance": "AC-007",
+          "task": "T004",
+          "tests": ["tests/integration/library-transfer.test.mjs"],
+          "manual": null
+        },
+        {
+          "id": "FR-008",
+          "story": "US1",
+          "acceptance": "AC-008",
+          "task": "T003",
+          "tests": [
+            "tests/cloud/connection.test.mjs",
+            "tests/cloud/preview.test.mjs"
+          ],
+          "manual": null
+        },
+        {
+          "id": "FR-009",
+          "story": "US2",
+          "acceptance": "AC-009",
+          "task": "T004",
+          "tests": ["tests/integration/library-transfer.test.mjs"],
+          "manual": null
+        }
+      ]
+    },
+    {
+      "directory": "specs/004-synchronisation-library",
+      "title": "Synchronisation CLI historique des quatre documents",
+      "sources": [
+        "scripts/library-sync.ts",
+        "scripts/library-sync/core.ts",
+        "scripts/library-sync/backend.ts",
+        "scripts/library-sync/scope.ts"
+      ],
+      "requirements": [
+        {
+          "id": "FR-001",
+          "story": "US1",
+          "acceptance": "AC-001",
+          "task": "T003",
+          "tests": ["tests/integration/library-sync.test.mjs"],
+          "manual": null
+        },
+        {
+          "id": "FR-002",
+          "story": "US1",
+          "acceptance": "AC-002",
+          "task": "T003",
+          "tests": ["tests/integration/library-sync.test.mjs"],
+          "manual": null
+        },
+        {
+          "id": "FR-003",
+          "story": "US2",
+          "acceptance": "AC-003",
+          "task": "T004",
+          "tests": ["tests/integration/library-sync.test.mjs"],
+          "manual": null
+        },
+        {
+          "id": "FR-004",
+          "story": "US2",
+          "acceptance": "AC-004",
+          "task": "T004",
+          "tests": ["tests/integration/library-sync.test.mjs"],
+          "manual": null
+        },
+        {
+          "id": "FR-005",
+          "story": "US3",
+          "acceptance": "AC-005",
+          "task": "T005",
+          "tests": ["tests/integration/library-sync.test.mjs"],
+          "manual": null
+        },
+        {
+          "id": "FR-006",
+          "story": "US3",
+          "acceptance": "AC-006",
+          "task": "T005",
+          "tests": ["tests/integration/library-sync.test.mjs"],
+          "manual": null
+        },
+        {
+          "id": "FR-007",
+          "story": "US3",
+          "acceptance": "AC-007",
+          "task": "T005",
+          "tests": [],
+          "manual": "Vérifier l’adaptateur CLI et la persistance du registre avant d’activer ce parcours."
+        },
+        {
+          "id": "FR-008",
+          "story": "US2",
+          "acceptance": "AC-008",
+          "task": "T004",
+          "tests": ["tests/integration/library-sync.test.mjs"],
+          "manual": null
+        }
+      ]
+    },
+    {
+      "directory": "specs/005-acces-planifie",
+      "title": "Réception planifiée et calendrier de publication",
+      "sources": [
+        "server/schedule.ts",
+        "server/archive.ts",
+        "server/corpus.ts",
+        "scripts/library-sync/core.ts",
+        "worker/index.ts"
+      ],
+      "requirements": [
+        {
+          "id": "FR-001",
+          "story": "US1",
+          "acceptance": "AC-001",
+          "task": "T003",
+          "tests": ["tests/integration/library-sync.test.mjs"],
+          "manual": null
+        },
+        {
+          "id": "FR-002",
+          "story": "US1",
+          "acceptance": "AC-002",
+          "task": "T003",
+          "tests": ["tests/unit/schedule.test.mjs", "tests/store.test.mjs"],
+          "manual": null
+        },
+        {
+          "id": "FR-003",
+          "story": "US2",
+          "acceptance": "AC-003",
+          "task": "T004",
+          "tests": ["tests/store.test.mjs"],
+          "manual": null
+        },
+        {
+          "id": "FR-004",
+          "story": "US2",
+          "acceptance": "AC-004",
+          "task": "T004",
+          "tests": ["tests/integration/corpus.test.mjs"],
+          "manual": null
+        },
+        {
+          "id": "FR-005",
+          "story": "US3",
+          "acceptance": "AC-005",
+          "task": "T005",
+          "tests": [],
+          "manual": "Vérifier l’accès Work et le rejeu, puis le silence et les notifications sur l’appareil cible."
+        },
+        {
+          "id": "FR-006",
+          "story": "US3",
+          "acceptance": "AC-006",
+          "task": "T005",
+          "tests": [],
+          "manual": "Vérifier que le calendrier de réception et le fuseau correspondent à la configuration de test."
+        },
+        {
+          "id": "FR-007",
+          "story": "US2",
+          "acceptance": "AC-007",
+          "task": "T004",
+          "tests": [
+            "tests/cloud/content-index.test.mjs",
+            "tests/cloud/preview.test.mjs",
+            "tests/cloud/worker.test.mjs"
+          ],
+          "manual": null
+        },
+        {
+          "id": "FR-008",
+          "story": "US3",
+          "acceptance": "AC-008",
+          "task": "T005",
+          "tests": ["tests/integration/corpus.test.mjs"],
+          "manual": "Sur un corpus fictif, vérifier les notifications de changement et d’incident et le silence lors d’un rejeu sans incident."
+        }
+      ]
+    },
+    {
+      "directory": "specs/006-connexion-comptes",
+      "title": "Comptes et autorisations de consultation",
+      "sources": [
+        "server/account-login.ts",
+        "server/oauth-state.ts",
+        "server/reader-access.ts",
+        "src/ReaderAccessAdmin.tsx",
+        "src/PrivateGate.tsx",
+        "worker/index.ts"
+      ],
+      "requirements": [
+        {
+          "id": "FR-001",
+          "story": "US1",
+          "acceptance": "AC-001",
+          "task": "T003",
+          "tests": [
+            "tests/integration/account-login.test.mjs",
+            "tests/browser/application.spec.mjs"
+          ],
+          "manual": null
+        },
+        {
+          "id": "FR-002",
+          "story": "US1",
+          "acceptance": "AC-002",
+          "task": "T003",
+          "tests": [
+            "tests/integration/account-login.test.mjs",
+            "tests/unit/oauth-state.test.mjs"
+          ],
+          "manual": null
+        },
+        {
+          "id": "FR-003",
+          "story": "US1",
+          "acceptance": "AC-003",
+          "task": "T003",
+          "tests": ["tests/browser/account-login.spec.mjs"],
+          "manual": null
+        },
+        {
+          "id": "FR-004",
+          "story": "US2",
+          "acceptance": "AC-004",
+          "task": "T004",
+          "tests": [
+            "tests/integration/reader-access.test.mjs",
+            "tests/browser/reader-access.spec.mjs"
+          ],
+          "manual": null
+        },
+        {
+          "id": "FR-005",
+          "story": "US2",
+          "acceptance": "AC-005",
+          "task": "T004",
+          "tests": [
+            "tests/integration/reader-access.test.mjs",
+            "tests/cloud/reader-access.test.mjs"
+          ],
+          "manual": null
+        },
+        {
+          "id": "FR-006",
+          "story": "US3",
+          "acceptance": "AC-006",
+          "task": "T005",
+          "tests": [
+            "tests/integration/reader-access.test.mjs",
+            "tests/browser/reader-access.spec.mjs"
+          ],
+          "manual": null
+        },
+        {
+          "id": "FR-007",
+          "story": "US1",
+          "acceptance": "AC-007",
+          "task": "T003",
+          "tests": ["tests/integration/reader-access.test.mjs"],
+          "manual": null
+        }
+      ]
+    },
+    {
+      "directory": "specs/007-sessions-privees",
+      "title": "Sessions et confidentialité",
+      "sources": [
+        "src/SessionBoundary.tsx",
+        "src/PrivateGate.tsx",
+        "src/data.tsx",
+        "server/app.ts",
+        "worker/storage.ts",
+        "server/login-limit.ts"
+      ],
+      "requirements": [
+        {
+          "id": "FR-001",
+          "story": "US1",
+          "acceptance": "AC-001",
+          "task": "T003",
+          "tests": [
+            "tests/integration/reader-access.test.mjs",
+            "tests/integration/security.test.mjs",
+            "tests/api.test.mjs"
+          ],
+          "manual": null
+        },
+        {
+          "id": "FR-002",
+          "story": "US1",
+          "acceptance": "AC-002",
+          "task": "T003",
+          "tests": [
+            "tests/browser/ssr.spec.mjs",
+            "tests/integration/page-data.test.mjs",
+            "tests/api.test.mjs"
+          ],
+          "manual": null
+        },
+        {
+          "id": "FR-003",
+          "story": "US1",
+          "acceptance": "AC-003",
+          "task": "T003",
+          "tests": [
+            "tests/integration/security.test.mjs",
+            "tests/browser/application.spec.mjs"
+          ],
+          "manual": null
+        },
+        {
+          "id": "FR-004",
+          "story": "US2",
+          "acceptance": "AC-004",
+          "task": "T004",
+          "tests": ["tests/browser/application.spec.mjs"],
+          "manual": null
+        },
+        {
+          "id": "FR-005",
+          "story": "US2",
+          "acceptance": "AC-005",
+          "task": "T004",
+          "tests": [
+            "tests/browser/application.spec.mjs",
+            "tests/browser/ssr.spec.mjs"
+          ],
+          "manual": null
+        },
+        {
+          "id": "FR-006",
+          "story": "US2",
+          "acceptance": "AC-006",
+          "task": "T004",
+          "tests": [
+            "tests/browser/ssr.spec.mjs",
+            "tests/integration/reader-access.test.mjs"
+          ],
+          "manual": null
+        },
+        {
+          "id": "FR-007",
+          "story": "US3",
+          "acceptance": "AC-007",
+          "task": "T005",
+          "tests": [
+            "tests/integration/security.test.mjs",
+            "tests/integration/reader-access.test.mjs",
+            "tests/cloud/worker.test.mjs"
+          ],
+          "manual": null
+        },
+        {
+          "id": "FR-008",
+          "story": "US3",
+          "acceptance": "AC-008",
+          "task": "T005",
+          "tests": [
+            "tests/integration/security.test.mjs",
+            "tests/cloud/security-availability.test.mjs"
+          ],
+          "manual": null
+        }
+      ]
+    },
+    {
+      "directory": "specs/008-notes-carnet",
+      "title": "Cycle des notes et export du carnet",
+      "sources": [
+        "src/Admin.tsx",
+        "src/Reader.tsx",
+        "server/archive.ts",
+        "server/importer.ts",
+        "server/archive-export.ts",
+        "server/schedule.ts",
+        "shared/types.ts"
+      ],
+      "requirements": [
+        {
+          "id": "FR-001",
+          "story": "US1",
+          "acceptance": "AC-001",
+          "task": "T003",
+          "tests": [
+            "tests/browser/application.spec.mjs",
+            "tests/unit/validation.test.mjs"
+          ],
+          "manual": null
+        },
+        {
+          "id": "FR-002",
+          "story": "US1",
+          "acceptance": "AC-002",
+          "task": "T003",
+          "tests": [
+            "tests/importer.test.mjs",
+            "tests/integration/security.test.mjs"
+          ],
+          "manual": null
+        },
+        {
+          "id": "FR-003",
+          "story": "US1",
+          "acceptance": "AC-003",
+          "task": "T003",
+          "tests": [
+            "tests/unit/validation.test.mjs",
+            "tests/store.test.mjs",
+            "tests/integration/migration.test.mjs"
+          ],
+          "manual": null
+        },
+        {
+          "id": "FR-004",
+          "story": "US1",
+          "acceptance": "AC-004",
+          "task": "T003",
+          "tests": ["tests/store.test.mjs"],
+          "manual": null
+        },
+        {
+          "id": "FR-005",
+          "story": "US2",
+          "acceptance": "AC-005",
+          "task": "T004",
+          "tests": ["tests/store.test.mjs", "tests/api.test.mjs"],
+          "manual": null
+        },
+        {
+          "id": "FR-006",
+          "story": "US2",
+          "acceptance": "AC-006",
+          "task": "T004",
+          "tests": [
+            "tests/store.test.mjs",
+            "tests/integration/security.test.mjs"
+          ],
+          "manual": null
+        },
+        {
+          "id": "FR-007",
+          "story": "US2",
+          "acceptance": "AC-007",
+          "task": "T004",
+          "tests": [
+            "tests/browser/application.spec.mjs",
+            "tests/store.test.mjs",
+            "tests/api.test.mjs"
+          ],
+          "manual": null
+        },
+        {
+          "id": "FR-008",
+          "story": "US3",
+          "acceptance": "AC-008",
+          "task": "T005",
+          "tests": [
+            "tests/api.test.mjs",
+            "tests/integration/security.test.mjs",
+            "tests/integration/archive-export.test.mjs"
+          ],
+          "manual": null
+        },
+        {
+          "id": "FR-009",
+          "story": "US3",
+          "acceptance": "AC-009",
+          "task": "T005",
+          "tests": ["tests/integration/archive-export.test.mjs"],
+          "manual": null
+        },
+        {
+          "id": "FR-010",
+          "story": "US3",
+          "acceptance": "AC-010",
+          "task": "T005",
+          "tests": [
+            "tests/api.test.mjs",
+            "tests/integration/cli.test.mjs",
+            "tests/integration/migration.test.mjs",
+            "tests/store.test.mjs"
+          ],
+          "manual": null
+        }
+      ]
+    },
+    {
+      "directory": "specs/009-journal-historique",
+      "title": "Journal et historique des publications",
+      "sources": [
+        "src/Journal.tsx",
+        "src/data.tsx",
+        "server/publication-catalog.ts",
+        "app/journal/page.tsx",
+        "app/historique/page.tsx"
+      ],
+      "requirements": [
+        {
+          "id": "FR-001",
+          "story": "US1",
+          "acceptance": "AC-001",
+          "task": "T003",
+          "tests": ["tests/integration/publication-catalog.test.mjs"],
+          "manual": null
+        },
+        {
+          "id": "FR-002",
+          "story": "US1",
+          "acceptance": "AC-002",
+          "task": "T003",
+          "tests": [
+            "tests/integration/publication-catalog.test.mjs",
+            "tests/browser/spec-validation.spec.mjs"
+          ],
+          "manual": null
+        },
+        {
+          "id": "FR-003",
+          "story": "US2",
+          "acceptance": "AC-003",
+          "task": "T004",
+          "tests": ["tests/integration/publication-catalog.test.mjs"],
+          "manual": null
+        },
+        {
+          "id": "FR-004",
+          "story": "US2",
+          "acceptance": "AC-004",
+          "task": "T004",
+          "tests": ["tests/browser/spec-validation.spec.mjs"],
+          "manual": null
+        },
+        {
+          "id": "FR-005",
+          "story": "US2",
+          "acceptance": "AC-005",
+          "task": "T004",
+          "tests": [
+            "tests/integration/publication-catalog.test.mjs",
+            "tests/integration/corpus-retention.test.mjs"
+          ],
+          "manual": null
+        },
+        {
+          "id": "FR-006",
+          "story": "US3",
+          "acceptance": "AC-006",
+          "task": "T005",
+          "tests": ["tests/browser/journal-refresh.spec.mjs"],
+          "manual": null
+        },
+        {
+          "id": "FR-007",
+          "story": "US3",
+          "acceptance": "AC-007",
+          "task": "T005",
+          "tests": [
+            "tests/integration/publication-catalog.test.mjs",
+            "tests/browser/ssr.spec.mjs"
+          ],
+          "manual": null
+        }
+      ]
+    },
+    {
+      "directory": "specs/010-navigation-accessibilite",
+      "title": "Navigation, accessibilité et confidentialité des mesures",
+      "sources": [
+        "src/Shell.tsx",
+        "src/AppLink.tsx",
+        "src/ReadingTools.tsx",
+        "src/Telemetry.tsx",
+        "shared/navigation.ts",
+        "shared/telemetry.ts",
+        "app/not-found.tsx"
+      ],
+      "requirements": [
+        {
+          "id": "FR-001",
+          "story": "US1",
+          "acceptance": "AC-001",
+          "task": "T003",
+          "tests": [
+            "tests/browser/ssr.spec.mjs",
+            "tests/browser/spec-validation.spec.mjs"
+          ],
+          "manual": null
+        },
+        {
+          "id": "FR-002",
+          "story": "US1",
+          "acceptance": "AC-002",
+          "task": "T003",
+          "tests": [
+            "tests/unit/navigation.test.mjs",
+            "tests/browser/ssr.spec.mjs"
+          ],
+          "manual": null
+        },
+        {
+          "id": "FR-003",
+          "story": "US2",
+          "acceptance": "AC-003",
+          "task": "T004",
+          "tests": ["tests/browser/responsive.spec.mjs"],
+          "manual": null
+        },
+        {
+          "id": "FR-004",
+          "story": "US2",
+          "acceptance": "AC-004",
+          "task": "T004",
+          "tests": [
+            "tests/browser/responsive.spec.mjs",
+            "tests/browser/application.spec.mjs"
+          ],
+          "manual": null
+        },
+        {
+          "id": "FR-005",
+          "story": "US3",
+          "acceptance": "AC-005",
+          "task": "T005",
+          "tests": [
+            "tests/browser/loading.spec.mjs",
+            "tests/browser/ssr.spec.mjs"
+          ],
+          "manual": null
+        },
+        {
+          "id": "FR-006",
+          "story": "US3",
+          "acceptance": "AC-006",
+          "task": "T005",
+          "tests": ["tests/browser/search-navigation.spec.mjs"],
+          "manual": null
+        },
+        {
+          "id": "FR-007",
+          "story": "US3",
+          "acceptance": "AC-007",
+          "task": "T005",
+          "tests": [
+            "tests/unit/telemetry.test.mjs",
+            "tests/browser/telemetry.spec.mjs"
+          ],
+          "manual": null
+        }
+      ]
+    },
+    {
+      "directory": "specs/011-test-issue-github",
+      "title": "Recette de l’issue GitHub de test",
+      "sources": [
+        "specs/011-test-issue-github/contracts/github-recipe.md",
+        "specs/011-test-issue-github/quickstart.md"
+      ],
+      "requirements": [
+        {
+          "id": "FR-001",
+          "story": "US1",
+          "acceptance": "AC-001",
+          "task": "T003",
+          "tests": [],
+          "manual": "Consulter #71 et comparer dépôt, numéro, titre et description à la demande ; consigner la méthode et les observations sans contenu privé."
+        },
+        {
+          "id": "FR-002",
+          "story": "US1",
+          "acceptance": "AC-002",
+          "task": "T004",
+          "tests": [],
+          "manual": "Reprendre la consultation de #71 et vérifier les actions réalisées : zéro nouvelle issue, aucun remplacement ni réouverture."
+        },
+        {
+          "id": "FR-003",
+          "story": "US1",
+          "acceptance": "AC-003",
+          "task": "T005",
+          "tests": [],
+          "manual": "Consigner tout échec observable comme non vérifié avec sa raison ; sans incident, revoir le chemin d’échec et le déclarer non exercé réellement."
+        },
+        {
+          "id": "FR-004",
+          "story": "US2",
+          "acceptance": "AC-004",
+          "task": "T006",
+          "tests": [],
+          "manual": "Consigner le bilan, fermer uniquement le témoin ouvert et conforme lors de la recette autorisée, puis relire ; conserver une fermeture existante et signaler toute confirmation impossible."
+        },
+        {
+          "id": "FR-005",
+          "story": "US2",
+          "acceptance": "AC-005",
+          "task": "T007",
+          "tests": [],
+          "manual": "Relire le bilan et distinguer création/visibilité de conversion des tâches, ordre des dépendances et déduplication de conversion non effectués."
+        },
+        {
+          "id": "FR-006",
+          "story": "US2",
+          "acceptance": "AC-006",
+          "task": "T008",
+          "tests": [],
+          "manual": "Revoir le bilan, le diff et les actions : contenu fictif public uniquement, zéro secret ou document privé, aucun changement applicatif ou d’exploitation."
+        }
+      ]
+    },
+    {
+      "directory": "specs/012-botid-login",
+      "title": "BotID des connexions par clé",
+      "sources": [
+        "lib/key-login.ts",
+        "lib/botid-login.ts",
+        "shared/botid-proof.ts",
+        "instrumentation-client.ts",
+        "server/app.ts",
+        "worker/index.ts"
+      ],
+      "requirements": [
+        {
+          "id": "FR-001",
+          "story": "US1",
+          "acceptance": "AC-001",
+          "task": "T001",
+          "tests": ["tests/unit/botid.test.mjs", "tests/cloud/botid.test.mjs"],
+          "manual": "Recette Preview BotID"
+        },
+        {
+          "id": "FR-002",
+          "story": "US1",
+          "acceptance": "AC-002",
+          "task": "T002",
+          "tests": ["tests/unit/botid.test.mjs"],
+          "manual": "Recette Preview BotID"
+        },
+        {
+          "id": "FR-003",
+          "story": "US2",
+          "acceptance": "AC-003",
+          "task": "T003",
+          "tests": [
+            "tests/unit/botid.test.mjs",
+            "tests/integration/botid.test.mjs",
+            "tests/cloud/botid.test.mjs"
+          ],
+          "manual": "Recette Preview BotID"
+        },
+        {
+          "id": "FR-004",
+          "story": "US1",
+          "acceptance": "AC-004",
+          "task": "T004",
+          "tests": ["tests/integration/botid.test.mjs"],
+          "manual": "Recette Preview BotID"
+        },
+        {
+          "id": "FR-005",
+          "story": "US3",
+          "acceptance": "AC-005",
+          "task": "T005",
+          "tests": ["tests/deployment/vercel.test.mjs"],
+          "manual": "Recette Preview BotID"
+        },
+        {
+          "id": "FR-006",
+          "story": "US3",
+          "acceptance": "AC-006",
+          "task": "T006",
+          "tests": [
+            "tests/integration/botid.test.mjs",
+            "tests/unit/botid.test.mjs"
+          ],
+          "manual": "Recette Preview BotID"
+        },
+        {
+          "id": "FR-007",
+          "story": "US1",
+          "acceptance": "AC-007",
+          "task": "T007",
+          "tests": ["tests/unit/botid.test.mjs"],
+          "manual": "Recette Preview BotID"
+        }
+      ]
+    }
+  ]
+}

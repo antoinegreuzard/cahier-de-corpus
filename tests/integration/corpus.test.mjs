@@ -1,0 +1,558 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import { once } from "node:events";
+import { openStore } from "../../server/store.ts";
+import {
+  createCorpus,
+  parseCorpusManifest,
+  sha,
+  safeCorpusPath,
+} from "../../server/corpus.ts";
+import { createApp } from "../../server/app.ts";
+import { CORPUS_FOLDER, resolveCorpusLink } from "../../shared/corpus.ts";
+import { blobKey } from "../../server/corpus-blobs.ts";
+import { readCorpusPack } from "../../server/corpus-pack.ts";
+import { zipEntries } from "../helpers/library-bundle.mjs";
+import { renderCorpusHtml, boundedBody } from "../../server/corpus-reader.ts";
+
+const meta = (id, path, bytes, extra = {}) => ({
+  libraryId: "libfile_" + id,
+  path,
+  transportId: "file_" + id,
+  revision: null,
+  bytes,
+  modifiedAt: "2026-10-24T15:00:00Z",
+  mime: null,
+  ...extra,
+});
+const manifest = (files) => ({
+  schema_version: 3,
+  folder: { id: CORPUS_FOLDER, path: "/Lettre Maria" },
+  complete: true,
+  files,
+});
+function setup(t) {
+  const store = openStore();
+  t.after(() => store.close());
+  return { store, corpus: createCorpus(store) };
+}
+test("unchanged validated manifests do not write snapshots; missing timestamps still require byte verification", (t) => {
+  const { store, corpus } = setup(t);
+  const m = manifest([meta("a", "a.txt", 1)]);
+  const id = corpus.begin(m).run.id;
+  corpus.received(id, "libfile_a", m.files[0], sha("a"));
+  const initialReceipt = corpus.commit(id, m);
+  assert.equal(initialReceipt.notify, true);
+  assert.equal(initialReceipt.changed, 1);
+  const writes = () => store.db.prepare("SELECT total_changes() n").get().n;
+  const before = writes();
+  assert.equal(corpus.begin(m).run.id, id);
+  const replayReceipt = corpus.commit(id, m);
+  assert.equal(replayReceipt.notify, false);
+  assert.equal(replayReceipt.replayed, true);
+  assert.equal(replayReceipt.changed, 1);
+  const historicalReceipt = JSON.parse(corpus.status(id).run.receipt);
+  assert.equal(historicalReceipt.notify, true);
+  assert.equal(historicalReceipt.replayed, false);
+  assert.equal(writes(), before);
+  const unknown = manifest([meta("a", "a.txt", 1, { modifiedAt: null })]);
+  const second = corpus.begin(unknown).run.id;
+  assert.equal(corpus.status(second).missing.length, 1);
+  corpus.received(second, "libfile_a", unknown.files[0], sha("a"));
+  assert.equal(corpus.commit(second, unknown).changed, 0);
+  const third = corpus.begin(unknown).run.id;
+  assert.notEqual(third, second);
+  assert.equal(corpus.status(third).missing.length, 1);
+  // Even a failed bulk insertion must leave no partial session or counter.
+  const runs = store.db.prepare("SELECT count(*) n FROM corpus_runs").get().n;
+  store.db.exec(
+    "CREATE TRIGGER fail_insert BEFORE INSERT ON corpus_entries BEGIN SELECT RAISE(ABORT,'fixture'); END",
+  );
+  assert.throws(
+    () => corpus.begin(manifest([meta("b", "b.txt", 1)])),
+    /fixture/,
+  );
+  assert.equal(
+    store.db.prepare("SELECT count(*) n FROM corpus_runs").get().n,
+    runs,
+  );
+  assert.equal(
+    store.db.prepare("SELECT count(*) n FROM corpus_progress").get().n,
+    runs,
+  );
+});
+test("complete snapshots: nullable source versions, resumes, atomic release, late completion, history and concurrent runs", (t) => {
+  const { store, corpus: c } = setup(t);
+  const m = manifest([
+    meta("a", "rapport.md", 1),
+    meta("b", "Sources/source.pdf", 1),
+  ]);
+  assert.equal(c.catalog().snapshot, null);
+  assert.equal(c.find("x"), null);
+  assert.equal(c.status().run, null);
+  const id = c.begin(m, new Date("2026-10-24T16:00Z")).run.id;
+  assert.equal(c.begin(m).run.id, id);
+  assert.equal(c.status(id).counts.total, 2);
+  assert.throws(() => c.expected(id, "a", {}), /NOT_IN_MANIFEST/);
+  assert.throws(
+    () => c.received(id, "libfile_a", { ...m.files[0], bytes: 2 }, sha("a")),
+    /SOURCE_CHANGED/,
+  );
+  assert.throws(
+    () => c.received(id, "libfile_a", m.files[0], "bad"),
+    /INVALID_SHA/,
+  );
+  c.received(id, "libfile_a", m.files[0], sha("a"));
+  assert.throws(
+    () => c.received(id, "libfile_a", m.files[0], sha("b")),
+    /CONTENT_CONFLICT/,
+  );
+  assert.throws(() => c.commit(id, m), /INCOMPLETE/);
+  assert.equal(c.publishDue(new Date("2026-10-24T18:00Z")), null);
+  assert.equal(c.catalog().snapshot, null);
+  c.received(id, "libfile_b", m.files[1], sha("b"));
+  assert.throws(() => c.commit(id, manifest([m.files[0]])), /SOURCE_CHANGED/);
+  const receipt = c.commit(id, m, new Date("2026-10-24T18:10Z"));
+  assert.equal(receipt.releaseAt, "2026-10-24T18:10:00.000Z");
+  assert.equal(receipt.changed, 2);
+  assert.throws(() => c.catalog(id), /NOT_PUBLISHED/);
+  assert.equal(c.commit(id, m).replayed, true);
+  assert.equal(c.publishDue(new Date("2026-10-24T18:11Z")), id);
+  assert.deepEqual(c.catalog().folders, ["Sources/"]);
+  assert.equal(c.catalog(id, "Sources/").files.length, 1);
+  assert.equal(c.catalog(id, "", "pdf").total, 1);
+  assert.equal(c.find("rapport.md").sha256, sha("a"));
+  assert.equal(c.publishDue(new Date("2026-10-24T18:12Z")), null);
+  assert.throws(() => c.status("wrong"), /NOT_FOUND/);
+  assert.throws(() => c.expected(id, "libfile_a", m.files[0]), /CLOSED/);
+  const next = structuredClone(m);
+  next.files[0].modifiedAt = "2026-10-25T10:00:00Z";
+  next.files[0].transportId = "new";
+  const n = c.begin(next, new Date("2026-10-25T11:00Z")).run.id;
+  assert.equal(c.status(n).counts.received, 1);
+  const concurrent = structuredClone(next);
+  concurrent.files[0].transportId = "other";
+  const rival = c.begin(concurrent).run.id;
+  c.received(n, "libfile_a", next.files[0], sha("c"));
+  c.commit(n, next, new Date("2026-10-25T12:00Z"));
+  assert.throws(() => c.commit(rival, concurrent), /BASE_CHANGED/);
+  assert.equal(c.publishDue(new Date("2026-10-25T18:59Z")), null);
+  assert.equal(c.publishDue(new Date("2026-10-25T19:00Z")), n); // DST has changed.
+  assert.equal(c.find("rapport.md").version, 2);
+  assert.equal(c.history("libfile_a").length, 2);
+  assert.throws(() => c.begin(m), /STALE_SOURCE/);
+  const same = c.begin(next).run.id;
+  assert.equal(same, n);
+  assert.equal(c.status(same).missing.length, 0);
+  assert.equal(
+    c.commit(same, next, new Date("2026-10-25T20:00Z")).notify,
+    false,
+  );
+  assert.equal(c.commit(same, next).replayed, true);
+  c.publishDue(new Date("2026-10-25T20:01Z"));
+  assert.equal(c.history("libfile_a").length, 2);
+  assert.equal(store.pendingCount(), 0);
+});
+test("manual corpus publication requires an administrator and the latest complete run, preserves staging and replays safely", async (t) => {
+  const { store, corpus } = setup(t);
+  let now = new Date("2026-10-25T08:00:00Z");
+  assert.equal(corpus.pending(), null);
+  const m = manifest([meta("a", "audit.md", 1)]);
+  const first = corpus.begin(m, now).run.id;
+  corpus.received(first, m.files[0].libraryId, m.files[0], sha("a"));
+  assert.equal(corpus.pending(), null);
+  const app = createApp({
+    store,
+    token: "a".repeat(32),
+    viewerToken: "b".repeat(32),
+    clock: () => now,
+    corpusAccess: { corpus, blobs: { get: async () => null } },
+  });
+  const server = app.listen(0, "127.0.0.1");
+  await once(server, "listening");
+  t.after(() => server.close());
+  const base = `http://127.0.0.1:${server.address().port}`;
+  const admin = { authorization: "Bearer " + "a".repeat(32) };
+  const publish = (corpusRunId, headers = admin) =>
+    fetch(base + "/api/admin/publish", {
+      method: "POST",
+      headers: { "content-type": "application/json", ...headers },
+      body: JSON.stringify({ corpusRunId }),
+    });
+  assert.equal((await publish(first)).status, 400);
+  corpus.commit(first, m, now);
+  const secondManifest = manifest([...m.files, meta("b", "nouveau.md", 1)]);
+  const second = corpus.begin(secondManifest, now).run.id;
+  corpus.received(
+    second,
+    secondManifest.files[1].libraryId,
+    secondManifest.files[1],
+    sha("b"),
+  );
+  corpus.commit(second, secondManifest, now);
+  assert.equal(corpus.begin(secondManifest, now).run.id, second);
+  const stagingManifest = structuredClone(secondManifest);
+  stagingManifest.files[0].transportId += "-next";
+  const staging = corpus.begin(stagingManifest, now).run.id;
+  store.import([{ sourceKey: "note.md", content: "Separate note" }], now);
+  const status = await (
+    await fetch(base + "/api/admin/status", { headers: admin })
+  ).json();
+  assert.deepEqual(status.corpusPending, {
+    runId: second,
+    files: 2,
+    releaseAt: "2026-10-25T19:00:00.000Z",
+  });
+  assert.equal((await publish(second, {})).status, 401);
+  const login = await fetch(base + "/api/session", {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({ token: "b".repeat(32) }),
+  });
+  assert.equal(
+    (
+      await publish(second, {
+        cookie: login.headers.get("set-cookie").split(";")[0],
+      })
+    ).status,
+    401,
+  );
+  assert.equal(
+    (await publish(second, { ...admin, origin: "https://other.example" }))
+      .status,
+    403,
+  );
+  assert.equal((await publish(null)).status, 400);
+  assert.equal(
+    (await (await publish(first)).json()).error,
+    "CORPUS_HEAD_CHANGED",
+  );
+  assert.equal(corpus.status().published, null);
+  const response = await publish(second);
+  assert.equal(response.status, 200);
+  const receipt = (await response.json()).corpusPublication;
+  assert.deepEqual(receipt, {
+    runId: second,
+    files: 2,
+    publishedAt: now.toISOString(),
+    replayed: false,
+  });
+  assert.equal(corpus.status(first).run.state, "published");
+  assert.equal(corpus.status(second).run.state, "published");
+  assert.equal(corpus.status(staging).run.state, "staging");
+  assert.equal(corpus.catalog().corpusTotal, 2);
+  assert.equal(corpus.pending(), null);
+  assert.equal(store.pendingCount(), 1);
+  now = new Date("2026-10-25T08:01:00Z");
+  assert.deepEqual((await (await publish(second)).json()).corpusPublication, {
+    ...receipt,
+    replayed: true,
+  });
+  assert.equal((await publish(first)).status, 400);
+  assert.equal(corpus.publishDue(new Date("2026-10-25T19:00Z")), null);
+  // Later completed transfers still use their normal release time.
+  corpus.received(
+    staging,
+    stagingManifest.files[0].libraryId,
+    stagingManifest.files[0],
+    sha("a"),
+  );
+  corpus.commit(staging, stagingManifest, now);
+  assert.equal(corpus.publishDue(new Date("2026-10-25T18:59Z")), null);
+  assert.equal(corpus.publishDue(new Date("2026-10-25T19:00Z")), staging);
+  assert.equal((await (await publish(undefined)).json()).publication.count, 1);
+});
+test("manifest rejects incomplete, duplicate, escaped and outside paths; absent revision stays null", () => {
+  const f = meta("a", "Sources/épreuve (1).bin", 113465380);
+  assert.equal(parseCorpusManifest(manifest([f])).files[0].revision, null);
+  for (const p of ["../x", "a/../x", "/root", "a\\b", "a//b", "a\0b", "a/."])
+    assert.equal(safeCorpusPath(p), false);
+  for (const invalid of [
+    { ...manifest([f]), complete: false },
+    manifest([f, f]),
+    manifest([f, { ...f, libraryId: "libfile_b" }]),
+    manifest([{ ...f, bytes: 300 * 1024 * 1024 }]),
+    manifest([{ ...f, revision: "unknown" }]),
+  ])
+    assert.throws(() => parseCorpusManifest(invalid));
+  assert.deepEqual(resolveCorpusLink("a/b.md", "../c.md#titre"), {
+    path: "c.md",
+    fragment: "titre",
+  });
+  assert.equal(resolveCorpusLink("a.md", "../escape"), null);
+  assert.equal(resolveCorpusLink("a.md", "https://example.com"), null);
+  assert.equal(resolveCorpusLink("a.md", "//example.com"), null);
+  assert.equal(resolveCorpusLink("a.md", "%zz"), null);
+  assert.equal(resolveCorpusLink("a.md", "/other"), null);
+  assert.deepEqual(resolveCorpusLink("a/b.md", "#ici"), {
+    path: "a/b.md",
+    fragment: "ici",
+  });
+  assert.deepEqual(resolveCorpusLink("a/b.md", "/Lettre Maria/Sources/a.pdf"), {
+    path: "Sources/a.pdf",
+    fragment: "",
+  });
+  assert.deepEqual(
+    resolveCorpusLink(
+      "a/b.md",
+      "/Lettre%20Maria/Sources/%C3%A9preuve.md#r%C3%A9sum%C3%A9",
+    ),
+    { path: "Sources/épreuve.md", fragment: "résumé" },
+  );
+  assert.deepEqual(resolveCorpusLink("a/b.md", "../Sources/"), {
+    path: "Sources/",
+    fragment: "",
+  });
+  assert.deepEqual(resolveCorpusLink("a/b.md", "/Lettre%20Maria"), {
+    path: "",
+    fragment: "",
+  });
+});
+
+test("removed files remain historical, reappear with a new version, and known revisions cannot change bytes", (t) => {
+  const { corpus: c } = setup(t);
+  const a = meta("a", "audit.md", 1, { revision: "1" });
+  const b = meta("b", "source.txt", 1);
+  const save = (files, at) => {
+    const m = manifest(files),
+      id = c.begin(m, new Date(at)).run.id;
+    for (const f of files) c.received(id, f.libraryId, f, sha(f.libraryId));
+    const receipt = c.commit(id, m, new Date(at));
+    c.publishDue(new Date(at));
+    return receipt;
+  };
+  const first = save([a, b], "2026-10-24T21:00Z");
+  const removed = save([a], "2026-10-25T21:00Z");
+  assert.equal(removed.changed, 1);
+  assert.equal(c.find("source.txt"), null);
+  assert.equal(c.find("source.txt", first.runId).version, 1);
+  save([a, b], "2026-10-26T21:00Z");
+  assert.equal(c.find("source.txt").version, 2);
+  const changed = { ...a, modifiedAt: "2026-10-27T10:00:00Z" };
+  const id = c.begin(manifest([changed, b])).run.id;
+  assert.throws(
+    () => c.received(id, a.libraryId, changed, sha("different")),
+    /REVISION_CONTENT_CONFLICT/,
+  );
+});
+test("bulk pack validates complete membership and every byte before receipt; all extensions are retained", async (t) => {
+  const { corpus: c } = setup(t);
+  const f = meta("a", "Archives/test.py", 3);
+  const id = c.begin(manifest([f])).run.id;
+  const spec = {
+    files: [{ libraryId: f.libraryId, metadataAfter: f, sha256: sha("abc") }],
+  };
+  const pack = (entries) =>
+    zipEntries(
+      entries.map(([name, data]) => [
+        name,
+        Buffer.from(data).toString("base64"),
+      ]),
+    );
+  const good = pack([
+    ["manifest.json", JSON.stringify(spec)],
+    ["files/libfile_a", "abc"],
+  ]);
+  assert.equal((await readCorpusPack(good, c, id))[0].data.toString(), "abc");
+  for (const b of [
+    Buffer.from("bad"),
+    Buffer.alloc(8 * 1024 * 1024 + 1),
+    pack([["manifest.json", "{}"]]),
+    pack([
+      ["manifest.json", JSON.stringify(spec)],
+      ["files/libfile_a", "wrong"],
+    ]),
+    pack([
+      ["manifest.json", JSON.stringify(spec)],
+      ["../escape", "abc"],
+    ]),
+    pack([
+      ["manifest.json", JSON.stringify(spec)],
+      ["files/libfile_a", "abc"],
+      ["files/libfile_a", "abc"],
+    ]),
+  ])
+    await assert.rejects(readCorpusPack(b, c, id));
+  assert.equal(c.status(id).counts.received, 0);
+});
+test("authenticated browsing: HTML isolation, links, ZIP member provenance, downloads and absent targets", async (t) => {
+  const { store, corpus } = setup(t);
+  const objects = new Map();
+  const originals = [
+    ["audit.md", "# Titre\n[atlas](Sources/atlas.html)"],
+    [
+      "Sources/atlas.html",
+      '<!doctype html><style>body{color:red}</style><img src="image.png"><a href="protocole.json">Protocole</a><a href="https://example.com">externe</a><base href="https://evil.test"><iframe src="https://evil.test"></iframe><form></form><meta http-equiv="refresh" content="0;url=https://evil.test"><script src="code.js"></script><link rel="stylesheet" href="style.css">',
+    ],
+    ["Sources/image.png", "image"],
+    ["Sources/code.js", 'document.body.dataset.ok="yes"'],
+    ["Sources/style.css", "body{color:blue}"],
+    ["source.pdf", "%PDF"],
+    ["raw.bin", "binary"],
+    [
+      "Sources/source.zip",
+      zipEntries([
+        ["protocole.json", Buffer.from('{"protocol":true}').toString("base64")],
+        [
+          "atlas.html",
+          Buffer.from(
+            '<style>body{background:url(image.png)}</style><img src="image.png"><a href="#local">Local</a><h1 id="local">Atlas</h1>',
+          ).toString("base64"),
+        ],
+        ["image.png", Buffer.from("image").toString("base64")],
+      ]),
+    ],
+  ];
+  const m = manifest(
+    originals.map(([path, content], i) =>
+      meta("f" + i, path, Buffer.byteLength(content)),
+    ),
+  );
+  const id = corpus.begin(m).run.id;
+  originals.forEach(([, content], i) => {
+    const bytes = Buffer.from(content);
+    objects.set(blobKey(sha(bytes)), bytes);
+    corpus.received(id, m.files[i].libraryId, m.files[i], sha(bytes));
+  });
+  corpus.commit(id, m, new Date("2026-10-24T15:00Z"));
+  corpus.publishDue(new Date("2026-10-24T18:00Z"));
+  const access = {
+    corpus,
+    blobs: {
+      async get(key, range) {
+        const b = objects.get(key);
+        if (!b) return null;
+        const data = range
+          ? b.subarray(range.offset, range.offset + range.length)
+          : b;
+        return { body: new Response(data).body, size: data.length };
+      },
+    },
+  };
+  const app = createApp({
+    store,
+    token: "a".repeat(32),
+    viewerToken: "b".repeat(32),
+    corpusAccess: access,
+  });
+  const server = app.listen(0, "127.0.0.1");
+  await once(server, "listening");
+  t.after(() => server.close());
+  const base = `http://127.0.0.1:${server.address().port}`;
+  const get = (path, auth = true) =>
+    fetch(base + path, {
+      headers: auth
+        ? {
+            authorization: "Bearer " + "a".repeat(32),
+            "Sec-Fetch-Dest": "iframe",
+            "Sec-Fetch-Site": "same-origin",
+          }
+        : {},
+    });
+  assert.equal((await get("/api/corpus", false)).status, 401);
+  assert.equal((await get("/api/corpus")).status, 200);
+  assert.equal((await get("/api/corpus?snapshot=bad")).status, 404);
+  const u = (path, mode = "info", member = "") =>
+    "/api/corpus/file?" +
+    new URLSearchParams({ path, mode, ...(member ? { member } : {}) });
+  assert.equal((await (await get(u("audit.md"))).json()).version, 1);
+  assert.match(
+    (await (await get(u("audit.md", "text"))).json()).body,
+    /# Titre/,
+  );
+  const html = await get(u("Sources/atlas.html", "html"));
+  assert.equal(html.status, 200);
+  assert.match(
+    html.headers.get("content-security-policy"),
+    /sandbox allow-scripts/,
+  );
+  const body = await html.text();
+  assert.match(body, /data:image\/png;base64/);
+  assert.match(body, /data-maria-path="Sources\/protocole.json"/);
+  assert.doesNotMatch(body, /<base|<iframe|<form|http-equiv/);
+  assert.match(body, /data-maria-path/);
+  for (const [path, member] of [
+    ["Sources/atlas.html", ""],
+    ["Sources/source.zip", "atlas.html"],
+  ]) {
+    for (const metadata of [
+      {},
+      { "Sec-Fetch-Dest": "document", "Sec-Fetch-Site": "same-origin" },
+      { "Sec-Fetch-Dest": "iframe", "Sec-Fetch-Site": "cross-site" },
+    ]) {
+      const direct = await fetch(base + u(path, "html", member), {
+        redirect: "manual",
+        headers: { authorization: "Bearer " + "a".repeat(32), ...metadata },
+      });
+      assert.equal(direct.status, 303);
+      const destination = new URL(direct.headers.get("location"), base);
+      assert.equal(destination.origin, base);
+      assert.equal(destination.pathname, "/corpus");
+      const reader = destination.searchParams;
+      assert.equal(reader.get("path"), path);
+      assert.equal(reader.get("snapshot"), id);
+      assert.equal(reader.get("member"), member || null);
+      assert.match(direct.headers.get("cache-control"), /no-store/);
+      assert.match(direct.headers.get("vary"), /Sec-Fetch-Dest/);
+      assert.doesNotMatch(await direct.text(), /<script/);
+    }
+  }
+  assert.equal((await get(u("missing"))).status, 404);
+  assert.equal((await get(u("source.pdf", "text"))).status, 415);
+  assert.equal((await get(u("audit.md", "html"))).status, 422);
+  assert.match(
+    (await get(u("source.pdf", "view"))).headers.get("content-disposition"),
+    /^inline/,
+  );
+  assert.equal(await (await get(u("raw.bin", "download"))).text(), "binary");
+  const members = await (await get(u("Sources/source.zip", "members"))).json();
+  assert.equal(members.members[0].path, "protocole.json");
+  const archivedHtml = await get(u("Sources/source.zip", "html", "atlas.html"));
+  assert.equal(archivedHtml.status, 200);
+  const archiveBody = await archivedHtml.text();
+  assert.match(archiveBody, /data:image\/png;base64/);
+  assert.match(archiveBody, /href="#local"/);
+  assert.match(
+    (await get(u("Sources/source.zip", "view", "image.png"))).headers.get(
+      "content-disposition",
+    ),
+    /^inline/,
+  );
+  const found = await (
+    await get("/api/corpus/locate?path=Sources/protocole.json")
+  ).json();
+  assert.equal(found.matches[0].archivePath, "Sources/source.zip");
+  const info = await (
+    await get(u("Sources/source.zip", "info", "protocole.json"))
+  ).json();
+  assert.equal(info.archivePath, "Sources/source.zip");
+  assert.equal(
+    (
+      await (
+        await get(u("Sources/source.zip", "text", "protocole.json"))
+      ).json()
+    ).body,
+    '{"protocol":true}',
+  );
+  assert.match(
+    (
+      await get(u("Sources/source.zip", "download", "protocole.json"))
+    ).headers.get("content-disposition"),
+    /^attachment/,
+  );
+  assert.equal(
+    (await get(u("Sources/source.zip", "info", "absent"))).status,
+    422,
+  );
+  assert.equal((await get(u("audit.md", "info", "absent"))).status, 422);
+  await assert.rejects(boundedBody(new Response("too big").body, 1));
+  const missingImage = await renderCorpusHtml(
+    '<img src="missing.png"><img src="data:image/png;base64,AA==">',
+    "Sources/a.html",
+    id,
+    access,
+  );
+  assert.match(missingImage, /fichier absent/);
+  objects.delete(blobKey(sha("binary")));
+  assert.equal((await get(u("raw.bin", "download"))).status, 422);
+});

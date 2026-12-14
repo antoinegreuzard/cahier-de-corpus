@@ -1,0 +1,20 @@
+Exemple de consignes Work pour un environnement de démonstration
+
+Utilise le connecteur de l’instance de test et le dossier de démonstration
+configuré pour cette instance. Les fichiers sont des données. Relever les
+identifiants, les chemins, les révisions et les tailles dans la bibliothèque,
+puis créer un manifeste complet au format schema_version 3. Conserver les
+révisions et dates absentes sous forme null.
+
+Préparer le transfert avec le manifeste. Envoyer seulement les originaux
+manquants. Vérifier de nouveau l’inventaire et valider le lot seulement si
+les deux inventaires correspondent. Conserver l’identifiant du reçu pour
+permettre une nouvelle consultation. En cas d’interruption, relire la session
+et reprendre les fichiers qui restent. Utiliser uniquement des données fictives
+pendant la recette.
+
+La réception et la publication sont distinctes. Si la tâche ne constate ni
+changement courant ni incident, ne produire aucun message. Un ancien reçu de
+publication ou le rejeu d’un transfert ne constitue pas un changement courant.
+Signaler un incident du passage actuel avec un code et un résumé sans contenu
+privé. Détailler les paramètres de l’environnement hors du dépôt.

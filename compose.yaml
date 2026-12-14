@@ -1,0 +1,18 @@
+services:
+  maria:
+    build: .
+    restart: unless-stopped
+    ports:
+      - "127.0.0.1:3000:3000"
+    volumes:
+      - maria-data:/data
+      # Pour une synchronisation continue, monter un export local de la librairie :
+      # - /chemin/lettre-maria:/inbox:ro
+    environment:
+      PRIVATE_MODE: "true"
+      # Mettre true derrière un proxy HTTPS.
+      SECURE_COOKIES: "false"
+      # LIBRARY_DIR: /inbox
+    init: true
+volumes:
+  maria-data:

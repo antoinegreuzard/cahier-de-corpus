@@ -1,0 +1,14 @@
+.git
+.local
+.env*
+node_modules
+**/node_modules
+dist
+inbox
+test-results
+playwright-report
+tests
+
+.next
+.vercel
+*.tsbuildinfo

@@ -1,0 +1,20 @@
+name: Signaler un problème
+description: Un comportement incorrect dans l’application
+body:
+  - type: textarea
+    id: reproduction
+    attributes:
+      label: Étapes pour reproduire
+      description: Utiliser des données fictives et des captures anonymisées. Pour une vulnérabilité, suivre la politique SECURITY.md et utiliser le signalement privé.
+    validations:
+      required: true
+  - type: textarea
+    id: expected
+    attributes:
+      label: Comportement attendu et comportement observé
+    validations:
+      required: true
+  - type: input
+    id: environment
+    attributes:
+      label: Navigateur, version et environnement

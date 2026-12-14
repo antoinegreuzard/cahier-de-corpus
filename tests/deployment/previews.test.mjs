@@ -1,0 +1,361 @@
+import "../helpers/deployment-targets.mjs";
+import test from "node:test";
+import assert from "node:assert/strict";
+import { createHash } from "node:crypto";
+import { readdir, readFile } from "node:fs/promises";
+import {
+  targets,
+  previewProject,
+  validatePR,
+  availablePreview,
+  workerUpload,
+  workerArtifact,
+  createPreview,
+  deletePreview,
+} from "../../scripts/preview-deploy.ts";
+import { configureVercel } from "../../scripts/configure-vercel.ts";
+import { backendOrigin } from "../../shared/backend.ts";
+import { zipEntries } from "../helpers/library-bundle.mjs";
+const previewId = "prj_fixturePreviewOnly";
+const pr = {
+  number: 42,
+  state: "open",
+  head: {
+    sha: "a".repeat(40),
+    ref: "test/preview",
+    repo: { id: targets.repoId },
+  },
+};
+const origin = "https://lettre-maria-abc-fixture-team.vercel.app";
+const keys = {
+  admin: "test-admin-".repeat(6),
+  reader: "test-reader-".repeat(6),
+};
+test("preview configuration fails closed and rejects forks, unsafe origins and the fourth active namespace", async () => {
+  validatePR(pr);
+  assert.throws(() =>
+    validatePR({ ...pr, head: { ...pr.head, repo: { id: 1 } } }),
+  );
+  assert.throws(() => validatePR({ ...pr, number: -1 }));
+  assert.throws(() => validatePR({ ...pr, state: "closed" }));
+  for (const url of [
+    undefined,
+    "https://lettre-maria.maria-fixture.workers.dev",
+    "https://attacker.workers.dev",
+  ])
+    assert.throws(() => backendOrigin(url, false, "preview"));
+  assert.equal(
+    backendOrigin(
+      "https://lettre-maria-pr-42.maria-fixture.workers.dev",
+      false,
+      "preview",
+    ),
+    "https://lettre-maria-pr-42.maria-fixture.workers.dev",
+  );
+  assert.equal(
+    availablePreview(
+      [
+        "lettre-maria",
+        "lettre-maria-pr-1",
+        "lettre-maria-pr-2",
+        "lettre-maria-pr-3",
+      ],
+      42,
+    ),
+    false,
+  );
+  assert.equal(
+    availablePreview(
+      ["lettre-maria-pr-1", "lettre-maria-pr-2", "lettre-maria-pr-3"],
+      2,
+    ),
+    true,
+  );
+  assert.equal(
+    availablePreview(
+      ["lettre-maria-pr-1", "lettre-maria-pr-1", "lettre-maria-pr-2"],
+      3,
+    ),
+    true,
+  );
+  assert.throws(() =>
+    workerUpload(Buffer.from("test"), "https://attacker.vercel.app", keys),
+  );
+  const metadata = JSON.parse(
+    await workerUpload(Buffer.from("test"), origin, keys)
+      .get("metadata")
+      .text(),
+  );
+  assert.deepEqual(metadata.exports, {
+    MariaArchive: { type: "durable-object", storage: "sqlite" },
+  });
+  assert.ok(
+    !metadata.bindings.some((b) => b.type === "kv_namespace" || b.script_name),
+  );
+  assert.equal(
+    metadata.bindings.find((b) => b.name === "APP_ENV").text,
+    "preview",
+  );
+});
+test("artifact download accepts only the digest-verified single Worker module without executing it", async () => {
+  const code = Buffer.from("throw new Error('must never execute in CI')");
+  const archive = zipEntries([["index.js", code.toString("base64")]]);
+  const hash = (b) => `sha256:${createHash("sha256").update(b).digest("hex")}`;
+  assert.deepEqual(await workerArtifact(archive, hash(archive)), code);
+  await assert.rejects(workerArtifact(archive, "sha256:" + "0".repeat(64)));
+  const wrong = zipEntries([["evil.sh", code.toString("base64")]]);
+  await assert.rejects(workerArtifact(wrong, hash(wrong)), /inattendu/);
+});
+test("preview deployment pins the tested Git commit, stores test keys only in Preview, and never touches production bindings", async () => {
+  const calls = [];
+  const vercel = async (path, method = "GET", body) => {
+    calls.push({ path, method, body });
+    if (path === `/v9/projects/${previewId}`)
+      return {
+        id: previewId,
+        name: "lettre-maria-preview",
+        accountId: targets.team,
+        link: { type: "github", repoId: targets.repoId },
+      };
+    if (path.includes("/env")) {
+      if (method === "GET") return { envs: [] };
+      assert.equal(body.type, "encrypted");
+      assert.deepEqual(body.target, ["preview"]);
+      assert.equal(body.gitBranch, pr.head.ref);
+      return {};
+    }
+    assert.equal(method, "POST");
+    assert.equal(body.target, undefined);
+    assert.equal(body.gitSource.sha, pr.head.sha);
+    assert.equal(body.gitSource.ref, pr.head.ref);
+    assert.ok(body.env.MARIA_BACKEND_URL.includes("-pr-42."));
+    return {
+      id: "dpl_test",
+      projectId: previewId,
+      readyState: "READY",
+      target: null,
+      url: new URL(origin).hostname,
+      meta: body.meta,
+    };
+  };
+  const cf = async (path, method, body) => {
+    assert.ok(path.startsWith("/workers/scripts/lettre-maria-pr-42"));
+    calls.push({ path, method });
+    if (body instanceof FormData) {
+      const metadata = JSON.parse(await body.get("metadata").text());
+      assert.equal(
+        metadata.bindings.find((b) => b.name === "PUBLIC_APP_ORIGIN").text,
+        origin,
+      );
+    }
+    if (path.endsWith("/schedules")) assert.deepEqual(body, []);
+    return {};
+  };
+  const result = await createPreview(
+    vercel,
+    cf,
+    pr,
+    Buffer.from("test module"),
+    undefined,
+    undefined,
+    previewId,
+  );
+  assert.equal(result.origin, origin);
+  assert.equal(calls.filter((c) => c.path === "/v13/deployments").length, 1);
+  assert.ok(
+    !calls.some(
+      (c) =>
+        /promote|alias|domain/.test(c.path) && !c.path.endsWith("/subdomain"),
+    ),
+  );
+});
+test("preview deletion removes its namespace before its Worker and cannot delete production or foreign bindings", async () => {
+  const calls = [];
+  const cf = async (path, method = "GET", body) => {
+    calls.push({ path, method });
+    if (method === "GET")
+      return {
+        bindings: [
+          { name: "APP_ENV", type: "plain_text", text: "preview" },
+          {
+            type: "durable_object_namespace",
+            name: "ARCHIVE",
+            class_name: "MariaArchive",
+          },
+        ],
+      };
+    if (method === "PUT") {
+      const metadata = JSON.parse(await body.get("metadata").text());
+      assert.deepEqual(metadata.exports, {
+        MariaArchive: { type: "durable-object", state: "deleted" },
+      });
+      assert.deepEqual(metadata.bindings, [
+        { type: "plain_text", name: "APP_ENV", text: "preview" },
+      ]);
+    }
+    return {};
+  };
+  const vercel = async (path, method = "GET") => {
+    calls.push({ path, method });
+    return { envs: [] };
+  };
+  await deletePreview(
+    cf,
+    vercel,
+    42,
+    [
+      {
+        uid: "dpl_preview",
+        meta: {
+          mariaPreviewPr: "42",
+          mariaPreviewWorker: "lettre-maria-pr-42",
+        },
+      },
+      { uid: "dpl_prod" },
+    ],
+    true,
+    previewId,
+  );
+  assert.ok(
+    calls.findIndex((c) => c.method === "PUT") <
+      calls.findIndex((c) => c.method === "DELETE"),
+  );
+  assert.ok(!calls.some((c) => c.path.includes("dpl_prod")));
+  await assert.rejects(
+    deletePreview(
+      async () => ({
+        bindings: [{ name: "APP_ENV", type: "plain_text", text: "production" }],
+      }),
+      vercel,
+      42,
+      [],
+      true,
+      previewId,
+    ),
+  );
+});
+test("cleanup also removes test keys when a failed preview never created a Worker", async () => {
+  const calls = [];
+  await deletePreview(
+    async () => {
+      throw new Error("No Worker exists");
+    },
+    async (path, method = "GET") => {
+      calls.push({ path, method });
+      return {
+        envs: [
+          {
+            id: "test-key",
+            key: "MARIA_PREVIEW_PR_42_ADMIN_KEY",
+            target: ["preview"],
+          },
+          {
+            id: "other-key",
+            key: "MARIA_PREVIEW_PR_43_ADMIN_KEY",
+            target: ["preview"],
+          },
+        ],
+      };
+    },
+    42,
+    [],
+    false,
+    previewId,
+  );
+  assert.deepEqual(
+    calls.filter((c) => c.method === "DELETE"),
+    [
+      {
+        path: `/v9/projects/${previewId}/env/test-key`,
+        method: "DELETE",
+      },
+    ],
+  );
+});
+test("basic telemetry activation is restricted to the verified Hobby project and never calls billing APIs", async () => {
+  for (const accountId of ["team_other", targets.team]) {
+    const methods = [];
+    let settings = {};
+    const request = async (url, init) => {
+      assert.equal(url.origin, "https://api.vercel.com");
+      assert.equal(init.redirect, "error");
+      methods.push(init.method);
+      assert.ok(!/billing|subscription|teams/.test(url.pathname));
+      if (init.method === "GET")
+        return Response.json({ id: targets.project, accountId, ...settings });
+      if (init.method === "POST") {
+        assert.equal(url.pathname, "/web/insights/toggle");
+        assert.deepEqual(JSON.parse(init.body), { value: true });
+        return Response.json({ value: true });
+      }
+      settings = JSON.parse(init.body);
+      return Response.json(settings);
+    };
+    if (accountId !== targets.team) {
+      await assert.rejects(configureVercel("test", request));
+      assert.deepEqual(methods, ["GET"]);
+    } else await configureVercel("test", request);
+  }
+});
+test("public workflows perform checks without deploy permissions, credentials or uploaded artifacts", async () => {
+  const folder = ".github/workflows";
+  const names = (await readdir(folder)).sort();
+  assert.deepEqual(names, ["ci.yml", "deepsec.yml"]);
+  for (const name of names) {
+    const workflow = await readFile(`${folder}/${name}`, "utf8");
+    assert.match(workflow, /permissions:\n {2}contents: read/);
+    assert.match(workflow, /persist-credentials: false/);
+    assert.doesNotMatch(
+      workflow,
+      /secrets\.|id-token:|deployments:|pull_request_target|workflow_run|upload-artifact/,
+    );
+  }
+});
+
+test("preview isolation refuses production before any API call and requires dedicated configuration", async () => {
+  assert.throws(() => previewProject({}, targets.project), /Configurer/);
+  assert.throws(
+    () =>
+      previewProject(
+        { MARIA_PREVIEW_VERCEL_PROJECT_ID: targets.project },
+        targets.project,
+      ),
+    /production/,
+  );
+  assert.throws(
+    () =>
+      previewProject({
+        MARIA_PREVIEW_VERCEL_PROJECT_ID: "https://example.invalid",
+      }),
+    /Configurer/,
+  );
+  assert.equal(
+    previewProject(
+      { MARIA_PREVIEW_VERCEL_PROJECT_ID: previewId },
+      targets.project,
+    ),
+    previewId,
+  );
+  let calls = 0;
+  const api = async () => {
+    calls++;
+    throw Error("must not call production");
+  };
+  await assert.rejects(
+    createPreview(
+      api,
+      api,
+      pr,
+      Buffer.from("fixture"),
+      undefined,
+      undefined,
+      targets.project,
+    ),
+    /production/,
+  );
+  await assert.rejects(
+    deletePreview(api, api, 42, [], true, targets.project),
+    /production/,
+  );
+  assert.equal(calls, 0);
+});

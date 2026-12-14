@@ -1,0 +1,307 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import { once } from "node:events";
+import { randomBytes } from "node:crypto";
+import { openStore } from "../../server/store.ts";
+import { createApp } from "../../server/app.ts";
+import { durableSessions } from "../../worker/storage.ts";
+import { execFileSync } from "node:child_process";
+import { zipEntries } from "../helpers/library-bundle.mjs";
+
+async function fixture(t, options = {}) {
+  const store = openStore();
+  const token = randomBytes(32).toString("hex"),
+    viewerToken = randomBytes(32).toString("hex");
+  const server = createApp({ store, token, viewerToken, ...options }).listen(
+    0,
+    "127.0.0.1",
+  );
+  await once(server, "listening");
+  t.after(() => {
+    server.close();
+    store.close();
+  });
+  const base = `http://127.0.0.1:${server.address().port}`;
+  const request = (path, options) => fetch(base + path, options);
+  const headers = {
+    authorization: `Bearer ${token}`,
+    "content-type": "application/json",
+  };
+  const post = (path, body, h = headers) =>
+    request(path, { method: "POST", headers: h, body: JSON.stringify(body) });
+  return { store, token, viewerToken, request, post, headers };
+}
+const record = {
+  sourceKey: "releve.md",
+  filename: "releve.md",
+  content: "# Observation\nRaccord indécidable.",
+};
+
+test("Vercel origin can authenticate; unrelated origins, malformed origins and reader writes are refused", async (t) => {
+  const { post, token, request, viewerToken } = await fixture(t, {
+    publicOrigin: "https://maria.example.test",
+    secureCookies: true,
+  });
+  const login = await post(
+    "/api/session",
+    { token },
+    {
+      "content-type": "application/json",
+      origin: "https://maria.example.test",
+    },
+  );
+  assert.equal(login.status, 200);
+  assert.match(login.headers.get("set-cookie"), /Secure/);
+  assert.match(login.headers.get("set-cookie"), /HttpOnly/);
+  assert.match(login.headers.get("set-cookie"), /SameSite=Strict/);
+  for (const origin of [
+    "null",
+    "https://maria.example.test.attacker.example",
+    "https://other.vercel.app",
+  ])
+    assert.equal(
+      (
+        await post(
+          "/api/session",
+          { token },
+          { "content-type": "application/json", origin },
+        )
+      ).status,
+      403,
+    );
+  const reader = await post(
+    "/api/session",
+    { token: viewerToken },
+    { "content-type": "application/json" },
+  );
+  const cookie = reader.headers.get("set-cookie").split(";")[0];
+  assert.equal(
+    (
+      await post(
+        "/api/admin/import",
+        { documents: [record] },
+        { "content-type": "application/json", cookie },
+      )
+    ).status,
+    401,
+  );
+  assert.equal(
+    (await request("/api/admin/session", { headers: { cookie } })).status,
+    200,
+  );
+  assert.equal(
+    (
+      await (
+        await request("/api/admin/session", { headers: { cookie } })
+      ).json()
+    ).authenticated,
+    false,
+  );
+});
+
+test("login throttling rejects repeated guesses but preserves valid keys behind a shared network", async (t) => {
+  const { post, token, viewerToken } = await fixture(t);
+  const created = await (
+    await post("/api/admin/readers", { kind: "key", label: "Fixture" })
+  ).json();
+  for (let i = 0; i < 10; i++)
+    assert.equal(
+      (
+        await post(
+          "/api/session",
+          { token: "wrong" },
+          { "content-type": "application/json" },
+        )
+      ).status,
+      401,
+    );
+  const limited = await post(
+    "/api/session",
+    { token: "still-wrong" },
+    { "content-type": "application/json" },
+  );
+  assert.equal(limited.status, 429);
+  assert.ok(!(await limited.text()).includes(token));
+  for (const key of [token, viewerToken, created.key])
+    assert.equal(
+      (
+        await post(
+          "/api/session",
+          { token: key },
+          { "content-type": "application/json" },
+        )
+      ).status,
+      200,
+    );
+  assert.equal(
+    (
+      await post(
+        "/api/admin/session",
+        { token },
+        { "content-type": "application/json" },
+      )
+    ).status,
+    200,
+  );
+});
+
+test("concurrent imports and publications create only one immutable version and one publication", async (t) => {
+  const { post, store, request, headers } = await fixture(t);
+  const responses = await Promise.all(
+    Array.from({ length: 15 }, () =>
+      post("/api/admin/import", { documents: [record] }),
+    ),
+  );
+  assert.ok(responses.every((r) => r.status === 200));
+  assert.equal(store.pendingCount(), 1);
+  const results = await Promise.all(
+    Array.from({ length: 10 }, async () =>
+      (await post("/api/admin/publish", {})).json(),
+    ),
+  );
+  assert.equal(results.filter((r) => r.publication).length, 1);
+  assert.equal(store.publications().length, 1);
+  const id = store.list()[0].id;
+  assert.equal(
+    (await request(`/api/documents/${id}?version=0`, { headers })).status,
+    400,
+  );
+  assert.equal(
+    (await request(`/api/documents/${id}/download/-1`, { headers })).status,
+    400,
+  );
+  assert.equal(
+    (await request(`/api/documents/${id}/download/99`, { headers })).status,
+    404,
+  );
+  assert.equal(
+    (await request("/api/documents/missing", { headers })).status,
+    404,
+  );
+  assert.equal((await request("/api/unknown", { headers })).status, 404);
+  const overview = await (await request("/api/overview", { headers })).json();
+  assert.equal(overview.documents, 1);
+  assert.equal(overview.revisions, 1);
+  assert.equal(overview.timezone, "Europe/Paris");
+});
+
+test("HTTP ZIP import accepts exact originals and rejects corrupt archives without partial updates", async (t) => {
+  const { request, headers, store, post } = await fixture(t);
+  const archive = execFileSync("python3", [
+    "-c",
+    'import io,zipfile,sys; b=io.BytesIO(); z=zipfile.ZipFile(b,"w"); z.writestr("journal_veille.md","# Veille\\nAucune conclusion nouvelle."); z.close(); sys.stdout.buffer.write(b.getvalue())',
+  ]);
+  const upload = (body) =>
+    request("/api/admin/import-zip", {
+      method: "POST",
+      headers: {
+        authorization: headers.authorization,
+        "content-type": "application/zip",
+      },
+      body,
+    });
+  assert.equal((await upload(archive)).status, 200);
+  assert.equal(store.pendingCount(), 1);
+  assert.equal((await upload(Buffer.from("corrupted"))).status, 400);
+  assert.equal((await post("/api/admin/import-zip", {})).status, 400);
+  assert.equal(
+    (
+      await post("/api/admin/import", {
+        documents: [record, { ...record, sourceKey: "../bad.md" }],
+      })
+    ).status,
+    400,
+  );
+  assert.equal(store.pendingCount(), 1);
+  assert.equal((await request("/api/admin/status", { headers })).status, 200);
+});
+
+test("ZIP corruption in the last entry rejects the entire HTTP import before any write", async (t) => {
+  const { request, headers, store } = await fixture(t);
+  const bodies = [
+    Buffer.from("Premier original fictif"),
+    Buffer.from("Dernier original fictif"),
+  ];
+  const archive = zipEntries(
+    bodies.map((body, i) => [`audit-${i}.md`, body.toString("base64")]),
+  );
+  const corrupted = Buffer.from(archive);
+  const offset = corrupted.indexOf(bodies[1]);
+  assert.ok(offset > 0);
+  corrupted[offset] ^= 1;
+  const upload = (body) =>
+    request("/api/admin/import-zip", {
+      method: "POST",
+      headers: {
+        authorization: headers.authorization,
+        "content-type": "application/zip",
+      },
+      body,
+    });
+  const rejected = await upload(corrupted);
+  assert.equal(rejected.status, 400);
+  assert.match(await rejected.text(), /CRC/);
+  assert.equal(store.pendingCount(), 0);
+  assert.equal(
+    store.db.prepare("SELECT COUNT(*) AS n FROM documents").get().n,
+    0,
+  );
+  assert.equal((await upload(archive)).status, 200);
+  assert.equal(store.pendingCount(), 2);
+});
+
+test("JSON export preserves source text and never includes authentication material", async (t) => {
+  const { post, request, headers, token, viewerToken } = await fixture(t);
+  await post("/api/admin/import", {
+    documents: [
+      { ...record, title: 'A & B <script> "test"', sourceRevision: "v1" },
+    ],
+    historical: true,
+  });
+  await post("/api/admin/publish", {});
+  const raw = await (await request("/api/export", { headers })).text();
+  assert.ok(!raw.includes(token));
+  assert.ok(!raw.includes(viewerToken));
+  const exported = JSON.parse(raw);
+  assert.equal(exported.documents[0].title, 'A & B <script> "test"');
+  assert.equal(exported.documents[0].sourceRevision, "v1");
+});
+
+test("durable session store survives reconstruction, prunes expiry and invalidates rotated keys", (t) => {
+  const store = openStore();
+  t.after(() => store.close());
+  const sessions = durableSessions(store.db, "epoch-1");
+  sessions.set("private-session", {
+    role: "reader",
+    expiry: Date.now() + 10000,
+  });
+  assert.equal(
+    durableSessions(store.db, "epoch-1").get("private-session").role,
+    "reader",
+  );
+  assert.equal(
+    durableSessions(store.db, "epoch-2").get("private-session"),
+    undefined,
+  );
+  sessions.set("expired", { role: "admin", expiry: 0 });
+  sessions.prune();
+  assert.equal(sessions.get("expired"), undefined);
+  assert.equal(
+    store.db
+      .prepare("SELECT id FROM sessions")
+      .get()
+      .id.includes("private-session"),
+    false,
+  );
+  sessions.delete("private-session");
+  assert.equal(sessions.get("private-session"), undefined);
+});
+
+test("missing or identical application keys fail closed", (t) => {
+  const store = openStore();
+  t.after(() => store.close());
+  for (const token of [undefined, "", "short"])
+    assert.throws(() => createApp({ store, token }), /Clés/);
+  const token = randomBytes(32).toString("hex");
+  assert.throws(() => createApp({ store, token, viewerToken: token }), /Clés/);
+});

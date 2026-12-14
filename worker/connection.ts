@@ -1,0 +1,242 @@
+import { createHash } from "node:crypto";
+import {
+  OAuthAuthorizationServer,
+  OAuthResourceServer,
+  AuthorizationError,
+  CimdFetchError,
+  insufficientScope,
+} from "@cloudflare/workers-oauth-provider";
+import { backendOrigin } from "../shared/backend.ts";
+import { handleMcp } from "./mcp.ts";
+
+type WorkEnv = Env & { OAUTH_KV: KVNamespace; MARIA_BACKEND_URL: string };
+export const CHATGPT_CLIENT = "https://chatgpt.com/oauth/client.json";
+const AUTHORIZE_PATH = "/api/connect/authorize";
+export type ConnectionIdentity = { userId: string; epoch: string };
+export function connectionEpoch(env: Env) {
+  return createHash("sha256")
+    .update(env.MARIA_ADMIN_TOKEN + ":" + env.MARIA_VIEWER_TOKEN)
+    .digest("hex");
+}
+export function archive(env: Env) {
+  return env.ARCHIVE.get(env.ARCHIVE.idFromName("lettre-maria"));
+}
+const escape = (value: string) =>
+  value.replace(/[&<>"']/g, (c) => `&#${c.charCodeAt(0)};`);
+function page(body: string, headers = new Headers(), status = 200) {
+  headers.set("Content-Type", "text/html; charset=utf-8");
+  headers.set("Cache-Control", "no-store");
+  headers.set(
+    "Content-Security-Policy",
+    "default-src 'none'; style-src 'self'; form-action 'self' https://chatgpt.com; base-uri 'none'; frame-ancestors 'none'",
+  );
+  // Chromium sends Origin: null on form navigation under no-referrer. Keep
+  // same-origin POST validation while hiding the authorization URL cross-site.
+  headers.set("Referrer-Policy", "same-origin");
+  headers.set("X-Content-Type-Options", "nosniff");
+  headers.set("X-Frame-Options", "DENY");
+  return new Response(
+    `<!doctype html><html lang="fr"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Connexion Work · Lettre Maria</title><link rel="stylesheet" href="/connection.css"><main><p>LETTRE MARIA</p>${body}</main></html>`,
+    { status, headers },
+  );
+}
+function authServer(env: WorkEnv, issuer: string, resource: string) {
+  return new OAuthAuthorizationServer<WorkEnv>({
+    issuer,
+    resources: [resource],
+    defaultResource: resource,
+    authorizeEndpoint: `${env.PUBLIC_APP_ORIGIN}${AUTHORIZE_PATH}`,
+    tokenEndpoint: "/api/connect/token",
+    scopesSupported: ["maria.sync", "maria.corpus", "offline_access"],
+    clientIdMetadataDocumentEnabled: true,
+    accessTokenTTL: 3600,
+    refreshTokenTTL: 90 * 24 * 3600,
+    // The library otherwise logs protocol errors. Do not log authorization input.
+    onError: () => undefined,
+  });
+}
+export async function connectionRoute(
+  request: Request,
+  bindings: Env & { OAUTH_KV?: KVNamespace; MARIA_BACKEND_URL?: string },
+  ctx: ExecutionContext,
+): Promise<Response | null> {
+  const url = new URL(request.url);
+  if (
+    !url.pathname.startsWith("/api/connect/") &&
+    !url.pathname.startsWith("/api/mcp") &&
+    !url.pathname.startsWith("/.well-known/oauth-")
+  )
+    return null;
+  if (!bindings.OAUTH_KV || !bindings.MARIA_BACKEND_URL)
+    return new Response(null, { status: 404 });
+  let issuer: string;
+  try {
+    issuer = backendOrigin(bindings.MARIA_BACKEND_URL);
+  } catch {
+    return new Response(null, { status: 503 });
+  }
+  const env = {
+    ...bindings,
+    OAUTH_KV: bindings.OAUTH_KV,
+    MARIA_BACKEND_URL: bindings.MARIA_BACKEND_URL,
+  };
+  const resourceUrl = `${issuer}/api/mcp`;
+  const as = authServer(env, issuer, resourceUrl);
+  if (url.pathname === AUTHORIZE_PATH) {
+    const oauth = as.getOAuthApi(env);
+    // Vercel forwards /api to the Worker. Use the configured application origin,
+    // never a client-supplied Host/X-Forwarded-Host, for the advertised endpoint.
+    const canonical = new Request(
+      `${env.PUBLIC_APP_ORIGIN}${url.pathname}${url.search}`,
+      request,
+    );
+    try {
+      if (!["GET", "POST"].includes(request.method))
+        return new Response(null, { status: 405 });
+      const identity = await archive(env).connectionIdentity(
+        request.headers.get("cookie") || "",
+      );
+      if (request.method === "GET") {
+        if (url.searchParams.get("client_id") !== CHATGPT_CLIENT)
+          return page("<h1>Application non autorisée</h1>", undefined, 400);
+        const parsed = await oauth.parseAuthRequest(canonical);
+        // Form-navigation CSP also checks the final OAuth redirect. Only the
+        // official hosted ChatGPT callback origin is supported by this connector.
+        if (new URL(parsed.redirectUri).origin !== "https://chatgpt.com")
+          return page(
+            "<h1>Adresse de retour non autorisée</h1>",
+            undefined,
+            400,
+          );
+        if (!parsed.scope.includes("maria.sync"))
+          return page(
+            "<h1>Autorisation maria.sync requise</h1>",
+            undefined,
+            400,
+          );
+        if (!identity)
+          return page(
+            `<h1>Connecter Work à Lettre Maria</h1><p>Ouvrez le site et connectez-vous avec votre compte administrateur. Revenez ensuite ici pour reprendre.</p><p><a target="_blank" rel="noopener" href="${escape(env.PUBLIC_APP_ORIGIN)}">Ouvrir Lettre Maria</a></p><a href="${escape(canonical.url)}">Reprendre la connexion</a>`,
+          );
+        const details = await oauth.describeConsent(parsed);
+        const consent = await oauth.beginConsent(parsed);
+        const accessDescription = parsed.scope.includes("maria.corpus")
+          ? "Accès au dossier personnel Lettre Maria et à tous ses sous-dossiers : transférer les originaux, conserver leur historique et préparer une publication complète à 20 h Paris ou après la fin du transfert en cas de retard."
+          : "Accès administrateur limité aux quatre documents de Lettre Maria : consulter leur état, vérifier un export de la Bibliothèque et préparer les nouvelles versions pour la publication habituelle.";
+        return page(
+          `<h1>Autoriser ${escape(details.clientName)} ?</h1><p>Application de <strong>${escape(details.clientDomain || "")}</strong>. Retour vers <strong>${escape(details.redirectHost)}</strong>.</p><p>${escape(accessDescription)}</p><p>Autorisations : ${details.scope.map(escape).join(", ")}. Un jeton de renouvellement inutilisé expire après 90 jours.</p><form method="post"><input type="hidden" name="handle" value="${escape(consent.handle)}"><button name="decision" value="approve">Autoriser</button><button name="decision" value="deny">Refuser</button></form>`,
+          consent.headers,
+        );
+      }
+      if (!identity)
+        return page("<h1>Session administrateur requise</h1>", undefined, 401);
+      if (request.headers.get("origin") !== env.PUBLIC_APP_ORIGIN)
+        return page("<h1>Origine refusée</h1>", undefined, 403);
+      if (Number(request.headers.get("content-length")) > 16384)
+        return new Response(null, { status: 413 });
+      const reader = canonical.body?.getReader();
+      const chunks: Uint8Array[] = [];
+      let size = 0;
+      if (reader) {
+        try {
+          while (true) {
+            const { done, value } = await reader.read();
+            if (done) break;
+            size += value.byteLength;
+            if (size > 16384) return new Response(null, { status: 413 });
+            chunks.push(value);
+          }
+        } finally {
+          await reader.cancel();
+        }
+      }
+      const form = new URLSearchParams(Buffer.concat(chunks).toString("utf8"));
+      const handle = form.get("handle") || "";
+      if (form.get("decision") !== "approve") {
+        const denied = await oauth.denyConsent(canonical, handle);
+        return new Response(null, { status: 302, headers: denied.headers });
+      }
+      const approved = await oauth.approveConsent(canonical, handle);
+      if (
+        approved.request.clientId !== CHATGPT_CLIENT ||
+        !approved.request.scope.includes("maria.sync")
+      )
+        return page("<h1>Application non autorisée</h1>", undefined, 400);
+      const { redirectTo } = await oauth.completeAuthorization({
+        request: approved.request,
+        userId: identity.userId,
+        metadata: { label: "Work · Bibliothèque Lettre Maria" },
+        scope: approved.request.scope,
+        props: identity,
+      });
+      approved.headers.set("Location", redirectTo);
+      return new Response(null, { status: 302, headers: approved.headers });
+    } catch (error) {
+      if (
+        error instanceof AuthorizationError ||
+        error instanceof CimdFetchError
+      )
+        return page(
+          "<h1>Connexion refusée ou expirée</h1><p>Recommencez la connexion depuis Work.</p>",
+          undefined,
+          400,
+        );
+      return page(
+        "<h1>Connexion momentanément indisponible</h1>",
+        undefined,
+        503,
+      );
+    }
+  }
+  if (
+    url.pathname.startsWith("/api/mcp") ||
+    url.pathname.startsWith("/.well-known/oauth-protected-resource")
+  ) {
+    const resource = new OAuthResourceServer<WorkEnv, ConnectionIdentity>({
+      resourceMetadata: {
+        resource: resourceUrl,
+        authorization_servers: [issuer],
+        resource_name: "Lettre Maria · Bibliothèque",
+      },
+      requiredScopes: ["maria.sync"],
+      validateToken: (env) => async (resource, token) => {
+        const valid = await as.validateToken<ConnectionIdentity>(
+          resource,
+          token,
+          env,
+        );
+        if (
+          !valid ||
+          valid.clientId !== CHATGPT_CLIENT ||
+          valid.props?.epoch !== connectionEpoch(env) ||
+          valid.props.userId !== (await archive(env).connectionUserId())
+        )
+          return null;
+        return valid;
+      },
+      handler: {
+        fetch(request, env, context) {
+          if (!context.auth.scope.includes("maria.sync"))
+            return insufficientScope(context.auth, ["maria.sync"]);
+          return handleMcp(request, env, context.props, context.auth.scope);
+        },
+      },
+    });
+    const response = await resource.fetch(request, env, ctx);
+    if (
+      response.ok &&
+      request.method === "GET" &&
+      url.pathname.startsWith("/.well-known/oauth-protected-resource")
+    ) {
+      // Provider 1.2 treats configured scopes_supported as requiredScopes.
+      // Advertise the optional corpus scope without requiring it for old tools.
+      const metadata = (await response.json()) as Record<string, unknown>;
+      return Response.json({
+        ...metadata,
+        scopes_supported: ["maria.sync", "maria.corpus"],
+      });
+    }
+    return response;
+  }
+  return as.fetch(request, env, ctx);
+}

@@ -1,0 +1,547 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import { once } from "node:events";
+import { openStore } from "../../server/store.ts";
+import {
+  contentIndex,
+  extractLinks,
+  INDEX_LIMITS,
+} from "../../server/content-index.ts";
+import { createApp } from "../../server/app.ts";
+import { documentCatalog } from "../../server/document-catalog.ts";
+import { CORPUS_DATABASE_BUDGET } from "../../server/corpus-retention.ts";
+import { readingFixture } from "../helpers/reading-fixture.mjs";
+import { zipEntries } from "../helpers/library-bundle.mjs";
+import { inspectCorpusZip } from "../../server/corpus-zip.ts";
+import { highlightParts } from "../../shared/highlight.ts";
+import {
+  searchOptions,
+  searchParams,
+  fileFormat,
+  NO_EXTENSION,
+} from "../../shared/search.ts";
+function setup(t) {
+  const store = openStore();
+  t.after(() => store.close());
+  const access = readingFixture(store);
+  return { store, access, reading: contentIndex(store, access) };
+}
+test("format filters use only filename extensions and keep extensionless files searchable", async (t) => {
+  const { store, access } = setup(t);
+  const paths = [
+    "Archives/experiences.v10/assets/tessdata_license",
+    "Archives/experiences.v10/.notice",
+    "Archives/experiences.v10/README.",
+    "Archives/experiences.v10/rapport.MD",
+    "Archives/experiences.v10/archive.tar.gz",
+    "document.txt",
+  ];
+  await access.publish(paths.map((path) => [path, "Texte de contrôle."]));
+  assert.deepEqual(paths.map(fileFormat), [
+    NO_EXTENSION,
+    NO_EXTENSION,
+    NO_EXTENSION,
+    "md",
+    "gz",
+    "txt",
+  ]);
+  const catalog = documentCatalog(store, access.corpus);
+  const all = catalog.list();
+  assert.deepEqual(all.formats, [NO_EXTENSION, "gz", "md", "txt"]);
+  assert.equal(all.total, 6);
+  const options = searchOptions(new URLSearchParams({ format: NO_EXTENSION }));
+  const results = catalog.list("", "", 0, 24, options);
+  assert.deepEqual(
+    results.documents.map((d) => d.path).sort(),
+    paths.slice(0, 3).sort(),
+  );
+  const corpus = access.corpus.catalog(undefined, "", "", 0, options);
+  assert.equal(corpus.total, 3);
+  assert.deepEqual(corpus.formats, all.formats);
+});
+test("persisted revision counts refresh after publication and retention", async (t) => {
+  const { store, access } = setup(t);
+  const first = await access.publish([["a.md", "initial"]]);
+  const original = access.corpus.find("a.md");
+  assert.equal(access.corpus.index().revisions, 1);
+  await access.publish([["a.md", "updated"]]);
+  assert.equal(access.corpus.index().revisions, 2);
+  assert.equal(access.corpus.index(first).revisions, 2);
+  store.db
+    .prepare("INSERT INTO corpus_pruned_content VALUES(?,?,?)")
+    .run(original.sha256, new Date().toISOString(), original.bytes);
+  store.setSetting("corpusLastPrune", "revision-count-test");
+  assert.equal(access.corpus.index().revisions, 1);
+});
+test("old numeric checkpoints resume as stable IDs without restarting the index", async (t) => {
+  const { store, access, reading } = setup(t);
+  await access.publish(
+    Array.from({ length: 9 }, (_, i) => [`texte${i}.txt`, `Recherche ${i}`]),
+  );
+  reading.configure(true);
+  await reading.step();
+  const saved = JSON.parse(store.getSetting("readingIndex"));
+  assert.equal(saved.cursor, 8);
+  saved.todo = [8];
+  store.setSetting("readingIndex", JSON.stringify(saved));
+  const resumed = contentIndex(store, access);
+  await resumed.step();
+  assert.equal(resumed.status().complete, true);
+  assert.equal(resumed.status().indexed, 9);
+  assert.deepEqual(
+    resumed
+      .search("Recherche")
+      .hits.map((h) => h.path)
+      .sort(),
+    Array.from({ length: 9 }, (_, i) => `texte${i}.txt`),
+  );
+});
+test("incremental content search is accent-insensitive, bounded and limited to the requested publication", async (t) => {
+  const { store, access, reading } = setup(t);
+  assert.equal(reading.next(), null);
+  assert.deepEqual(reading.search("texte").hits, []);
+  reading.configure(true);
+  assert.equal((await reading.step()).snapshot, null);
+  const first = await access.publish([
+    [
+      "audit.md",
+      "# Étude\ncomparaison singulière [source](Sources/a.txt#preuve)\n[manquant](manquant.md)",
+    ],
+    ["Sources/a.txt", "une trace distincte"],
+    ["atlas.html", '<a href="audit.md">Audit</a><script>alert(1)</script>'],
+  ]);
+  assert.equal(reading.search("comparaison").hits.length, 0);
+  await reading.step();
+  assert.equal(reading.status().complete, true);
+  assert.equal(reading.next(), null);
+  assert.equal(reading.search("singuliere").hits[0].path, "audit.md");
+  assert.equal(reading.search('" OR body:* --').hits.length, 0);
+  assert.equal(reading.search("!!!").hits.length, 0);
+  assert.equal(reading.search("alert").hits.length, 0);
+  let reads = 0;
+  const get = access.blobs.get;
+  access.blobs.get = (...a) => {
+    reads++;
+    return get(...a);
+  };
+  await reading.step();
+  reading.search("singuliere");
+  assert.equal(reads, 0);
+  const second = await access.publish(
+    [
+      ["audit.md", "# Étude\ncomparaison nouvelle"],
+      ["Sources/a.txt", "une trace distincte"],
+      ["atlas.html", '<a href="audit.md">Audit</a><script>alert(1)</script>'],
+    ],
+    false,
+  );
+  await reading.step();
+  assert.equal(reading.search("nouvelle").hits.length, 0);
+  assert.throws(() => reading.search("nouvelle", second), /NOT_PUBLISHED/);
+  access.corpus.publishNow(second);
+  await reading.step();
+  await reading.step();
+  assert.equal(reads, 1);
+  assert.equal(reading.search("nouvelle").hits.length, 1);
+  assert.equal(reading.search("singuliere", first).hits.length, 0);
+  assert.equal(
+    store.db.prepare("SELECT count(*) n FROM reading_content").get().n,
+    3,
+  );
+  const resumed = contentIndex(store, access);
+  assert.equal(resumed.status().cursor, 3);
+  await resumed.step();
+  assert.equal(reads, 1);
+  const options = searchOptions(
+    new URLSearchParams({ scope: "content", format: "md", sort: "recent" }),
+  );
+  const catalog = documentCatalog(store, access.corpus).list(
+    "nouvelle",
+    "",
+    0,
+    24,
+    options,
+    resumed,
+  );
+  assert.equal(catalog.total, 1);
+  assert.match(catalog.documents[0].excerpt, /nouvelle/);
+  assert.match(catalog.documents[0].href, /highlight=nouvelle/);
+  assert.equal(
+    documentCatalog(store, access.corpus).list(
+      "",
+      "",
+      0,
+      24,
+      { ...options, folder: "Sources/", format: "txt", sort: "size" },
+      resumed,
+    ).total,
+    1,
+  );
+});
+test("content search requires every term beyond eight words and preserves long tokens", async (t) => {
+  const { access, reading } = setup(t);
+  const eight = "alpha bêta gamma delta epsilon zeta eta theta";
+  const prefix = "x".repeat(80);
+  await access.publish([
+    ["eight.txt", eight],
+    ["nine.txt", `${eight} iota`],
+    ["short-token.txt", prefix],
+    ["long-token.txt", `${prefix}y`],
+  ]);
+  reading.configure(true);
+  await reading.step();
+  const paths = (q) =>
+    reading
+      .search(q)
+      .hits.map((hit) => hit.path)
+      .sort();
+  assert.deepEqual(paths(eight), ["eight.txt", "nine.txt"]);
+  assert.deepEqual(
+    paths("ALPHA beta gamma delta epsilon zeta eta theta iota"),
+    ["nine.txt"],
+  );
+  assert.deepEqual(paths(`${eight} introuvable`), []);
+  assert.deepEqual(paths(`${prefix}y`), ["long-token.txt"]);
+  assert.deepEqual(paths(`${prefix}z`), []);
+  const fullQuery = "alpha ".repeat(49) + "absent";
+  assert.equal(fullQuery.length, 300);
+  assert.deepEqual(paths(fullQuery), []);
+  assert.equal(reading.search(`${eight} introuvable`).capped, false);
+});
+
+test("related documents preserve snapshot paths, backlinks, unavailable and removed originals", async (t) => {
+  const { store, access, reading } = setup(t);
+  reading.configure(true);
+  const source =
+    "# Audit\n[a](Sources/a.txt#preuve) [folder](Sources/) [absent](absent.txt) [copy](/corpus?path=Sources%2Fa.txt)";
+  const first = await access.publish([
+    ["audit.md", source],
+    ["Sources/a.txt", "[audit](../audit.md)"],
+    ["retire.txt", "old"],
+  ]);
+  await reading.step();
+  let links = reading.relations("audit.md", first);
+  assert.equal(links.outgoing[0].state, "available");
+  assert.equal(links.outgoing[0].fragment, "preuve");
+  assert.equal(links.outgoing[1].state, "available");
+  assert.equal(links.outgoing[2].state, "missing");
+  assert.equal(links.incoming[0].path, "Sources/a.txt");
+  assert.equal(links.analyzed, true);
+  const second = await access.publish([
+    ["audit.md", source + " [retiré](retire.txt)"],
+    ["Sources/a.txt", "[audit](../audit.md)"],
+  ]);
+  await reading.step();
+  await reading.step();
+  links = reading.relations("audit.md", second);
+  assert.equal(links.outgoing.at(-1).state, "removed");
+  assert.match(links.outgoing[0].href, new RegExp(second));
+  assert.equal(reading.relations("absent.txt", second).analyzed, false);
+  const file = access.corpus.find("Sources/a.txt");
+  store.db
+    .prepare("DELETE FROM corpus_blobs WHERE key=?")
+    .run(`sha256/${file.sha256}`);
+  assert.equal(reading.relations("audit.md").outgoing[0].state, "unavailable");
+  const remoteOriginals = new Set([`sha256/${file.sha256}`]);
+  access.hasOriginal = (key) => remoteOriginals.has(key);
+  assert.equal(reading.relations("audit.md").outgoing[0].state, "available");
+  remoteOriginals.clear();
+  assert.equal(reading.relations("audit.md").outgoing[0].state, "unavailable");
+  store.db
+    .prepare("INSERT INTO corpus_pruned_content VALUES(?,?,?)")
+    .run(file.sha256, new Date().toISOString(), file.bytes);
+  assert.equal(reading.relations("audit.md").outgoing[0].state, "pruned");
+});
+test("partial large texts, daily and storage budgets stop safely and resume without rereading unchanged originals", async (t) => {
+  const { store, access, reading } = setup(t);
+  await access.publish([
+    ["a.txt", "prefix " + "a".repeat(INDEX_LIMITS.fileBytes) + " secret-tail"],
+  ]);
+  reading.configure(true);
+  await reading.step();
+  assert.equal(reading.status().partial, 1);
+  assert.equal(reading.search("secret-tail").hits.length, 0);
+  assert.equal(reading.status().bytes, INDEX_LIMITS.fileBytes);
+  const saved = JSON.parse(store.getSetting("readingIndex"));
+  saved.writes = INDEX_LIMITS.dailyWrites;
+  store.setSetting("readingIndex", JSON.stringify(saved));
+  const resumed = contentIndex(store, access);
+  await resumed.step();
+  assert.equal(resumed.status().paused, "daily-budget");
+  assert.ok(resumed.next() > Date.now());
+  await resumed.step(new Date(Date.now() + 86400000));
+  assert.equal(resumed.status().paused, "");
+  assert.equal(resumed.status().cursor, 1);
+  resumed.configure(false);
+  assert.equal(resumed.next(), null);
+  assert.equal((await resumed.step()).enabled, false);
+  await access.publish([["a.txt", "new content"]]);
+  const full = contentIndex(store, access, () => CORPUS_DATABASE_BUDGET);
+  full.configure(true);
+  await full.step();
+  await full.step();
+  assert.equal(full.status().paused, "storage-budget");
+  assert.equal(full.next(), null);
+});
+test("missing blobs, concurrent batches and index errors leave a resumable checkpoint", async (t) => {
+  const { store, access, reading } = setup(t);
+  await access.publish([["a.md", "hello"]]);
+  reading.configure(true);
+  const get = access.blobs.get;
+  let release;
+  access.blobs.get = async () => {
+    await new Promise((r) => (release = r));
+    return null;
+  };
+  const pending = reading.step();
+  await new Promise((r) => setImmediate(r));
+  assert.equal((await reading.step()).cursor, 0);
+  release();
+  await pending;
+  assert.equal(reading.status().paused, "original-unavailable");
+  assert.equal(reading.status().cursor, 0);
+  access.blobs.get = async () => {
+    throw Error("private error");
+  };
+  reading.configure(true);
+  await reading.step();
+  assert.equal(reading.status().paused, "index-error");
+  assert.equal(
+    JSON.stringify(reading.status()).includes("private error"),
+    false,
+  );
+  access.blobs.get = get;
+  reading.configure(true);
+  await reading.step();
+  assert.equal(reading.status().complete, true);
+  assert.ok(store.getSetting("readingIndex"));
+});
+test("content endpoints require sessions; maintenance requires admin and rejects cross-origin requests", async (t) => {
+  const { store, access, reading } = setup(t);
+  await access.publish([["a.md", "# privé\nneedle"]]);
+  access.reading = reading;
+  access.scheduleReading = async () => {};
+  const app = createApp({
+    store,
+    token: "a".repeat(32),
+    viewerToken: "b".repeat(32),
+    corpusAccess: access,
+  });
+  const server = app.listen(0);
+  await once(server, "listening");
+  t.after(() => new Promise((r) => server.close(r)));
+  const origin = `http://127.0.0.1:${server.address().port}`;
+  const request = (path, options = {}) => fetch(origin + path, options);
+  for (const path of [
+    "/api/search-index",
+    "/api/corpus/relations?path=a.md",
+    "/api/document-catalog?scope=content&q=needle",
+  ])
+    assert.equal((await request(path)).status, 401);
+  const login = await request("/api/session", {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({ token: "b".repeat(32) }),
+  });
+  const cookie = login.headers.get("set-cookie").split(";")[0];
+  assert.equal(
+    (
+      await request("/api/admin/search-index", {
+        method: "POST",
+        headers: { cookie, "content-type": "application/json" },
+        body: '{"action":"enable"}',
+      })
+    ).status,
+    401,
+  );
+  const headers = {
+    authorization: `Bearer ${"a".repeat(32)}`,
+    "content-type": "application/json",
+  };
+  assert.equal(
+    (
+      await request("/api/admin/search-index", {
+        method: "POST",
+        headers: { ...headers, origin: "https://evil.test" },
+        body: '{"action":"enable"}',
+      })
+    ).status,
+    403,
+  );
+  assert.equal(
+    (
+      await request("/api/admin/search-index", {
+        method: "POST",
+        headers,
+        body: '{"action":"bad"}',
+      })
+    ).status,
+    400,
+  );
+  for (const action of ["enable", "step"])
+    assert.equal(
+      (
+        await request("/api/admin/search-index", {
+          method: "POST",
+          headers,
+          body: JSON.stringify({ action }),
+        })
+      ).status,
+      200,
+    );
+  const result = await request("/api/corpus?q=needle&scope=content", {
+    headers: { cookie },
+  });
+  assert.match(result.headers.get("cache-control"), /no-store/);
+  assert.equal((await result.json()).total, 1);
+  const related = await request("/api/corpus/relations?path=a.md", {
+    headers: { cookie },
+  });
+  assert.equal((await related.json()).analyzed, true);
+  assert.equal(
+    (
+      await request("/api/corpus/relations?path=a.md&snapshot=unknown", {
+        headers: { cookie },
+      })
+    ).status,
+    404,
+  );
+  assert.equal(
+    (
+      await request("/api/corpus?scope=content&snapshot=unknown", {
+        headers: { cookie },
+      })
+    ).status,
+    404,
+  );
+  assert.equal(
+    (await request("/api/search-index", { headers: { cookie } })).status,
+    200,
+  );
+});
+test("link and highlighting parsers treat hostile text as data and cap work", () => {
+  assert.deepEqual(
+    extractLinks(
+      "[réf][p]\n\n[p]: <Sources/protocole (1).md>\n\n```md\n[faux](ignored.md)\n```",
+    ),
+    ["Sources/protocole (1).md"],
+  );
+  assert.deepEqual(extractLinks("[ancien](/#/corpus?path=source.md)"), [
+    "/#/corpus?path=source.md",
+  ]);
+  assert.deepEqual(
+    extractLinks(
+      "[a](https://evil.test) [b](data:x) [c](#local) [d](../source.md)",
+    ),
+    ["../source.md"],
+  );
+  assert.deepEqual(extractLinks('<a href="x.md?a=1&amp;b=2">x</a>', true), [
+    "x.md?a=1&b=2",
+  ]);
+  assert.equal(
+    extractLinks(
+      Array.from({ length: 300 }, (_, i) => `[x](${i}.md)`).join(" "),
+    ).length,
+    256,
+  );
+  const parts = highlightParts("Étude <script>abc</script> étude", "etude abc");
+  assert.equal(
+    parts.map((p) => p.text).join(""),
+    "Étude <script>abc</script> étude",
+  );
+  assert.deepEqual(
+    parts.filter((p) => p.marked).map((p) => p.text),
+    ["Étude", "abc", "étude"],
+  );
+  assert.deepEqual(highlightParts("unchanged", ""), [
+    { text: "unchanged", marked: false },
+  ]);
+  assert.equal(
+    highlightParts("😀 abcde", "abc bcde").filter((p) => p.marked)[0].text,
+    "abcde",
+  );
+  assert.equal(
+    searchParams("offset=-8&sort=bad&scope=oops").get("offset"),
+    "0",
+  );
+  assert.equal(searchParams("offset=Infinity").get("offset"), "20000");
+});
+test("ZIP inspection reuses central-directory chunks and preserves exact member content", async (t) => {
+  const { access } = setup(t);
+  const zip = zipEntries(
+    Array.from({ length: 1200 }, (_, i) => [
+      `pieces/trace${i}.txt`,
+      Buffer.from(`original ${i}`).toString("base64"),
+    ]),
+  );
+  await access.publish([["Sources/officielle.zip", zip]]);
+  const get = access.blobs.get;
+  let reads = 0;
+  access.blobs.get = (...a) => {
+    reads++;
+    return get(...a);
+  };
+  const result = await inspectCorpusZip(
+    access,
+    access.corpus.find("Sources/officielle.zip"),
+    "pieces/trace1199.txt",
+  );
+  assert.equal(result.members.length, 1200);
+  assert.equal(result.content.toString(), "original 1199");
+  assert.ok(reads < 20, `${reads} blob reads`);
+});
+test("identical bytes in HTML and text retain their own parsing and searchable format", async (t) => {
+  const { access, reading } = setup(t);
+  const body = '<a href="target.md">secretmarker</a>';
+  await access.publish([
+    ["a.html", body],
+    ["b.txt", body],
+    ["c.txt", body],
+  ]);
+  reading.configure(true);
+  await reading.step();
+  assert.equal(reading.status().cursor, 3);
+  assert.equal(reading.status().indexed, 2);
+  assert.deepEqual(
+    reading
+      .search("secretmarker")
+      .hits.map((h) => h.path)
+      .sort(),
+    ["b.txt", "c.txt"],
+  );
+  assert.equal(reading.relations("a.html").outgoing[0].path, "target.md");
+});
+test("references do not describe later additions as removals and preserve explicit snapshots and ZIP members", async (t) => {
+  const { access, reading } = setup(t);
+  reading.configure(true);
+  const body = "[future](future.txt) [racine](/Lettre%20Maria/)";
+  const first = await access.publish([["audit.md", body]]);
+  await reading.step();
+  const second = await access.publish([
+    ["audit.md", body],
+    ["future.txt", "future content"],
+    [
+      "link.md",
+      `[old](/corpus?path=audit.md&snapshot=${first}) [member](/corpus?path=Sources%2Fa.zip&snapshot=${first}&member=piece.md)`,
+    ],
+  ]);
+  await reading.step();
+  assert.equal(
+    reading.relations("audit.md", first).outgoing[0].state,
+    "missing",
+  );
+  assert.equal(
+    reading.relations("audit.md", first).outgoing[1].state,
+    "available",
+  );
+  assert.equal(
+    reading.relations("audit.md", second).outgoing[0].state,
+    "available",
+  );
+  const links = reading.relations("link.md", second).outgoing;
+  assert.match(links[0].href, new RegExp(first));
+  assert.equal(links[0].state, "available");
+  assert.match(links[1].href, /member=piece.md/);
+  assert.equal(links[1].member, "piece.md");
+  assert.equal(reading.relations("audit.md", second).incoming.length, 0);
+});

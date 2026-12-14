@@ -1,0 +1,201 @@
+"use client";
+import type { LucideIcon } from "lucide-react";
+import type { ReactNode } from "react";
+
+import { useEffect, useRef, useState } from "react";
+
+import {
+  ArrowUpRight,
+  BookOpen,
+  Clock3,
+  FileText,
+  FolderTree,
+  History,
+  LogOut,
+  Menu,
+  Newspaper,
+  Settings2,
+  X,
+} from "lucide-react";
+
+import { usePathname } from "next/navigation";
+import { AppLink, LinkProgress } from "./AppLink.tsx";
+import { api, endSession } from "./data.tsx";
+export function Shell({ children }: { children: ReactNode }) {
+  const [menuOpen, setMenuOpen] = useState(false);
+  const menuButton = useRef<HTMLButtonElement>(null);
+  const page = usePathname();
+  useEffect(() => {
+    if (sessionStorage.getItem("maria-focus-main")) {
+      sessionStorage.removeItem("maria-focus-main");
+      document.getElementById("main")?.focus({ preventScroll: true });
+    }
+  }, [page]);
+  const navigation: [string, LucideIcon, string][] = [
+    ["/", BookOpen, "Vue d’ensemble"],
+    ["/documents", FileText, "Les documents"],
+    ["/corpus", FolderTree, "Tout le corpus"],
+    ["/historique", History, "L’historique"],
+    ["/journal", Newspaper, "Le journal"],
+  ];
+  return (
+    <div className="app">
+      <AppLink
+        className="skip"
+        href="#main"
+        onClick={(e) => {
+          e.preventDefault();
+          document.getElementById("main")?.focus();
+        }}
+      >
+        Aller au contenu
+      </AppLink>
+      <aside
+        className="sidebar"
+        onKeyDown={(event) => {
+          if (event.key === "Escape" && menuOpen) {
+            setMenuOpen(false);
+            menuButton.current?.focus();
+          }
+        }}
+      >
+        <div className="sidebar-heading">
+          <AppLink href="/" className="brand" progress={false}>
+            <span className="monogram">m.</span>
+            <span>
+              Lettre Maria<small>CARNET DE RECHERCHE</small>
+            </span>
+          </AppLink>
+          <button
+            ref={menuButton}
+            className="menu-toggle"
+            aria-expanded={menuOpen}
+            aria-controls="main-navigation"
+            onClick={() => setMenuOpen((open) => !open)}
+          >
+            {menuOpen ? <X size={20} /> : <Menu size={20} />}
+            {menuOpen ? "Fermer" : "Menu"}
+          </button>
+        </div>
+        <div className="sidebar-label">EXPLORER LE PROJET</div>
+        <nav
+          id="main-navigation"
+          aria-label="Navigation principale"
+          data-open={menuOpen}
+        >
+          {navigation.map(([href, Icon, label]) => (
+            <AppLink
+              key={href}
+              href={href}
+              progress={false}
+              aria-current={
+                (href === "/" ? page === "/" : page.startsWith(href))
+                  ? "page"
+                  : undefined
+              }
+              onClick={(event) => {
+                if (
+                  event.button ||
+                  event.metaKey ||
+                  event.ctrlKey ||
+                  event.shiftKey ||
+                  event.altKey
+                )
+                  return;
+                if (menuOpen) {
+                  sessionStorage.setItem("maria-focus-main", "1");
+                  // Keep the pending link visible until the new page replaces this shell.
+                  if (page === href) {
+                    setMenuOpen(false);
+                    sessionStorage.removeItem("maria-focus-main");
+                    document.getElementById("main")?.focus();
+                  }
+                }
+              }}
+              className={
+                (href === "/" ? page === "/" : page.startsWith(href))
+                  ? "active"
+                  : ""
+              }
+            >
+              <Icon size={19} strokeWidth={1.5} />
+              <span>{label}</span>
+              <span className="nav-indicator">
+                <LinkProgress>
+                  {(href === "/" ? page === "/" : page.startsWith(href)) && (
+                    <span className="nav-dot" aria-hidden="true" />
+                  )}
+                </LinkProgress>
+              </span>
+            </AppLink>
+          ))}
+        </nav>
+        <div className="sidebar-bottom">
+          <div className="schedule-small">
+            <Clock3 size={18} />
+            <div>
+              Le rendez-vous quotidien
+              <strong>
+                20:00 <span>· Paris</span>
+              </strong>
+            </div>
+          </div>
+          <p>
+            Les traces d’une recherche,
+            <br />
+            conservées et mises en perspective.
+          </p>
+          <AppLink
+            className={
+              page === "/administration" ? "admin-link selected" : "admin-link"
+            }
+            href="/administration"
+            progress={false}
+          >
+            <Settings2 size={16} />
+            Gérer les archives
+            <span className="nav-indicator">
+              <LinkProgress>
+                <ArrowUpRight size={15} />
+              </LinkProgress>
+            </span>
+          </AppLink>
+        </div>
+      </aside>
+      <main id="main" tabIndex={-1}>
+        <header className="topbar">
+          <span>ARCHIVES & DÉCHIFFREMENT</span>
+          <span className="topbar-right">
+            <button
+              className="icon-button"
+              aria-label="Fermer la session"
+              onClick={async () => {
+                await api("/api/session", { method: "DELETE" });
+                endSession();
+              }}
+            >
+              <LogOut size={15} />
+            </button>
+            <span className="live-dot" />
+            Journal de recherche{" "}
+            <AppLink
+              href="/administration"
+              title="Administration"
+              aria-label="Administration"
+            >
+              <Settings2 size={16} />
+            </AppLink>
+          </span>
+        </header>
+        <div className="content">{children}</div>
+        <footer>
+          <span>
+            Lettre Maria <span className="footer-dot">·</span> Archives de
+            recherche
+          </span>
+          <span>Les hypothèses restent des hypothèses.</span>
+        </footer>
+      </main>
+    </div>
+  );
+}

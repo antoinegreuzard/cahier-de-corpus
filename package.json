@@ -1,0 +1,120 @@
+{
+  "name": "lettre-maria",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "workspaces": [
+    "scripts/eslint"
+  ],
+  "engines": {
+    "node": ">=24.13.0 <25"
+  },
+  "scripts": {
+    "dev": "node scripts/start.ts",
+    "dev:corpus": "node scripts/start.ts --corpus",
+    "preview:configure": "node --use-env-proxy --use-system-ca scripts/configure-preview.ts",
+    "start": "node scripts/start.ts --production",
+    "build": "node scripts/build.ts",
+    "test": "node --test tests/*.test.mjs tests/unit/*.test.mjs tests/integration/*.test.mjs",
+    "test:e2e": "playwright test",
+    "import": "node scripts/import.ts",
+    "sync:library": "node --use-env-proxy --use-system-ca scripts/library-sync.ts",
+    "publish": "node scripts/publish.ts",
+    "lint": "eslint .",
+    "format": "prettier --write .",
+    "format:check": "prettier --check .",
+    "test:unit": "node --test tests/unit/*.test.mjs tests/store.test.mjs",
+    "test:integration": "node --test tests/api.test.mjs tests/importer.test.mjs tests/integration/*.test.mjs",
+    "test:coverage": "node --experimental-test-coverage --test-coverage-include=server/** --test-coverage-include=worker/storage.ts --test-coverage-lines=95 --test-coverage-branches=85 --test-coverage-functions=95 --test tests/*.test.mjs tests/unit/*.test.mjs tests/integration/*.test.mjs",
+    "build:cloud": "node scripts/cloud-bundle.ts",
+    "build:vercel": "next build --webpack",
+    "test:cloud": "node --test tests/cloud/*.test.mjs",
+    "test:e2e:cloud": "node scripts/run-browser.ts cloud",
+    "test:performance": "node scripts/run-browser.ts node performance && node scripts/run-browser.ts cloud performance",
+    "test:all": "npm run verify",
+    "verify": "npm run audit:security && npm run types:worker && npm run typecheck && npm run lint && npm run format:check && npm run test:coverage && npm run build:test && npm run build:cloud && npm run test:cloud && npm run test:e2e && npm run test:e2e:cloud && npm run test:deployment && npm run test:performance && npm run coverage:full",
+    "coverage:full": "node scripts/test-coverage/run.mjs",
+    "audit:security": "npm audit --audit-level=low",
+    "audit:prepare": "node scripts/prepare-security-audit.mjs",
+    "audit:deepsec": "node scripts/prepare-security-audit.mjs --run",
+    "secrets:prepare": "node scripts/prepare-cloud-secrets.ts",
+    "test:deployment": "node --test tests/deployment/*.test.mjs",
+    "typecheck": "next typegen && tsc --noEmit && tsc --noEmit -p tsconfig.server.json && tsc --noEmit -p tsconfig.worker.json",
+    "types:worker": "wrangler types --strict-vars=false",
+    "smoke": "node scripts/smoke.ts",
+    "dev:api": "node --watch server/index.ts",
+    "build:test": "node scripts/build.ts --test",
+    "test:speckit": "node --test tests/spec-kit.test.mjs tests/spec-coverage.test.mjs"
+  },
+  "dependencies": {
+    "@cloudflare/workers-oauth-provider": "1.4.0",
+    "@jest/diff-sequences": "30.5.0",
+    "@modelcontextprotocol/sdk": "1.32.2",
+    "@vercel/analytics": "2.0.1",
+    "@vercel/speed-insights": "2.1.1",
+    "botid": "1.5.14",
+    "express": "5.3.0",
+    "highlight.js": "11.12.0",
+    "lowlight": "3.3.0",
+    "lucide-react": "1.83.0",
+    "mdast-util-from-markdown": "2.1.0",
+    "next": "16.5.1",
+    "oauth4webapi": "3.8.9",
+    "papaparse": "5.7.1",
+    "parse5": "8.1.1",
+    "react": "19.3.1",
+    "react-dom": "19.3.1",
+    "react-markdown": "10.1.0",
+    "rehype-slug": "6.0.0",
+    "remark-gfm": "^4.0.1",
+    "saxes": "6.0.0",
+    "yauzl": "^3.2.0",
+    "zod": "4.6.7"
+  },
+  "devDependencies": {
+    "@axe-core/playwright": "4.14.1",
+    "@cloudflare/workers-types": "5.20261113.1",
+    "@eslint/js": "10.0.1",
+    "@playwright/test": "1.65.2",
+    "@types/express": "^5.0.6",
+    "@types/node": "^26.6.6",
+    "@types/papaparse": "5.5.2",
+    "@types/react": "^19.3.3",
+    "@types/react-dom": "^19.3.0",
+    "@types/yauzl": "^3.4.0",
+    "eslint": "10.16.0",
+    "eslint-plugin-react-hooks": "7.1.1",
+    "esbuild": "0.28.2",
+    "globals": "17.15.0",
+    "istanbul-lib-coverage": "3.2.2",
+    "istanbul-lib-instrument": "6.0.3",
+    "istanbul-lib-source-maps": "5.0.6",
+    "miniflare": "5.20261019.2-beta",
+    "monocart-coverage-reports": "3.3.1",
+    "sass": "^1.108.2",
+    "prettier": "3.10.2",
+    "typescript": "7.0.2",
+    "web-vitals": "6.2.3",
+    "wrangler": "4.162.0"
+  },
+  "overrides": {
+    "ts-api-utils": {
+      "typescript": "6.0.3"
+    },
+    "undici@7.29.1": "7.30.1",
+    "minimatch@>=7 <11.0.10": "11.0.10",
+    "miniflare": {
+      "ws": "8.23.0"
+    }
+  },
+  "author": {
+    "name": "Antoine Greuzard"
+  },
+  "allowScripts": {
+    "@parcel/watcher@2.6.0": true,
+    "esbuild@0.28.2": true,
+    "fsevents@2.3.3": true,
+    "workerd@1.20261019.1": true,
+    "workerd@1.20261113.1": true
+  }
+}

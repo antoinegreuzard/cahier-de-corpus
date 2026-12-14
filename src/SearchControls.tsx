@@ -1,0 +1,185 @@
+"use client";
+import { useRouter, usePathname } from "next/navigation";
+import { useEffect, useState, useRef, useId } from "react";
+import { SlidersHorizontal, RotateCcw, ChevronDown } from "lucide-react";
+import { NO_EXTENSION } from "../shared/search.ts";
+export function useSearchControls(query: string) {
+  const router = useRouter(),
+    pathname = usePathname();
+  const params = new URLSearchParams(query),
+    current = params.get("q") || "";
+  const [search, setSearch] = useState(current);
+  const submitted = useRef(current);
+  const debounce = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
+  useEffect(() => {
+    // Next keeps this page mounted while fetching the destination. Cancel at
+    // navigation start, before the pending search can replace that destination.
+    const cancel = () => clearTimeout(debounce.current);
+    window.addEventListener("maria:navigate", cancel);
+    window.addEventListener("popstate", cancel);
+    return () => {
+      window.removeEventListener("maria:navigate", cancel);
+      window.removeEventListener("popstate", cancel);
+    };
+  }, []);
+  useEffect(() => {
+    if (current !== submitted.current) setSearch(current);
+    submitted.current = current;
+  }, [current]);
+  useEffect(() => {
+    if (search === current || search === submitted.current) return;
+    debounce.current = setTimeout(() => {
+      const next = new URLSearchParams(query);
+      next.set("q", search);
+      next.delete("offset");
+      submitted.current = search;
+      router.replace(`${pathname}?${next}`, { scroll: false });
+    }, 250);
+    return () => clearTimeout(debounce.current);
+  }, [search, current, query, pathname, router]);
+  const change = (key: string, value: string) => {
+    clearTimeout(debounce.current);
+    const next = new URLSearchParams(query);
+    if (search) next.set("q", search);
+    else next.delete("q");
+    submitted.current = search;
+    if (value) next.set(key, value);
+    else next.delete(key);
+    if (key !== "offset") next.delete("offset");
+    router.push(`${pathname}?${next}`, { scroll: false });
+  };
+  const reset = () => {
+    clearTimeout(debounce.current);
+    const next = new URLSearchParams(query);
+    for (const key of [
+      "q",
+      "folder",
+      "format",
+      "sort",
+      "scope",
+      "category",
+      "offset",
+    ])
+      next.delete(key);
+    submitted.current = "";
+    setSearch("");
+    router.push(`${pathname}${next.size ? `?${next}` : ""}`, { scroll: false });
+  };
+  return {
+    params,
+    search,
+    setSearch,
+    change,
+    reset,
+    offset: Math.max(0, Number(params.get("offset")) || 0),
+  };
+}
+export function SearchFilters({
+  params,
+  change,
+  formats = [],
+  folders,
+  reset,
+}: {
+  params: URLSearchParams;
+  change: (key: string, value: string) => void;
+  formats?: string[];
+  folders?: string[];
+  reset: () => void;
+}) {
+  const [expanded, setExpanded] = useState(false);
+  const filterId = useId();
+  const active = [
+    params.get("q"),
+    params.get("folder"),
+    params.get("format"),
+    params.get("category"),
+    params.get("sort") && params.get("sort") !== "name",
+    params.get("scope") === "content",
+  ].filter(Boolean).length;
+  return (
+    <section
+      className="search-refinements"
+      aria-label="Filtres de recherche"
+      data-expanded={expanded}
+    >
+      <div className="filter-heading">
+        <span className="desktop-filter-heading">
+          <SlidersHorizontal size={16} aria-hidden="true" />
+          Filtres et tri{" "}
+          {active > 0 && <span className="count-badge">{active}</span>}
+        </span>
+        <button
+          className="mobile-filter-toggle"
+          aria-expanded={expanded}
+          aria-controls={filterId}
+          onClick={() => setExpanded((value) => !value)}
+        >
+          <SlidersHorizontal size={16} aria-hidden="true" />
+          Filtres et tri
+          {active > 0 && <span className="count-badge">{active}</span>}
+          <ChevronDown size={15} aria-hidden="true" />
+        </button>
+        {active > 0 && (
+          <button className="filter-reset" onClick={reset}>
+            <RotateCcw size={14} aria-hidden="true" />
+            Réinitialiser
+          </button>
+        )}
+      </div>
+      <div className="search-filters" id={filterId}>
+        {folders && (
+          <label className="folder-filter">
+            Dossier
+            <select
+              value={params.get("folder") || ""}
+              onChange={(e) => change("folder", e.target.value)}
+            >
+              <option value="">Tous les dossiers</option>
+              {folders.map((f) => (
+                <option key={f} value={f}>
+                  {f}
+                </option>
+              ))}
+            </select>
+          </label>
+        )}
+        <label>
+          Format
+          <select
+            value={params.get("format") || ""}
+            onChange={(e) => change("format", e.target.value)}
+          >
+            <option value="">Tous</option>
+            {formats.map((f) => (
+              <option key={f} value={f}>
+                {f === NO_EXTENSION ? "Sans extension" : f.toUpperCase()}
+              </option>
+            ))}
+          </select>
+        </label>
+        <label>
+          Trier par
+          <select
+            value={params.get("sort") || "name"}
+            onChange={(e) => change("sort", e.target.value)}
+          >
+            <option value="name">Nom</option>
+            <option value="recent">Date récente</option>
+            <option value="size">Taille décroissante</option>
+          </select>
+        </label>
+        <label>
+          Rechercher dans
+          <select
+            value={params.get("scope") || "metadata"}
+            onChange={(e) => change("scope", e.target.value)}
+          >
+            <option value="metadata">Titres et chemins</option>
+            <option value="content">Contenu des textes</option>
+          </select>
+        </label>
+      </div>
+    </section>
+  );
+}
