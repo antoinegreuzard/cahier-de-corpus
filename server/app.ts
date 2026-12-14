@@ -61,7 +61,6 @@ function equal(a = "", b = "") {
   return left.length === right.length && timingSafeEqual(left, right);
 }
 
-const sessionPaths = ["/api/admin/session", "/api/session"];
 const tooManyRequests = (
   res: Response,
   error = "Trop de requêtes. Réessayez dans une minute.",
@@ -115,7 +114,8 @@ export function createApp({
   // Check before looking up a session in storage or reading a request body.
   app.use(["/api/admin", "/api/session"], (req, res, next) => {
     const path = (req.baseUrl + req.path).replace(/\/$/, "");
-    const sessionRequest = sessionPaths.includes(path);
+    const sessionRequest =
+      path === "/api/admin/session" || path === "/api/session";
     if (sessionRequest && req.method === "DELETE") return next();
     // Batch maintenance already presents the admin key and needs no session lookup.
     if (!sessionRequest && hasAdminKey(req)) return next();
@@ -514,7 +514,7 @@ export function createApp({
   app.get("/api/admin/session", (req, res) =>
     res.json({ authenticated: authed(req) }),
   );
-  app.post(sessionPaths, (req, res) => {
+  app.post(["/api/admin/session", "/api/session"], (req, res) => {
     if (botId?.required) {
       if (!validBotIdSecret(botId.secret))
         return res
@@ -558,7 +558,7 @@ export function createApp({
     issueSession(req, res, validAdmin ? "admin" : "reader", grantId);
     res.json({ authenticated: true });
   });
-  app.delete(sessionPaths, (req, res) => {
+  app.delete(["/api/admin/session", "/api/session"], (req, res) => {
     const cookie = req.headers.cookie
       ?.split(";")
       .map((c) => c.trim())
