@@ -95,7 +95,9 @@ for (const javaScriptEnabled of [true, false]) {
             await page
               .getByRole("link", { name: "Continuer", exact: true })
               .click();
-            await expect(page).toHaveURL(new RegExp(`^${providerOrigin}/`));
+            await expect(page).toHaveURL(
+              (url) => url.origin === providerOrigin,
+            );
             await page
               .getByRole("link", { name: "Choisir le compte de test" })
               .click();

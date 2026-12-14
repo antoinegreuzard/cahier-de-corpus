@@ -145,6 +145,60 @@ test("login throttling rejects repeated guesses but preserves valid keys behind 
   );
 });
 
+test("session and admin request limits precede storage and parsing without blocking logout or key-authenticated maintenance", async (t) => {
+  const sessions = new Map();
+  const lookup = t.mock.method(sessions, "get");
+  const { request, headers } = await fixture(t, { sessionStore: sessions });
+  let now = Date.now();
+  t.mock.method(Date, "now", () => now);
+  const cookie = "maria_session=" + randomBytes(32).toString("hex");
+  const sessionProbe = () =>
+    request("/api/admin/session", { headers: { cookie } });
+
+  for (let i = 0; i < 60; i++) {
+    const response = await sessionProbe();
+    assert.equal(response.status, 200);
+    assert.deepEqual(await response.json(), { authenticated: false });
+  }
+  assert.equal(lookup.mock.callCount(), 60);
+
+  const limited = await request("/api/session", {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: "{",
+  });
+  assert.equal(limited.status, 429);
+  assert.equal(limited.headers.get("retry-after"), "60");
+  assert.equal(lookup.mock.callCount(), 60);
+
+  for (let i = 0; i < 120; i++) {
+    const response = await request("/api/admin/status", {
+      headers: { cookie },
+    });
+    assert.equal(response.status, 401);
+    await response.body?.cancel();
+  }
+  assert.equal(lookup.mock.callCount(), 180);
+  const limitedAdmin = await request("/api/admin/status", {
+    headers: { cookie },
+  });
+  assert.equal(limitedAdmin.status, 429);
+  assert.equal(lookup.mock.callCount(), 180);
+  assert.equal((await request("/api/admin/status", { headers })).status, 200);
+  assert.equal(
+    (
+      await request("/api/session", {
+        method: "DELETE",
+        headers: { cookie },
+      })
+    ).status,
+    200,
+  );
+
+  now += 60_000;
+  assert.equal((await sessionProbe()).status, 200);
+});
+
 test("concurrent imports and publications create only one immutable version and one publication", async (t) => {
   const { post, store, request, headers } = await fixture(t);
   const responses = await Promise.all(

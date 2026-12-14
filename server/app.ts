@@ -45,7 +45,7 @@ import express from "express";
 import { Readable } from "node:stream";
 import { pipeline } from "node:stream/promises";
 import { archiveExport } from "./archive-export.ts";
-import { loginLimit } from "./login-limit.ts";
+import { loginLimit, requestLimit } from "./login-limit.ts";
 import {
   BOTID_PROOF_HEADER,
   verifyBotIdProof,
@@ -60,6 +60,12 @@ function equal(a = "", b = "") {
     right = Buffer.from(b);
   return left.length === right.length && timingSafeEqual(left, right);
 }
+
+const sessionPaths = ["/api/admin/session", "/api/session"];
+const tooManyRequests = (
+  res: Response,
+  error = "Trop de requêtes. Réessayez dans une minute.",
+) => res.set("Retry-After", "60").status(429).json({ error });
 
 export function createApp({
   store,
@@ -90,6 +96,10 @@ export function createApp({
   const sessions = sessionStore || new Map<string, Session>();
   const readers = new ReaderAccess(store.db, accountLogin?.email);
   const allowFailedLogin = loginLimit();
+  const allowSessionRequest = requestLimit(60);
+  const allowAdminRequest = requestLimit(120);
+  const hasAdminKey = (req: Request) =>
+    equal(req.get("authorization")?.replace(/^Bearer /, ""), token);
   let exporting = false;
   app.disable("x-powered-by");
   app.use((req, res, next) => {
@@ -102,14 +112,24 @@ export function createApp({
       res.set("Cache-Control", "private, no-store");
     next();
   });
+  // Check before looking up a session in storage or reading a request body.
+  app.use(["/api/admin", "/api/session"], (req, res, next) => {
+    const path = (req.baseUrl + req.path).replace(/\/$/, "");
+    const sessionRequest = sessionPaths.includes(path);
+    if (sessionRequest && req.method === "DELETE") return next();
+    // Batch maintenance already presents the admin key and needs no session lookup.
+    if (!sessionRequest && hasAdminKey(req)) return next();
+    const allow = sessionRequest ? allowSessionRequest : allowAdminRequest;
+    if (!allow(clientAddress(req))) return tooManyRequests(res);
+    next();
+  });
   // Keep an explicit tombstone so the SPA fallback cannot revive this URL.
   app.all("/feed.xml", (_req, res) => {
     res.set("Cache-Control", "no-store").status(410).end();
   });
   const roles = new WeakMap<Request, Role | null>();
   const lookupRole = (req: Request): Role | null => {
-    if (equal(req.get("authorization")?.replace(/^Bearer /, ""), token))
-      return "admin";
+    if (hasAdminKey(req)) return "admin";
     const cookie = req.headers.cookie
       ?.split(";")
       .map((c) => c.trim())
@@ -157,8 +177,8 @@ export function createApp({
     db: store.db,
     config: accountLogin,
     publicOrigin,
-    secureCookies,
     request: oauthFetch,
+    clientAddress,
     readers,
     stateSecret: token,
     issueSession: (req, res, grantId) =>
@@ -494,7 +514,7 @@ export function createApp({
   app.get("/api/admin/session", (req, res) =>
     res.json({ authenticated: authed(req) }),
   );
-  app.post(["/api/admin/session", "/api/session"], (req, res) => {
+  app.post(sessionPaths, (req, res) => {
     if (botId?.required) {
       if (!validBotIdSecret(botId.secret))
         return res
@@ -529,15 +549,16 @@ export function createApp({
         : undefined;
     if (!validAdmin && !validReader && !grantId) {
       if (!allowFailedLogin(clientAddress(req)))
-        return res
-          .status(429)
-          .json({ error: "Trop de tentatives. Réessayez dans une minute." });
+        return tooManyRequests(
+          res,
+          "Trop de tentatives. Réessayez dans une minute.",
+        );
       return res.status(401).json({ error: "Clé incorrecte." });
     }
     issueSession(req, res, validAdmin ? "admin" : "reader", grantId);
     res.json({ authenticated: true });
   });
-  app.delete(["/api/admin/session", "/api/session"], (req, res) => {
+  app.delete(sessionPaths, (req, res) => {
     const cookie = req.headers.cookie
       ?.split(";")
       .map((c) => c.trim())
