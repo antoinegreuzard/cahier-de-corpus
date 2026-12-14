@@ -75,7 +75,7 @@
     "@axe-core/playwright": "4.14.1",
     "@cloudflare/workers-types": "5.20261113.1",
     "@eslint/js": "10.0.1",
-    "@playwright/test": "1.65.2",
+    "@playwright/test": "1.66.0",
     "@types/express": "^5.0.6",
     "@types/node": "^26.6.11",
     "@types/papaparse": "5.5.2",
