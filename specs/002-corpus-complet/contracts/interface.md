@@ -14,8 +14,8 @@ la visibilité des contrôles.
 ## Stockage et reprise de transfert
 
 `cahier_corpus_begin` et `cahier_corpus_status` retournent l’état de reprise dans
-`storage`. Le bilan complet figure dans `corpusStorage` via `GET /api/admin/status`
-pour le panneau **Stockage du corpus**.
+`storage`. Le bilan complet figure dans `corpusStorage` via l’API privée
+`GET /api/admin/status`.
 Toutes les quantités d’espace sont exprimées en octets.
 
 | Champs de `storage`                                  | Signification                                                                                                                                               |

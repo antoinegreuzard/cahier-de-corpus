@@ -23,7 +23,6 @@ import {
 } from "lucide-react";
 
 import { AppLink } from "./AppLink.tsx";
-import { CorpusStorageAdmin } from "./CorpusStorageAdmin.tsx";
 import { IndexAdmin } from "./IndexAdmin.tsx";
 import { ReaderAccessAdmin } from "./ReaderAccessAdmin.tsx";
 import { HomeDocumentsAdmin } from "./HomeDocumentsAdmin.tsx";
@@ -693,9 +692,6 @@ function AdminWorkspace({ overview, changed, refresh }: AdminProps) {
               )}
             </State>
           </section>
-          {state.data?.corpusStorage && (
-            <CorpusStorageAdmin storage={state.data.corpusStorage} />
-          )}
           <IndexAdmin />
           {state.data?.corpusSyncAvailable ? (
             <CorpusSyncPanel changed={changed} refresh={refresh} />

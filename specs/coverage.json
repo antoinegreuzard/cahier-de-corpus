@@ -137,7 +137,6 @@
         "server/corpus-retention.ts",
         "server/corpus-reader.ts",
         "shared/corpus.ts",
-        "src/CorpusStorageAdmin.tsx",
         "worker/corpus-r2.ts",
         "worker/corpus-transfer.ts",
         "worker/index.ts"
@@ -238,7 +237,7 @@
           "task": "T008",
           "tests": [
             "tests/integration/corpus-retention.test.mjs",
-            "tests/browser/reading.spec.mjs"
+            "tests/cloud/corpus.test.mjs"
           ],
           "manual": null
         },

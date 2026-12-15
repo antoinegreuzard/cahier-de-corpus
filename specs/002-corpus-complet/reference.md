@@ -33,10 +33,10 @@ sont 100 000 lignes écrites et 5 millions lues. Un dépassement du plan gratuit
 bloque les opérations plutôt que de déclencher une facturation automatique.
 Le code ne change aucun abonnement ou réglage de facturation du compte.
 
-Le corpus est limité à **3 Gio d’originaux uniques**, en incluant les réservations
-d’envoi. Une seconde garde porte sur **4 Gio pour la base SQLite** et conserve
-une marge pour l’inventaire. Les métadonnées, index, anciennes versions et autres
-services du compte consomment aussi du stockage.
+Par défaut, le plafond est de **3 Gio d’originaux uniques**, réservations d’envoi
+incluses, et de **4 Gio pour la base SQLite** des profils historiques. Chaque
+installation peut régler ces limites. Les métadonnées, index, anciennes versions
+et autres services du compte consomment aussi du stockage.
 
 Lors de la préparation du lot, le serveur estime le volume à recevoir à partir
 des fichiers manquants. Cette estimation peut dépasser le volume réellement stocké
@@ -46,7 +46,7 @@ Worker `CORPUS_RETENTION_TRIGGER_PERCENT` et `CORPUS_RETENTION_TARGET_PERCENT`
 permettent de régler ces seuils, avec `0 < cible < déclenchement ≤ 100`. Toute
 variable absente prend sa valeur par défaut. Si la paire résultante est
 invalide, les deux seuils reprennent leurs valeurs par défaut. Les plafonds de
-3 et 4 Gio restent les limites d’admission. Le nettoyage traite les **anciens
+l’installation fixent les limites d’admission. Le nettoyage traite les **anciens
 contenus remplacés**, du plus ancien au plus récent.
 Une copie n'est supprimable que si **chaque fichier qui l'utilise possède une
 version plus récente, vérifiée, conservée et déjà publiée**. Sont toujours protégés :
@@ -71,10 +71,10 @@ est durable et le nettoyage continue après interruption, sans que la tâche Wor
 relance les envois pour déclencher chaque passe. Le serveur s’arrête lorsque la
 cible est atteinte ou lorsqu’il ne reste plus de copie éligible. Un même blob
 peut être référencé par plusieurs versions et compte pour son seul volume réel.
-Le panneau administratif **Stockage du corpus** affiche les octets stockés,
-réservés, libres, récupérables et protégés, le volume SQLite, le résultat de la
-dernière passe et le cumul des passes automatiques depuis la mise à jour. Le
-nettoyage réservé aux ZIP retirés de la racine dispose de son propre bilan.
+Le champ `corpusStorage` de l’API privée `GET /api/admin/status` indique les octets
+stockés, réservés, libres, récupérables et protégés, le volume SQLite, le résultat
+de la dernière passe et le cumul des passes automatiques depuis la mise à jour.
+Le nettoyage réservé aux ZIP retirés de la racine dispose de son propre bilan.
 
 `CORPUS_RETENTION_RETRY_REQUIRED` indique à Work d’attendre l’évolution du statut.
 Après une erreur de capacité transitoire, la tâche peut reprendre le même envoi

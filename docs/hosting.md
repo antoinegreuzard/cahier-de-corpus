@@ -56,7 +56,7 @@ La configuration des ressources, des secrets et du collecteur est détaillée da
 
 ### Limites de stockage et d’indexation
 
-Le plafond des originaux et fragments se règle par installation avec `CAHIER_CORPUS_STORAGE_LIMIT`, en octets. Sa valeur par défaut est de 3 Gio. Les profils historiques Node et Worker peuvent aussi régler le plafond de leur base SQLite avec `CAHIER_CORPUS_DATABASE_LIMIT`, fixé par défaut à 4 Gio. L’administration affiche les limites de l’instance, le volume stocké, les réservations et l’état du nettoyage.
+Le plafond des originaux et fragments se règle par installation avec `CAHIER_CORPUS_STORAGE_LIMIT`, en octets. Sa valeur par défaut est de 3 Gio. Les profils historiques Node et Worker peuvent aussi régler le plafond de leur base SQLite avec `CAHIER_CORPUS_DATABASE_LIMIT`, fixé par défaut à 4 Gio. Pour les installations avec corpus, le champ `corpusStorage` de l’API privée `GET /api/admin/status` contient les plafonds, le volume stocké, les réservations et l’état du nettoyage.
 
 L’indexation en arrière-plan des profils historiques applique `CAHIER_INDEX_TEXT_LIMIT` en octets et les plafonds journaliers `CAHIER_INDEX_DAILY_READ_LIMIT` et `CAHIER_INDEX_DAILY_WRITE_LIMIT`. Les valeurs par défaut sont de 384 Mio, 100 000 lectures et 20 000 écritures. Les profils portables indexent les textes à la réception des fichiers. Les quotas du fournisseur de stockage et de la base restent propres au déploiement.
 
