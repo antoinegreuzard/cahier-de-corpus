@@ -77,6 +77,10 @@ export function indexablePath(path: string) {
   );
 }
 
+export function portableIndexKind(path: string) {
+  return /\.html?$/i.test(path) ? 1 : 0;
+}
+
 function prepareInventory(raw: ManifestSource[]) {
   requireCorpus(raw.length > 0, "INVALID_CORPUS_MANIFEST");
   const entries = checkedInventory(raw).map(
@@ -405,10 +409,9 @@ export function portableCorpus(
       );
       const digest = hash.digest("hex");
       const text = new TextDecoder().decode(Buffer.concat(excerpts));
-      const isHtml = /\.html?$/i.test(entry.path);
-      const indexed = isHtml ? text.replace(/<[^>]*>/g, " ") : text;
-      const linkKind = Number(isHtml);
-      const links = indexable ? extractLinks(text, isHtml) : [];
+      const kind = portableIndexKind(entry.path);
+      const indexed = kind === 1 ? text.replace(/<[^>]*>/g, " ") : text;
+      const links = indexable ? extractLinks(text, kind === 1) : [];
       await owned(active, async (tx) => {
         await storage.complete(tx, key, bytes);
         if (external) await storage.markDirty(tx);
@@ -442,19 +445,19 @@ export function portableCorpus(
           indexable &&
           !(
             await tx.query(
-              "SELECT content_hash FROM cahier_search WHERE content_hash=?",
-              [digest],
+              "SELECT 1 FROM cahier_search_bodies WHERE content_hash=? AND kind=?",
+              [digest, kind],
             )
           ).length
         ) {
           await tx.execute(
-            "INSERT INTO cahier_search(content_hash,body) VALUES (?,?)",
-            [digest, indexed],
+            "INSERT INTO cahier_search_bodies(content_hash,kind,body) VALUES (?,?,?)",
+            [digest, kind, indexed],
           );
           await insertRows(
             tx,
-            "INSERT INTO cahier_terms(term_hash,content_hash)",
-            terms(indexed).map((token) => [sha(token), digest]),
+            "INSERT INTO cahier_search_terms(term_hash,content_hash,kind)",
+            terms(indexed).map((token) => [sha(token), digest, kind]),
           );
         }
         if (
@@ -462,14 +465,14 @@ export function portableCorpus(
           !(
             await tx.query(
               "SELECT link_hash FROM cahier_links WHERE content_hash=? AND kind=? LIMIT 1",
-              [digest, linkKind],
+              [digest, kind],
             )
           ).length
         )
           await insertRows(
             tx,
             "INSERT INTO cahier_links(content_hash,kind,link_hash,href)",
-            links.map((href) => [digest, linkKind, sha(href), href]),
+            links.map((href) => [digest, kind, sha(href), href]),
           );
         await tx.execute(
           "UPDATE cahier_entries SET version_no=?,content_hash=?,storage_key=?,byte_count=? WHERE run_id=? AND file_id=?",

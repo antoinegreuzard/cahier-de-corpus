@@ -55,6 +55,12 @@ export async function initializePortableSchema(db: SqlDatabase) {
       content_hash VARCHAR(64) PRIMARY KEY, body ${text} NOT NULL)`,
     `CREATE TABLE IF NOT EXISTS cahier_terms (
       term_hash VARCHAR(64) NOT NULL, content_hash VARCHAR(64) NOT NULL, PRIMARY KEY (term_hash,content_hash))`,
+    `CREATE TABLE IF NOT EXISTS cahier_search_bodies (
+      content_hash VARCHAR(64) NOT NULL, kind INTEGER NOT NULL, body ${text} NOT NULL,
+      PRIMARY KEY (content_hash,kind))`,
+    `CREATE TABLE IF NOT EXISTS cahier_search_terms (
+      term_hash VARCHAR(64) NOT NULL, content_hash VARCHAR(64) NOT NULL, kind INTEGER NOT NULL,
+      PRIMARY KEY (term_hash,content_hash,kind))`,
     `CREATE TABLE IF NOT EXISTS cahier_links (
       content_hash VARCHAR(64) NOT NULL, kind INTEGER NOT NULL, link_hash VARCHAR(64) NOT NULL,
       href ${text} NOT NULL, PRIMARY KEY (content_hash,kind,link_hash))`,

@@ -7,7 +7,11 @@ import { openMariaDbDatabase } from "../server/portable-db/mariadb.ts";
 import { openPostgresDatabase } from "../server/portable-db/postgres.ts";
 import type { PortableBlobStore } from "../server/portable/blobs.ts";
 import { hostedCorpusSourceFromEnv } from "../server/portable/hosted-source.ts";
-import { createPortableRuntime } from "../server/portable/runtime.ts";
+import {
+  cachePortableInitialization,
+  createPortableRuntime,
+  type PortableRuntimeInitialization,
+} from "../server/portable/runtime.ts";
 import {
   configuredAccessKeys,
   type AccessKeyEnv,
@@ -152,25 +156,29 @@ function closeAfterBody(response: Response, close: () => Promise<void>) {
 
 export class CahierCorpus extends DurableObject<Environment> {
   private localRuntime: Promise<Runtime> | undefined;
+  private readonly initializeRemote = cachePortableInitialization();
 
-  private async runtime(db: SqlDatabase) {
+  private runtime(db: SqlDatabase, initialize?: PortableRuntimeInitialization) {
     if (!this.env.CAHIER_ORIGINALS)
       throw new Error("CAHIER_ORIGINALS_REQUIRED");
     const { adminToken, readerToken } = configuredAccessKeys(this.env);
     if (!adminToken || !readerToken)
       throw new Error("CAHIER_ACCESS_KEYS_REQUIRED");
     const source = hostedCorpusSourceFromEnv(this.env, db);
-    return createPortableRuntime({
-      db,
-      source,
-      blobs: privateR2Blobs(this.env.CAHIER_ORIGINALS),
-      adminToken,
-      readerToken,
-      publicOrigin: this.env.PUBLIC_APP_ORIGIN,
-      ingestToken: this.env.CAHIER_INGEST_TOKEN,
-      storageLimit: this.env.CAHIER_CORPUS_STORAGE_LIMIT,
-      wakeJob: () => this.wake(),
-    });
+    return createPortableRuntime(
+      {
+        db,
+        source,
+        blobs: privateR2Blobs(this.env.CAHIER_ORIGINALS),
+        adminToken,
+        readerToken,
+        publicOrigin: this.env.PUBLIC_APP_ORIGIN,
+        ingestToken: this.env.CAHIER_INGEST_TOKEN,
+        storageLimit: this.env.CAHIER_CORPUS_STORAGE_LIMIT,
+        wakeJob: () => this.wake(),
+      },
+      initialize,
+    );
   }
 
   private async withRuntime<T>(
@@ -196,7 +204,7 @@ export class CahierCorpus extends DurableObject<Environment> {
         : openMariaDbDatabase(url, { textProtocol: true });
     let download = false;
     try {
-      const result = await run(await this.runtime(db));
+      const result = await run(await this.runtime(db, this.initializeRemote));
       if (keepDownloadConnection && result instanceof Response && result.body) {
         const response = closeAfterBody(result, () => db.close());
         download = true;

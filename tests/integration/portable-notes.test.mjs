@@ -73,7 +73,7 @@ for (const { engine, driver, open, url, authToken } of engines)
         }
       });
       const originals = new Map();
-      const notes = await createPortableNotes(database, {
+      const notes = createPortableNotes(database, {
         async write(key, body, size) {
           const bytes = await new Response(body).bytes();
           assert.equal(bytes.length, size);
@@ -96,6 +96,7 @@ for (const { engine, driver, open, url, authToken } of engines)
           originals.delete(key);
         },
       });
+      await notes.initialize();
       const now = new Date("2026-12-15T20:00:00Z");
       const first = {
         sourceKey: "dossier/extrait.md",
@@ -271,7 +272,7 @@ test(
     const database = openLocalSqlite();
     t.after(() => database.close());
     let cancelled = false;
-    const notes = await createPortableNotes(database, {
+    const notes = createPortableNotes(database, {
       async write(_key, body) {
         await new Response(body).arrayBuffer();
       },
@@ -287,6 +288,7 @@ test(
       },
       async remove() {},
     });
+    await notes.initialize();
     const date = new Date("2026-12-15T20:00:00Z");
     await notes.import([{ sourceKey: "archive.txt", content: "abcdef" }], date);
     await notes.publish(date);

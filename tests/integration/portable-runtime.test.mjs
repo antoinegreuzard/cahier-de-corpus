@@ -12,7 +12,10 @@ import { CorpusSourceError } from "../../server/corpus-sources/source.ts";
 import { openPortableDatabase } from "../../server/portable-db/index.ts";
 import { openLocalSqlite } from "../../server/portable-db/sqlite.ts";
 import { privateFileBlobs } from "../../server/portable/node.ts";
-import { createPortableRuntime } from "../../server/portable/runtime.ts";
+import {
+  cachePortableInitialization,
+  createPortableRuntime,
+} from "../../server/portable/runtime.ts";
 
 const origin = "https://cahier.example.test";
 const adminToken = "a".repeat(32);
@@ -88,12 +91,40 @@ async function finish(runtime, now = at) {
   assert.fail("La réception n’a pas atteint une étape terminale.");
 }
 
-for (const [engine, url] of [
+test("portable startup is shared and can recover after a failure", async () => {
+  const initialize = cachePortableInitialization();
+  const initialAttempt = Promise.withResolvers();
+  const first = initialize(() => initialAttempt.promise);
+  assert.equal(
+    first,
+    initialize(() => assert.fail("duplicate startup")),
+  );
+  const failed = assert.rejects(first, /startup unavailable/);
+  initialAttempt.reject(new Error("startup unavailable"));
+  await failed;
+
+  const secondAttempt = Promise.withResolvers();
+  const retry = initialize(() => secondAttempt.promise);
+  assert.equal(
+    retry,
+    initialize(() => assert.fail("duplicate retry")),
+  );
+  secondAttempt.resolve();
+  await retry;
+  assert.equal(
+    retry,
+    initialize(() => assert.fail("duplicate warm startup")),
+  );
+});
+
+const databases = [
   ["sqlite", null],
   ["postgres", process.env.CAHIER_TEST_RUNTIME_POSTGRES_URL],
   ["mariadb", process.env.CAHIER_TEST_RUNTIME_MARIADB_URL],
   ["libsql", process.env.CAHIER_TEST_RUNTIME_LIBSQL_URL],
-]) {
+];
+
+for (const [engine, url] of databases) {
   for (const [kind, fixtureEnv] of hostedSourceFixtures) {
     test(
       `configured ${kind} source with ${engine} exposes private runtime status`,
@@ -831,6 +862,85 @@ test("the portable API preserves administration, private pages and manual notes 
   assert.equal((await asReader("/api/documents")).status, 401);
 });
 
+test("portable note exports can restore originals accepted in a compressed ZIP", async (t) => {
+  const root = await mkdtemp(join(tmpdir(), "cahier-portable-restore-"));
+  const sourceDb = openLocalSqlite();
+  const restoredDb = openLocalSqlite();
+  t.after(async () => {
+    await Promise.all([sourceDb.close(), restoredDb.close()]);
+    await rm(root, { force: true, recursive: true });
+  });
+  const start = (db, folder) =>
+    createPortableRuntime({
+      db,
+      blobs: privateFileBlobs(join(root, folder)),
+      publicOrigin: origin,
+      clock: () => at,
+      adminToken,
+      readerToken,
+      ingestToken,
+      source: { kind: "collector", identity: "portable-restore-test" },
+    });
+  const source = await start(sourceDb, "source");
+  const admin = await login(source, adminToken);
+  const original = Buffer.alloc(4 * 1024 * 1024, 97);
+  const zip = zipEntries([["original.txt", original.toString("base64")]], {
+    compress: true,
+  });
+  assert.equal(
+    (
+      await read(source, "/api/admin/import-zip", {
+        method: "POST",
+        headers: { cookie: admin, origin, "content-type": "application/zip" },
+        body: zip,
+      })
+    ).status,
+    200,
+  );
+  const publish = (runtime, cookie) =>
+    read(runtime, "/api/admin/publish", {
+      ...body({}),
+      headers: { ...body(null).headers, cookie, origin },
+    });
+  assert.equal((await publish(source, admin)).status, 200);
+  const archive = (runtime, cookie) =>
+    read(runtime, "/api/export", { headers: { cookie } }).then((response) => {
+      assert.equal(response.status, 200);
+      return response.json();
+    });
+  const { documents } = await archive(source, admin);
+  assert.equal(documents.length, 1);
+
+  const target = await start(restoredDb, "restored");
+  const targetAdmin = await login(target, adminToken);
+  const restore = body({ documents, historical: true });
+  assert.ok(restore.body.length > 4_500_000);
+  const headers = { ...restore.headers, cookie: targetAdmin, origin };
+  const compressed = gzipSync(restore.body);
+  assert.ok(compressed.byteLength < 4_500_000);
+  const imported = await read(target, "/api/admin/import", {
+    ...restore,
+    body: compressed,
+    headers: { ...headers, "content-encoding": "gzip" },
+  });
+  assert.equal(imported.status, 200);
+  assert.equal((await imported.json()).added, 1);
+  const plain = await read(target, "/api/admin/import", {
+    ...restore,
+    headers,
+  });
+  assert.equal(plain.status, 200);
+  assert.equal((await plain.json()).unchanged, 1);
+  assert.equal((await publish(target, targetAdmin)).status, 200);
+  const restored = await archive(target, targetAdmin);
+  const hash = (value) => createHash("sha256").update(value).digest("hex");
+  assert.equal(restored.documents.length, 1);
+  assert.equal(
+    hash(Buffer.from(restored.documents[0].dataBase64, "base64")),
+    hash(original),
+  );
+});
+
 test("the portable job catches up a missed evening publication after restart", async (t) => {
   const root = await mkdtemp(join(tmpdir(), "cahier-portable-schedule-"));
   const path = join(root, "runtime.sqlite");
@@ -953,73 +1063,137 @@ test("the portable job retains its lease across a transient provider failure", a
   );
 });
 
-test("portable content search preserves angle brackets in plain text and strips HTML tags", async (t) => {
-  const root = await mkdtemp(join(tmpdir(), "cahier-portable-search-"));
-  const db = openLocalSqlite();
-  t.after(async () => {
-    await db.close();
-    await rm(root, { force: true, recursive: true });
-  });
-  const originals = new Map([
-    ["relevé.txt", "Relevé de lecture : <marqueurdetexte>."],
-    ["atlas.html", '<p class="marqueurdebalise">Contenu visible</p>'],
-  ]);
-  const runtime = await createPortableRuntime({
-    db,
-    blobs: privateFileBlobs(join(root, "blobs")),
-    publicOrigin: origin,
-    clock: () => at,
-    adminToken,
-    readerToken,
-    source: {
-      kind: "directory",
-      identity: "portable-search-formats",
-      async inventory() {
-        return [...originals.keys()].map((path) => ({
-          id: path,
-          path,
-          revision: "1",
-          bytes: null,
-          modifiedAt: null,
-          mime: null,
-        }));
-      },
-      async open({ path }) {
-        return new Response(originals.get(path)).body;
-      },
+for (const [engine, url] of databases) {
+  test(
+    `portable ${engine} separates plain and HTML search for identical originals and reads legacy index rows`,
+    { skip: engine !== "sqlite" && !url },
+    async (t) => {
+      const root = await mkdtemp(join(tmpdir(), `cahier-search-${engine}-`));
+      const db = database(engine, url, join(root, "runtime.sqlite"));
+      t.after(async () => {
+        await db.close();
+        await rm(root, { force: true, recursive: true });
+      });
+      const htmlFirst = '<p class="marqueuralpha">Texte visible</p>';
+      const plainFirst = '<p class="marqueurbeta">Texte visible</p>';
+      const legacyText = "Document ancien conservé.";
+      const originals = new Map([
+        ["premier.HTM", htmlFirst],
+        ["second.txt", plainFirst],
+        ["ancien.md", legacyText],
+      ]);
+      let now = at;
+      const setup = {
+        db,
+        blobs: privateFileBlobs(join(root, "blobs")),
+        publicOrigin: origin,
+        clock: () => now,
+        adminToken,
+        readerToken,
+        source: {
+          kind: "directory",
+          identity: "portable-search-formats",
+          async inventory() {
+            return [...originals.keys()].map((path) => ({
+              id: path,
+              path,
+              revision: "1",
+              bytes: null,
+              modifiedAt: null,
+              mime: null,
+            }));
+          },
+          async open({ path }) {
+            return new Response(originals.get(path)).body;
+          },
+        },
+      };
+      let runtime = await createPortableRuntime(setup);
+      const admin = await login(runtime, adminToken);
+      const reader = await login(runtime, readerToken);
+      const publish = async () => {
+        const response = await read(runtime, "/api/admin/corpus-sync", {
+          method: "POST",
+          headers: { cookie: admin, origin },
+        });
+        assert.equal(response.status, 202);
+        await finish(runtime, now);
+      };
+      const readerGet = async (path) => {
+        const response = await read(runtime, path, {
+          headers: { cookie: reader },
+        });
+        assert.equal(response.status, 200);
+        return response.json();
+      };
+      const search = async (q) => {
+        const query = new URLSearchParams({ q, scope: "content" });
+        return (await readerGet(`/api/corpus?${query}`)).files;
+      };
+      await publish();
+      now = new Date(at.getTime() + 1000);
+      originals.set("premier.TXT", htmlFirst);
+      originals.set("second.html", plainFirst);
+      await publish();
+
+      for (const [token, expected] of [
+        ["marqueuralpha", "premier.TXT"],
+        ["marqueurbeta", "second.txt"],
+      ]) {
+        const [file, ...others] = await search(`visible ${token}`);
+        assert.deepEqual(others, []);
+        assert.equal(file?.path, expected);
+        assert.ok(file.snippet.includes(`<p class="${token}">`));
+      }
+      const visible = await search("visible");
+      assert.deepEqual(visible.map(({ path }) => path).sort(), [
+        "premier.HTM",
+        "premier.TXT",
+        "second.html",
+        "second.txt",
+      ]);
+      assert.doesNotMatch(
+        visible.find(({ path }) => path === "second.html").snippet,
+        /marqueurbeta/,
+      );
+
+      const legacyHash = createHash("sha256").update(legacyText).digest("hex");
+      const conflictingHash = createHash("sha256")
+        .update(plainFirst)
+        .digest("hex");
+      await db.transaction(async (tx) => {
+        const hashes = [legacyHash, conflictingHash];
+        await tx.execute(
+          `INSERT INTO cahier_search(content_hash,body)
+           SELECT content_hash,body FROM cahier_search_bodies WHERE kind=0 AND content_hash IN (?,?)`,
+          hashes,
+        );
+        await tx.execute(
+          `INSERT INTO cahier_terms(term_hash,content_hash)
+           SELECT term_hash,content_hash FROM cahier_search_terms WHERE kind=0 AND content_hash IN (?,?)`,
+          hashes,
+        );
+        await tx.execute(
+          "DELETE FROM cahier_search_bodies WHERE content_hash=?",
+          [legacyHash],
+        );
+        await tx.execute(
+          "DELETE FROM cahier_search_terms WHERE content_hash=?",
+          [legacyHash],
+        );
+      });
+      runtime = await createPortableRuntime(setup);
+      assert.deepEqual(
+        (await search("conservé")).map(({ path }) => path),
+        ["ancien.md"],
+      );
+      assert.deepEqual(
+        (await search("marqueurbeta")).map(({ path }) => path),
+        ["second.txt"],
+      );
+      const relations = await readerGet("/api/corpus/relations?path=ancien.md");
+      assert.equal(relations.analyzed, true);
+      assert.equal(relations.index.indexed, 5);
     },
-  });
-  const admin = await login(runtime, adminToken);
-  assert.equal(
-    (
-      await read(runtime, "/api/admin/corpus-sync", {
-        method: "POST",
-        headers: { cookie: admin, origin },
-      })
-    ).status,
-    202,
   );
-  await finish(runtime);
-  const reader = await login(runtime, readerToken);
-  const search = async (q) => {
-    const query = new URLSearchParams({ q, scope: "content" });
-    const response = await read(runtime, `/api/corpus?${query}`, {
-      headers: { cookie: reader },
-    });
-    assert.equal(response.status, 200);
-    return (await response.json()).files;
-  };
-  const plain = await search("marqueurdetexte");
-  assert.deepEqual(
-    plain.map(({ path }) => path),
-    ["relevé.txt"],
-  );
-  assert.match(plain[0].snippet, /<marqueurdetexte>/);
-  assert.deepEqual(await search("marqueurdebalise"), []);
-  const html = await search("visible");
-  assert.deepEqual(
-    html.map(({ path }) => path),
-    ["atlas.html"],
-  );
-  assert.match(html[0].snippet, /Contenu visible/);
-});
+}

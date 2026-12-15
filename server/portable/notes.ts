@@ -88,18 +88,16 @@ async function* base64(reader: ReadableStreamDefaultReader<Uint8Array>) {
   }
 }
 
-export async function createPortableNotes(
-  db: SqlDatabase,
-  blobs: PortableBlobStore,
-) {
-  const suffix =
-    db.dialect === "mariadb"
-      ? " ENGINE=InnoDB DEFAULT CHARACTER SET utf8mb4"
-      : "";
-  for (const statement of [
-    `CREATE TABLE IF NOT EXISTS cahier_notes (
+export function createPortableNotes(db: SqlDatabase, blobs: PortableBlobStore) {
+  async function initialize() {
+    const suffix =
+      db.dialect === "mariadb"
+        ? " ENGINE=InnoDB DEFAULT CHARACTER SET utf8mb4"
+        : "";
+    for (const statement of [
+      `CREATE TABLE IF NOT EXISTS cahier_notes (
       id VARCHAR(24) PRIMARY KEY, source_key VARCHAR(500) NOT NULL)${suffix}`,
-    `CREATE TABLE IF NOT EXISTS cahier_note_versions (
+      `CREATE TABLE IF NOT EXISTS cahier_note_versions (
       id INTEGER PRIMARY KEY, document_id VARCHAR(24) NOT NULL, version INTEGER NOT NULL,
       title VARCHAR(200) NOT NULL, category VARCHAR(20) NOT NULL, status VARCHAR(20) NOT NULL,
       source_date VARCHAR(10), source_url VARCHAR(2000), origin VARCHAR(200) NOT NULL,
@@ -107,19 +105,20 @@ export async function createPortableNotes(
       publication_id VARCHAR(64), source_revision VARCHAR(200), source_revision_hash VARCHAR(64),
       storage_key VARCHAR(180) NOT NULL, bytes INTEGER NOT NULL, excerpt VARCHAR(240) NOT NULL,
       UNIQUE(document_id,version), UNIQUE(document_id,source_revision_hash))${suffix}`,
-    `CREATE TABLE IF NOT EXISTS cahier_note_publications (
+      `CREATE TABLE IF NOT EXISTS cahier_note_publications (
       id VARCHAR(64) PRIMARY KEY, date VARCHAR(10) NOT NULL, created_at VARCHAR(30) NOT NULL,
       mode VARCHAR(12) NOT NULL, files INTEGER NOT NULL, added INTEGER NOT NULL,
       updated INTEGER NOT NULL, preview TEXT NOT NULL, first_revision INTEGER NOT NULL)${suffix}`,
-    `CREATE TABLE IF NOT EXISTS cahier_note_state (
+      `CREATE TABLE IF NOT EXISTS cahier_note_state (
       id INTEGER PRIMARY KEY, next_revision INTEGER NOT NULL, last_daily VARCHAR(10) NOT NULL)${suffix}`,
-  ])
-    await db.execute(statement);
-  await db.execute(
-    db.dialect === "mariadb"
-      ? "INSERT IGNORE INTO cahier_note_state (id,next_revision,last_daily) VALUES (1,1,'')"
-      : "INSERT INTO cahier_note_state (id,next_revision,last_daily) VALUES (1,1,'') ON CONFLICT(id) DO NOTHING",
-  );
+    ])
+      await db.execute(statement);
+    await db.execute(
+      db.dialect === "mariadb"
+        ? "INSERT IGNORE INTO cahier_note_state (id,next_revision,last_daily) VALUES (1,1,'')"
+        : "INSERT INTO cahier_note_state (id,next_revision,last_daily) VALUES (1,1,'') ON CONFLICT(id) DO NOTHING",
+    );
+  }
 
   async function lock(transaction: SqlExecutor) {
     await transaction.execute(
@@ -585,6 +584,7 @@ export async function createPortableNotes(
   }
 
   return {
+    initialize,
     list,
     publishedPaths,
     document,

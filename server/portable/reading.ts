@@ -32,6 +32,7 @@ import type { SqlDatabase } from "../portable-db/database.ts";
 import {
   indexablePath,
   portableFile,
+  portableIndexKind,
   PORTABLE_INDEX_EXTENSIONS,
   PORTABLE_INDEX_LIMIT,
   terms,
@@ -57,14 +58,13 @@ const sequence = (a: string, b: string) =>
 const filenameOf = (path: string) => path.slice(path.lastIndexOf("/") + 1);
 const withAttachment = (filename: string) =>
   `attachment; filename*=UTF-8''${encodeURIComponent(filename).replace(/['()]/g, (c) => `%${c.charCodeAt(0).toString(16)}`)}`;
-const indexablePatterns = PORTABLE_INDEX_EXTENSIONS.map(
-  (extension) => `%${extension}`,
-);
-const indexableFilter = indexablePatterns
-  .map(() => "LOWER(e.path) LIKE ?")
-  .join(" OR ");
-const relationKind =
+const indexableFilter = PORTABLE_INDEX_EXTENSIONS.map(
+  (extension) => `LOWER(e.path) LIKE '%${extension}'`,
+).join(" OR ");
+const indexKind =
   "CASE WHEN LOWER(e.path) LIKE '%.html' OR LOWER(e.path) LIKE '%.htm' THEN 1 ELSE 0 END";
+const searchBodies = `LEFT JOIN cahier_search_bodies s ON s.content_hash=e.content_hash AND s.kind=${indexKind}
+  LEFT JOIN cahier_search legacy ON legacy.content_hash=e.content_hash AND s.kind IS NULL`;
 
 function parseRange(value: string, size: number) {
   const match = /^bytes=(\d*)-(\d*)$/.exec(value);
@@ -94,9 +94,18 @@ export function portableReading(
     const tokens = terms(q).map(sha);
     if (!tokens.length) return new Map<string, string>();
     const rows = await db.query<{ path: string; body: string }>(
-      `SELECT e.path,s.body FROM cahier_entries e JOIN cahier_search s ON s.content_hash=e.content_hash
-      WHERE e.run_id=? AND e.content_hash IN (SELECT t.content_hash FROM cahier_terms t WHERE t.term_hash IN (${tokens.map(() => "?").join(",")}) GROUP BY t.content_hash HAVING COUNT(*)=?) LIMIT 2001`,
-      [run, ...tokens, tokens.length],
+      `WITH matches AS (
+        SELECT content_hash,kind FROM (
+          SELECT term_hash,content_hash,kind FROM cahier_search_terms
+          UNION ALL SELECT term_hash,content_hash,-1 AS kind FROM cahier_terms
+        ) search_terms WHERE term_hash IN (${tokens.map(() => "?").join(",")})
+        GROUP BY content_hash,kind HAVING COUNT(*)=?
+      )
+      SELECT e.path,COALESCE(s.body,legacy.body) body FROM cahier_entries e
+      ${searchBodies}
+      JOIN matches m ON m.content_hash=COALESCE(s.content_hash,legacy.content_hash) AND m.kind=COALESCE(s.kind,-1)
+      WHERE e.run_id=? AND (${indexableFilter}) LIMIT 2001`,
+      [...tokens, tokens.length, run],
     );
     return new Map(
       rows.map(({ path, body }) => {
@@ -118,14 +127,18 @@ export function portableReading(
             partial_count: number;
             bytes: number;
           }>(
-            `SELECT COUNT(*) total,COUNT(DISTINCT indexed_hash) indexed_count,
-        COUNT(DISTINCT CASE WHEN byte_count>? THEN indexed_hash END) partial_count,
+            `SELECT COUNT(*) total,
+        COUNT(DISTINCT CASE WHEN kind=0 THEN indexed_hash END) +
+        COUNT(DISTINCT CASE WHEN kind=1 THEN indexed_hash END) indexed_count,
+        COUNT(DISTINCT CASE WHEN kind=0 AND byte_count>? THEN indexed_hash END) +
+        COUNT(DISTINCT CASE WHEN kind=1 AND byte_count>? THEN indexed_hash END) partial_count,
         COALESCE(SUM(byte_count),0) bytes
       FROM (
-        SELECT e.byte_count,CASE WHEN ${indexableFilter} THEN s.content_hash END indexed_hash
-        FROM cahier_entries e LEFT JOIN cahier_search s ON s.content_hash=e.content_hash WHERE e.run_id=?
+        SELECT e.byte_count,${indexKind} kind,
+          CASE WHEN ${indexableFilter} THEN COALESCE(s.content_hash,legacy.content_hash) END indexed_hash
+        FROM cahier_entries e ${searchBodies} WHERE e.run_id=?
       ) indexed_entries`,
-            [PORTABLE_INDEX_LIMIT, ...indexablePatterns, key],
+            [PORTABLE_INDEX_LIMIT, PORTABLE_INDEX_LIMIT, key],
           )
         )[0]
       : undefined;
@@ -546,39 +559,33 @@ export function portableReading(
   ): Promise<Relations & { index: IndexStatus }> {
     const { run, path, file } = await fileContext(query);
     const pathHash = sha(path);
+    const kind = portableIndexKind(path);
     const [indexed, references, backlinks, partialSources, index] =
       await Promise.all([
         db.query(
-          "SELECT content_hash FROM cahier_search WHERE content_hash=?",
-          [file.sha256],
+          `SELECT 1 FROM cahier_search_bodies WHERE content_hash=? AND kind=?
+           UNION ALL SELECT 1 FROM cahier_search WHERE content_hash=? LIMIT 1`,
+          [file.sha256, kind, file.sha256],
         ),
         db.query<{ href: string }>(
           "SELECT href FROM cahier_links WHERE content_hash=? AND kind=? ORDER BY link_hash",
-          [file.sha256, Number(/\.html?$/i.test(path))],
+          [file.sha256, kind],
         ),
         db.query<{ path: string; href: string }>(
           `SELECT e.path,l.href FROM cahier_entries e JOIN cahier_links l ON l.content_hash=e.content_hash
-        AND l.kind=${relationKind}
+        AND l.kind=${indexKind}
         WHERE e.run_id=? AND e.path_hash<>? ORDER BY e.path_hash,l.link_hash LIMIT 5001`,
           [run.id, pathHash],
         ),
         db.query(
-          `SELECT 1 FROM cahier_entries e
+          `SELECT 1 FROM cahier_entries e ${searchBodies}
          WHERE e.run_id=? AND e.path_hash<>? AND (${indexableFilter}) AND (
-           (e.byte_count>? AND EXISTS (
-             SELECT 1 FROM cahier_search s WHERE s.content_hash=e.content_hash
-           )) OR EXISTS (
-             SELECT 1 FROM cahier_links l WHERE l.content_hash=e.content_hash AND l.kind=${relationKind}
+           (e.byte_count>? AND COALESCE(s.content_hash,legacy.content_hash) IS NOT NULL) OR EXISTS (
+             SELECT 1 FROM cahier_links l WHERE l.content_hash=e.content_hash AND l.kind=${indexKind}
              LIMIT 1 OFFSET ?
            )
          ) LIMIT 1`,
-          [
-            run.id,
-            pathHash,
-            ...indexablePatterns,
-            PORTABLE_INDEX_LIMIT,
-            DOCUMENT_LINK_LIMIT - 1,
-          ],
+          [run.id, pathHash, PORTABLE_INDEX_LIMIT, DOCUMENT_LINK_LIMIT - 1],
         ),
         indexStatus(run.id),
       ]);

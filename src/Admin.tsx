@@ -389,16 +389,34 @@ function AdminWorkspace({ overview, changed, refresh }: AdminProps) {
               throw new Error(
                 "Le manifeste doit contenir de 1 à 1 000 versions.",
               );
-            for (const record of manifest.documents)
+            for (const record of manifest.documents) {
+              const json = JSON.stringify({
+                documents: [record],
+                historical: true,
+              });
+              let body: BodyInit = json;
+              let headers: Record<string, string> | undefined;
+              if (
+                json.length > 3 * 1024 * 1024 &&
+                typeof CompressionStream === "function"
+              ) {
+                const stream = new Blob([json])
+                  .stream()
+                  .pipeThrough(new CompressionStream("gzip"));
+                const compressed = await new Response(stream).blob();
+                if (compressed.size < json.length) {
+                  body = compressed;
+                  headers = { "Content-Encoding": "gzip" };
+                }
+              }
               add(
                 await api<ImportResult>("/api/admin/import", {
                   method: "POST",
-                  body: JSON.stringify({
-                    documents: [record],
-                    historical: true,
-                  }),
+                  body,
+                  headers,
                 }),
               );
+            }
           } else
             add(
               await api<ImportResult>("/api/admin/import", {

@@ -11,6 +11,7 @@ import {
   collectCorpus,
   collectorPartBytes,
 } from "../../scripts/collect-corpus.ts";
+import { openPortableDatabase } from "../../server/portable-db/index.ts";
 import {
   hostedSourceFixtures,
   resetHostedSourceFixture,
@@ -345,8 +346,47 @@ for (const [engine, url] of [
             authorization: `Bearer ${admin}`,
             "content-type": "application/json",
           };
-          const health = await request("/api/health");
+          const [health, coldAccess] = await Promise.all([
+            request("/api/health"),
+            request("/api/access"),
+          ]);
           assert.equal(health.status, 200, await health.clone().text());
+          assert.equal(coldAccess.status, 200, await coldAccess.clone().text());
+          if (url && kind === "directory") {
+            assert.ok(
+              ["127.0.0.1", "localhost", "[::1]"].includes(
+                new URL(url).hostname,
+              ),
+            );
+            const db = openPortableDatabase({ driver: engine, url });
+            try {
+              const removed = await db.execute(
+                "DELETE FROM cahier_config WHERE name='home' AND value=''",
+              );
+              assert.equal(removed.changes, 1);
+              const warm = await Promise.all([
+                request("/api/health"),
+                request("/api/access"),
+              ]);
+              assert.deepEqual(
+                warm.map(({ status }) => status),
+                [200, 200],
+              );
+              assert.deepEqual(
+                await db.query(
+                  "SELECT value FROM cahier_config WHERE name='home'",
+                ),
+                [],
+              );
+            } finally {
+              try {
+                await db.execute(`INSERT INTO cahier_config(name,value)
+                  SELECT 'home','' WHERE NOT EXISTS (SELECT 1 FROM cahier_config WHERE name='home')`);
+              } finally {
+                await db.close();
+              }
+            }
+          }
           const anonymous = await request("/api/corpus");
           assert.equal(anonymous.status, 401);
           assert.match(

@@ -13,6 +13,7 @@ import type {
   Overview,
   Role,
 } from "../../shared/types.ts";
+import { MAX_FILE_SIZE } from "../archive.ts";
 import { boundedBody } from "../corpus-reader.ts";
 import {
   CORPUS_MANIFEST_LIMIT,
@@ -65,6 +66,8 @@ const uploadLimits = {
   archiveBytes: 3 * 1024 * 1024,
   totalBytes: 24 * 1024 * 1024,
 };
+// Restoring one exported original also needs room for base64 and metadata.
+const noteImportJsonLimit = 4 * Math.ceil(MAX_FILE_SIZE / 3) + 64 * 1024;
 const json = (body: unknown, status = 200) =>
   Response.json(body, { status, headers: privateHeaders });
 
@@ -126,7 +129,23 @@ export type PortableRuntimeOptions = {
   clock?: () => Date;
 };
 
-export async function createPortableRuntime(options: PortableRuntimeOptions) {
+export type PortableRuntimeInitialization = (
+  run: () => Promise<void>,
+) => Promise<void>;
+
+export function cachePortableInitialization(): PortableRuntimeInitialization {
+  let ready: Promise<void> | undefined;
+  return (run) =>
+    (ready ??= run().catch((error: unknown) => {
+      ready = undefined;
+      throw error;
+    }));
+}
+
+export async function createPortableRuntime(
+  options: PortableRuntimeOptions,
+  initialize: PortableRuntimeInitialization = (run) => run(),
+) {
   const {
     db,
     blobs,
@@ -147,12 +166,16 @@ export async function createPortableRuntime(options: PortableRuntimeOptions) {
       [adminToken, readerToken].includes(ingestToken))
   )
     throw new Error("CAHIER_INGEST_TOKEN_REQUIRED");
-  await initializePortableSchema(db);
   const corpus = portableCorpus(db, blobs, source, {
     fileLimit: configuredFileLimit(storageLimit),
     clock,
   });
-  await corpus.initialize();
+  const notes = createPortableNotes(db, blobs);
+  await initialize(async () => {
+    await initializePortableSchema(db);
+    await corpus.initialize();
+    await notes.initialize();
+  });
   const reading = portableReading(db, corpus);
   const auth = createPortableAuth(db, {
     adminToken,
@@ -160,7 +183,6 @@ export async function createPortableRuntime(options: PortableRuntimeOptions) {
     publicOrigin,
     clock,
   });
-  const notes = await createPortableNotes(db, blobs);
 
   const scope = (role: Role | null): Access => ({
     private: true,
@@ -561,7 +583,7 @@ export async function createPortableRuntime(options: PortableRuntimeOptions) {
           documents: z.array(z.unknown()),
           historical: z.boolean().optional(),
         })
-        .parse(await requestJson(request));
+        .parse(await requestJson(request, noteImportJsonLimit, true));
       return json(await notes.import(body.documents, clock(), body.historical));
     }
     if (pathname === "/api/admin/import-zip" && request.method === "POST") {
