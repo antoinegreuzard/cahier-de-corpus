@@ -52,21 +52,21 @@ test("Cloudflare isolates failed key attempts without trusting spoofed internal 
   const session = await login(reader);
   assert.equal(session.status, 200);
   const cookie = session.headers.get("set-cookie").split(";")[0];
-  for (let i = 0; i < 150; i++)
-    assert.equal(
-      (
-        await mf.dispatchFetch("http://localhost/api/auth/github/start", {
-          redirect: "manual",
-        })
-      ).status,
-      302,
-    );
+  const start = (provider, headers = {}) =>
+    mf.dispatchFetch(`http://localhost/api/auth/${provider}/start`, {
+      redirect: "manual",
+      headers: { "cf-connecting-ip": "192.0.2.1", ...headers },
+    });
+  for (let i = 0; i < 30; i++)
+    assert.equal((await start("github")).status, 302);
+  const limited = await start("google", {
+    "x-maria-client-address": "untrusted",
+    "x-forwarded-for": "198.51.100.1",
+  });
+  assert.equal(limited.status, 429);
+  assert.equal(limited.headers.get("retry-after"), "60");
   assert.equal(
-    (
-      await mf.dispatchFetch("http://localhost/api/auth/google/start", {
-        redirect: "manual",
-      })
-    ).status,
+    (await start("google", { "cf-connecting-ip": "192.0.2.2" })).status,
     302,
   );
   const storage = await mf.unsafeGetDurableObjectStorage(
