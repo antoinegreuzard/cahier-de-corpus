@@ -21,8 +21,8 @@ const note = `${folder}récit-2.md`;
 const nextNote = `${folder}récit-10.md`;
 const atlas = `${folder}atlas.html`;
 const zip = `${folder}inventaire.zip`;
-const anchor = "preuve";
-const noteText = `# Récit\nÉté et comparaison. [Atlas](atlas.html#${anchor}) [Absent](absent.txt) [Référence](https://example.test)`;
+const anchor = "preuve-é+%26";
+const noteText = `# Récit\nÉté et comparaison. [Atlas](atlas.html#${encodeURIComponent(anchor)}) [Absent](absent.txt) [Référence](https://example.test)`;
 const atlasText = `<main><h1 id="${anchor}">Atlas fictif</h1><img src="image.png"><a href="récit-2.md#récit">Récit</a><iframe src="https://example.test"></iframe></main>`;
 const archiveText =
   '<main><h1 id="photo">Carte dans le lot</h1><img src="image.png"><a href="#photo">Photo</a></main>';
@@ -405,6 +405,21 @@ test("the portable reader protects and navigates versioned originals, archives a
         (await json(file(note, { mode: "text", snapshot: first }))).body,
         noteText,
       );
+      const historicalRelations = await json(
+        get(
+          `/api/corpus/relations?${new URLSearchParams({ path: note, snapshot: first })}`,
+        ),
+      );
+      const atlasLink = historicalRelations.outgoing.find(
+        ({ path }) => path === atlas,
+      );
+      const destination = new URL(atlasLink.href, readerOrigin);
+      assert.equal(destination.pathname, "/corpus");
+      assert.deepEqual(Object.fromEntries(destination.searchParams), {
+        path: atlas,
+        snapshot: first,
+        fragment: anchor,
+      });
       const journal = await json(get("/api/publication-catalog"));
       assert.deepEqual(
         journal.items.map(({ id }) => id),

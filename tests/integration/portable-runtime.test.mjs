@@ -569,9 +569,17 @@ test("the portable API preserves administration, private pages and manual notes 
     ).updated,
     1,
   );
-  const archive = zipEntries([
-    ["note-archive.txt", Buffer.from("En archive").toString("base64")],
-  ]);
+  const archivedPaths = [
+    "z-note-archive.txt",
+    "notes/fiche-2.txt",
+    "notes/fiche-10.txt",
+  ];
+  const archive = zipEntries(
+    archivedPaths.map((path) => [
+      path,
+      Buffer.from("En archive").toString("base64"),
+    ]),
+  );
   assert.equal(
     (
       await read(runtime, "/api/admin/import-zip", {
@@ -583,14 +591,37 @@ test("the portable API preserves administration, private pages and manual notes 
     200,
   );
   const pending = await (await adminGet("/api/admin/status")).json();
-  assert.equal(pending.pending, 3);
-  assert.equal(pending.documents.length, 2);
+  assert.equal(pending.pending, 5);
+  assert.equal(pending.documents.length, 4);
   assert.deepEqual(await (await asReader("/api/documents")).json(), []);
   const { publication } = await (await post("/api/admin/publish", {})).json();
-  assert.equal(publication.count, 3);
+  assert.equal(publication.count, 5);
   const published = await (await adminGet("/api/admin/status")).json();
   assert.equal(published.pending, 0);
-  assert.equal(published.documents.length, 2);
+  assert.equal(published.documents.length, 4);
+  const documentPage = async (filters) =>
+    (await asReader(`/api/document-catalog?${filters}`)).json();
+  for (const filters of ["limit=101", "offset=20001"]) {
+    const response = await asReader(`/api/document-catalog?${filters}`);
+    assert.equal(response.status, 400);
+    assert.equal((await response.json()).error, "INVALID_PAGINATION");
+  }
+  for (const [offset, expected] of archivedPaths.entries()) {
+    const page = await documentPage(`format=txt&limit=1&offset=${offset}`);
+    assert.equal(page.corpus, false);
+    assert.equal(page.total, 3);
+    assert.deepEqual(
+      page.documents.map(({ path }) => path),
+      [expected],
+    );
+  }
+  for (const sort of ["size", "recent"]) {
+    const page = await documentPage(`format=txt&sort=${sort}`);
+    assert.deepEqual(
+      page.documents.map(({ path }) => path),
+      [...archivedPaths.slice(1), archivedPaths[0]],
+    );
+  }
   const docs = await (await asReader("/api/document-catalog?q=résumé")).json();
   assert.equal(docs.total, 1);
   const doc = docs.documents[0];
@@ -612,12 +643,12 @@ test("the portable API preserves administration, private pages and manual notes 
         await asReader(`/api/publication-catalog/${publication.id}`)
       ).json()
     ).total,
-    2,
+    4,
   );
   assert.equal((await asReader("/api/publications")).status, 200);
   assert.equal(
     (await (await asReader("/api/export")).json()).documents.length,
-    3,
+    5,
   );
   assert.equal(
     (await (await post("/api/admin/home-documents", { ids: [doc.id] })).json())
@@ -642,8 +673,18 @@ test("the portable API preserves administration, private pages and manual notes 
   await finish(runtime);
   const summary = await (await asReader("/api/overview")).json();
   assert.equal(summary.corpusFiles, 1);
-  const documentPage = async (filters) =>
-    (await asReader(`/api/document-catalog?${filters}`)).json();
+  for (const [offset, expected] of [
+    archivedPaths[0],
+    fixture.path,
+    archivedPaths[1],
+  ].entries()) {
+    const page = await documentPage(`limit=1&offset=${offset}`);
+    assert.equal(page.total, 5);
+    assert.deepEqual(
+      page.documents.map(({ path }) => path),
+      [expected],
+    );
+  }
   const corpusPage = await documentPage("format=md&limit=1");
   assert.equal(corpusPage.total, 2);
   assert.deepEqual(
@@ -658,6 +699,34 @@ test("the portable API preserves administration, private pages and manual notes 
     notePage.documents.map(({ path }) => path),
     [note.sourceKey],
   );
+  for (const sort of ["size", "recent"]) {
+    for (const [offset, expected] of [note.sourceKey, fixture.path].entries()) {
+      const page = await documentPage(
+        `format=md&sort=${sort}&limit=1&offset=${offset}`,
+      );
+      assert.equal(page.total, 2);
+      assert.deepEqual(
+        page.documents.map(({ path }) => path),
+        [expected],
+      );
+    }
+  }
+  const snapshot = new URL(
+    corpusPage.documents[0].href,
+    origin,
+  ).searchParams.get("snapshot");
+  assert.ok(snapshot);
+  const contentPage = await documentPage(
+    new URLSearchParams({
+      snapshot,
+      scope: "content",
+      q: "avènement",
+    }),
+  );
+  assert.equal(contentPage.index.snapshot, snapshot);
+  assert.equal(contentPage.capped, false);
+  assert.equal(contentPage.total, 1);
+  assert.match(contentPage.documents[0].excerpt, /Été, récit, avènement/);
   const noteFolder = await documentPage("folder=notes%2F&format=md");
   assert.equal(noteFolder.total, 1);
   assert.deepEqual(

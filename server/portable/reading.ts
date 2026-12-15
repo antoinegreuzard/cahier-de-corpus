@@ -25,7 +25,10 @@ import {
 } from "../corpus-reader.ts";
 import { inspectCorpusZip } from "../corpus-zip.ts";
 import { requireCorpus, sha } from "../corpus.ts";
-import { documentCategory } from "../document-catalog.ts";
+import {
+  compareCatalogDocuments,
+  documentCategory,
+} from "../document-catalog.ts";
 import { docxPreview, textPreview } from "../file-preview.ts";
 import type { SqlDatabase } from "../portable-db/database.ts";
 import { localDate } from "../schedule.ts";
@@ -148,7 +151,7 @@ export function portableReading(
       },
     };
   }
-  async function list(query: URLSearchParams, documentMode = false) {
+  async function matchingFiles(query: URLSearchParams, documentMode = false) {
     const { run, entries } = await snapshot(query.get("snapshot"));
     const options = searchOptions(query);
     const prefix = documentMode ? options.folder : query.get("prefix") || "";
@@ -173,15 +176,6 @@ export function portableReading(
             options.format ||
             !entry.path.slice(prefix.length).includes("/")),
     );
-    files.sort(
-      (a, b) =>
-        (options.sort === "size"
-          ? b.bytes - a.bytes
-          : options.sort === "recent"
-            ? (Date.parse(b.modifiedAt || "") || 0) -
-              (Date.parse(a.modifiedAt || "") || 0)
-            : 0) || sequence(a.path, b.path),
-    );
     const folders = documentMode
       ? [
           ...new Set(
@@ -198,16 +192,11 @@ export function portableReading(
                 .map((path) => prefix + path.split("/")[0] + "/"),
             ),
           ].sort(sequence);
-    const offset = integer(query, "offset", 0, 20000);
-    const limit = integer(query, "limit", documentMode ? 24 : 100, 100) || 24;
-    const page = files.slice(offset, offset + limit).map((file) => ({
-      ...file,
-      ...(content?.has(file.path) ? { snippet: content.get(file.path) } : {}),
-    }));
     return {
       run,
-      page,
-      total: files.length,
+      files,
+      content,
+      sort: options.sort,
       folders,
       corpusTotal: entries.length,
       formats: [
@@ -221,15 +210,16 @@ export function portableReading(
     };
   }
   function card(
-    file: ReturnType<typeof portableFile> & { snippet?: string },
+    file: ReturnType<typeof portableFile>,
     run: PortableRun,
+    snippet?: string,
   ): CatalogDocument {
     const filename = file.path.split("/").at(-1)!;
     return {
       id: sha(`library/${file.libraryId}`).slice(0, 24),
       filename,
       title: filename.replace(/\.[^.]+$/, "").replace(/[_-]+/g, " "),
-      excerpt: file.snippet || file.path,
+      excerpt: snippet || file.path,
       path: file.path,
       href: corpusUrl(file.path, run.id),
       category: documentCategory(filename),
@@ -240,15 +230,66 @@ export function portableReading(
       bytes: file.bytes,
     };
   }
-  async function catalog(query: URLSearchParams, docs = false) {
-    const { run, page, ...metadata } = await list(query, docs);
-    return docs
-      ? {
-          ...metadata,
-          corpus: Boolean(run),
-          documents: run ? page.map((file) => card(file, run)) : [],
-        }
-      : { ...metadata, snapshot: run?.id || null, files: page };
+  async function catalog(query: URLSearchParams) {
+    const offset = integer(query, "offset", 0, 20000);
+    const limit = integer(query, "limit", 100, 100) || 24;
+    const { run, files, content, sort, ...metadata } =
+      await matchingFiles(query);
+    files.sort(
+      (a, b) =>
+        (sort === "size"
+          ? b.bytes - a.bytes
+          : sort === "recent"
+            ? (Date.parse(b.modifiedAt || "") || 0) -
+              (Date.parse(a.modifiedAt || "") || 0)
+            : 0) || sequence(a.path, b.path),
+    );
+    return {
+      ...metadata,
+      total: files.length,
+      snapshot: run?.id || null,
+      files: files.slice(offset, offset + limit).map((file) => ({
+        ...file,
+        ...(content?.has(file.path) ? { snippet: content.get(file.path) } : {}),
+      })),
+    };
+  }
+  async function documentCatalog(
+    query: URLSearchParams,
+    notes: CatalogDocument[],
+  ) {
+    const offset = integer(query, "offset", 0, 20000);
+    const limit = integer(query, "limit", 24, 100) || 24;
+    const { run, files, content, sort, ...metadata } = await matchingFiles(
+      query,
+      true,
+    );
+    const entries = [
+      ...(run
+        ? files.map((file) => ({
+            path: file.path,
+            bytes: file.bytes,
+            modifiedAt: file.modifiedAt,
+            imported_at: run.created_at,
+            file,
+            run,
+          }))
+        : []),
+      ...notes,
+    ];
+    entries.sort((a, b) => compareCatalogDocuments(a, b, sort));
+    return {
+      ...metadata,
+      total: entries.length,
+      corpus: Boolean(run),
+      documents: entries
+        .slice(offset, offset + limit)
+        .map((entry) =>
+          "file" in entry
+            ? card(entry.file, entry.run, content?.get(entry.path))
+            : entry,
+        ),
+    };
   }
   function snapshotBlobs(entries: PortableEntry[]): CorpusBlobs {
     const keys = new Map(
@@ -524,7 +565,11 @@ export function portableReading(
         ? [
             {
               ...ref,
-              href: corpusUrl(ref.path, run.id),
+              href:
+                corpusUrl(ref.path, run.id) +
+                (ref.fragment
+                  ? `&fragment=${encodeURIComponent(ref.fragment)}`
+                  : ""),
               state: targets.has(ref.path) ? "available" : "missing",
             },
           ]
@@ -635,6 +680,7 @@ export function portableReading(
   }
   return {
     catalog,
+    documentCatalog,
     indexStatus,
     file,
     locate,

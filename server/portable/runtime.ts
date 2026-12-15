@@ -346,7 +346,6 @@ export async function createPortableRuntime(options: PortableRuntimeOptions) {
       case "/api/publications":
         return notes.publications();
       case "/api/document-catalog": {
-        const catalog = await reading.catalog(searchParams, true);
         const { folder, format } = searchOptions(searchParams);
         const [publishedNotes, notePaths] = await Promise.all([
           notes.list({
@@ -362,9 +361,10 @@ export async function createPortableRuntime(options: PortableRuntimeOptions) {
           href: `/documents/${note.id}`,
           path: note.source_key,
         }));
-        const entries = "documents" in catalog ? catalog.documents! : [];
-        const limit = Math.min(100, Number(searchParams.get("limit")) || 24);
-        const offset = Number(searchParams.get("offset")) || 0;
+        const catalog = await reading.documentCatalog(
+          searchParams,
+          noteResults,
+        );
         return {
           ...catalog,
           folders: [
@@ -376,11 +376,6 @@ export async function createPortableRuntime(options: PortableRuntimeOptions) {
           formats: [
             ...new Set([...catalog.formats, ...notePaths.map(fileFormat)]),
           ].sort(),
-          total: catalog.total + noteResults.length,
-          documents: [
-            ...entries,
-            ...noteResults.slice(Math.max(0, offset - catalog.total)),
-          ].slice(0, limit),
         };
       }
       case "/api/export":
