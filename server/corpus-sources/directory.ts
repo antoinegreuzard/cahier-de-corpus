@@ -26,14 +26,29 @@ function isWithin(root: string, file: string) {
   return child !== ".." && !child.startsWith(".." + sep) && !isAbsolute(child);
 }
 
-export function directorySource(directory: string): CorpusSource {
+export function directorySource(
+  directory: string,
+  privateDirectory?: string,
+): CorpusSource {
   const directoryPath = resolve(directory);
+  async function checkedRoot() {
+    const root = await realpath(directoryPath);
+    if (privateDirectory) {
+      const state = await realpath(privateDirectory);
+      requireSource(
+        !isWithin(root, state) && !isWithin(state, root),
+        "CORPUS_SOURCE_OVERLAPS_DATA_DIRECTORY",
+      );
+    }
+    return root;
+  }
+
   return {
     kind: "directory",
     identity: directoryPath,
     async inventory() {
       try {
-        const root = await realpath(directoryPath);
+        const root = await checkedRoot();
         const entries: CorpusSourceEntry[] = [];
         async function walk(current: string, prefix: string) {
           requireSource(
@@ -69,7 +84,7 @@ export function directorySource(directory: string): CorpusSource {
     async open(entry) {
       requireSource(safeCorpusPath(entry.path), "CORPUS_SOURCE_INVALID_PATH");
       try {
-        const root = await realpath(directoryPath);
+        const root = await checkedRoot();
         const path = join(root, ...entry.path.split("/"));
         requireSource(
           isWithin(root, path) && (await realpath(path)) === path,

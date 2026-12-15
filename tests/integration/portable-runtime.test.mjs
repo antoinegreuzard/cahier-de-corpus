@@ -84,9 +84,9 @@ async function login(runtime, token) {
   return cookie.split(";")[0];
 }
 
-async function finish(runtime, now = at) {
+async function finish(runtime, now = at, steps = 10) {
   let more;
-  for (let count = 0; count < 10; count++) {
+  for (let count = 0; count < steps; count++) {
     more = await runtime.tick(now);
     if (!more) return;
   }
@@ -1253,8 +1253,7 @@ for (const kind of ["onedrive", "s3"]) {
     current = updated;
     revision = '"v2"';
     await queue();
-    assert.equal(await runtime.tick(now), true);
-    assert.equal(await runtime.tick(now), false);
+    await finish(runtime, now);
     assert.equal(await original(initial), published);
     const retryAt = new Date(now.getTime() + 10_000);
     await finish(runtime, now);
@@ -1267,6 +1266,142 @@ for (const kind of ["onedrive", "s3"]) {
     assert.equal(downloads, 3);
     assert.equal(await runtime.pendingAt(), null);
   });
+}
+
+for (const [engine, url] of databases) {
+  test(
+    `portable ${engine} resumes OneDrive from the saved page and verifies a fresh inventory before publication`,
+    { skip: engine !== "sqlite" && !url },
+    async (t) => {
+      const root = await mkdtemp(join(tmpdir(), "cahier-inventory-resume-"));
+      const db = database(engine, url, join(root, "runtime.sqlite"));
+      t.after(async () => {
+        try {
+          await db.close();
+        } finally {
+          await rm(root, { force: true, recursive: true });
+        }
+      });
+      let now = at;
+      let listings = 0;
+      const unavailable = [429, 410];
+      let changeConfirmation = false;
+      let revision = 1;
+      const requests = [];
+      const children =
+        "https://graph.microsoft.com/v1.0/drives/drive/items/folder/children";
+      const entry = (id, version = revision) => ({
+        id,
+        name: `${id}.md`,
+        size: id.length,
+        eTag: `"${version}"`,
+        file: { mimeType: "text/markdown" },
+      });
+      const source = oneDriveSource({
+        driveId: "drive",
+        folderId: "folder",
+        accessToken: async () => "fixture-token",
+        fetcher: async (target) => {
+          const url = new URL(target);
+          const tail = url.pathname.split("/items/")[1];
+          if (tail === "folder") {
+            requests.push("root");
+            listings++;
+            return Response.json({ id: "folder", name: "Notes", folder: {} });
+          }
+          if (tail.endsWith("/content"))
+            return new Response(tail.split("/")[0]);
+          if (tail === "one" || tail === "two")
+            return Response.json(entry(tail));
+          assert.equal(tail, "folder/children");
+          const cursor = url.searchParams.get("cursor");
+          requests.push(cursor || "first");
+          if (!cursor)
+            return Response.json({
+              value: [entry("one")],
+              "@odata.nextLink": `${children}?cursor=second`,
+            });
+          assert.equal(cursor, "second");
+          if (unavailable.length)
+            return new Response(null, { status: unavailable.shift() });
+          const version =
+            changeConfirmation && listings === 5 ? revision + 1 : revision;
+          return Response.json({ value: [entry("two", version)] });
+        },
+      });
+      const setup = {
+        db,
+        source,
+        blobs: privateFileBlobs(join(root, "blobs")),
+        publicOrigin: origin,
+        clock: () => now,
+        adminToken,
+        readerToken,
+      };
+      let runtime = await createPortableRuntime(setup);
+      const cookie = await login(runtime, adminToken);
+      const queue = async () =>
+        assert.equal(
+          (
+            await read(runtime, "/api/admin/corpus-sync", {
+              method: "POST",
+              headers: { cookie, origin },
+            })
+          ).status,
+          202,
+        );
+      const published = async () =>
+        (await read(runtime, "/api/corpus", { headers: { cookie } })).json();
+
+      await queue();
+      assert.equal(await runtime.tick(now), true);
+      assert.equal(await runtime.tick(now), true);
+      assert.equal(await runtime.tick(now), false);
+      assert.equal((await published()).snapshot, null);
+      assert.deepEqual(requests, ["root", "first", "second"]);
+
+      const resume = new Date(now.getTime() + 10_000);
+      assert.equal(await runtime.pendingAt(), resume.toISOString());
+      now = resume;
+      runtime = await createPortableRuntime(setup);
+      assert.equal(await runtime.tick(now), false);
+      assert.deepEqual(requests, ["root", "first", "second", "second"]);
+      now = new Date(now.getTime() + 10_000);
+      await finish(runtime, now, 20);
+      assert.deepEqual(requests, [
+        "root",
+        "first",
+        "second",
+        "second",
+        "root",
+        "first",
+        "second",
+        "root",
+        "first",
+        "second",
+      ]);
+      const first = await published();
+      assert.ok(first.snapshot);
+      assert.deepEqual(
+        first.files.map(({ path }) => path),
+        ["one.md", "two.md"],
+      );
+
+      revision++;
+      changeConfirmation = true;
+      await queue();
+      await finish(runtime, now, 20);
+      assert.equal((await published()).snapshot, first.snapshot);
+      const [failed] = await db.query(
+        "SELECT error_code FROM cahier_runs WHERE stage='failed'",
+      );
+      assert.equal(failed.error_code, "SOURCE_CHANGED_REINVENTORY_REQUIRED");
+      assert.deepEqual(
+        await db.query("SELECT run_id FROM cahier_inventory_scan"),
+        [],
+      );
+    },
+  );
 }
 
 for (const [engine, url] of databases) {

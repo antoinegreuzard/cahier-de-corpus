@@ -44,8 +44,9 @@ export function oneDriveRefreshToken(options: {
         );
         return (await readFile(refreshTokenFile, "utf8")).trim();
       },
-      async save(token) {
-        await saveOneDriveToken(refreshTokenFile, token);
+      async save(token, previous) {
+        if (token !== previous)
+          await saveOneDriveToken(refreshTokenFile, token);
       },
     },
   });

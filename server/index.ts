@@ -2,14 +2,8 @@ import type { ErrorRequestHandler } from "express";
 import { configuredAccessKeys } from "../shared/access-keys.ts";
 import { errorMessage } from "../shared/errors.ts";
 import { SITE_NAME } from "../shared/branding.ts";
-import {
-  mkdirSync,
-  readFileSync,
-  realpathSync,
-  writeFileSync,
-  existsSync,
-} from "node:fs";
-import { isAbsolute, relative, resolve, join, sep } from "node:path";
+import { mkdirSync, readFileSync, writeFileSync, existsSync } from "node:fs";
+import { resolve, join } from "node:path";
 import { randomBytes } from "node:crypto";
 import { openStore } from "./store.ts";
 import { archiveDatabasePath } from "./archive-database.ts";
@@ -24,7 +18,7 @@ import { sqliteSessions } from "./sqlite-sessions.ts";
 
 const dataDir = resolve(process.env.DATA_DIR || ".local");
 const archiveFile = archiveDatabasePath(dataDir);
-const source = configuredCorpusSource();
+const source = configuredCorpusSource(process.env, dataDir);
 const configuredEngine = process.env.CAHIER_DATABASE_ENGINE || "sqlite";
 const engine =
   configuredEngine === "postgresql" ? "postgres" : configuredEngine;
@@ -41,20 +35,6 @@ if (portableRuntime && existsSync(archiveFile))
     "Le profil portable requiert un répertoire de données distinct de l’installation historique.",
   );
 mkdirSync(dataDir, { recursive: true, mode: 0o700 });
-if (source?.kind === "directory") {
-  const root = realpathSync(process.env.CORPUS_SOURCE_DIR!);
-  const state = realpathSync(dataDir);
-  const contains = (parent: string, child: string) => {
-    const gap = relative(parent, child);
-    return (
-      !gap || (!isAbsolute(gap) && gap !== ".." && !gap.startsWith(".." + sep))
-    );
-  };
-  if (contains(root, state) || contains(state, root))
-    throw new Error(
-      "Utiliser deux répertoires distincts pour le corpus et les données de l’instance.",
-    );
-}
 const tokenPath = join(dataDir, "admin-token");
 const keys = configuredAccessKeys(process.env);
 let token = keys.adminToken;

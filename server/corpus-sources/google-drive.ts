@@ -4,9 +4,9 @@ import { base64url, decodeBase64 } from "./crypto.ts";
 import {
   accessTokenSchema,
   cachedAccessToken,
-  checkedInventory,
+  collectFolderInventory,
   CorpusSourceError,
-  pages,
+  folderPageJson,
   requireSource,
   sameSourceEntry,
   sourceBody,
@@ -14,6 +14,7 @@ import {
   sourceRequest,
   type CorpusSource,
   type CorpusSourceEntry,
+  type PagedInventory,
 } from "./source.ts";
 
 const driveEndpoint = "https://www.googleapis.com/drive/v3/files";
@@ -164,86 +165,75 @@ export function googleDriveSource(options: {
     "CORPUS_SOURCE_INVALID_GOOGLE_FOLDER",
   );
 
-  async function request(url: URL) {
-    return sourceRequest(fetcher, url, {
-      headers: { Authorization: `Bearer ${await accessToken()}` },
-    });
+  async function request(url: URL, timeout?: number) {
+    return sourceRequest(
+      fetcher,
+      url,
+      { headers: { Authorization: `Bearer ${await accessToken()}` } },
+      timeout,
+    );
   }
-  async function item(id: string) {
+  async function item(id: string, timeout?: number) {
     const url = new URL(driveEndpoint + "/" + encodeURIComponent(id));
     url.searchParams.set("fields", fields);
     url.searchParams.set("supportsAllDrives", "true");
-    return sourceJson(await request(url), driveItem);
+    return sourceJson(await request(url, timeout), driveItem);
   }
 
-  return {
-    kind: "google-drive",
-    identity: JSON.stringify([driveId, folderId]),
-    async inventory() {
-      const root = await item(folderId);
+  const pagedInventory: PagedInventory = {
+    async root() {
+      const root = await item(folderId, 60_000);
       requireSource(
         root.id === folderId && root.mimeType === folderMime && !root.trashed,
         "CORPUS_SOURCE_INVALID_GOOGLE_FOLDER",
       );
-      const entries: CorpusSourceEntry[] = [];
-      const folders = [{ id: folderId, path: "" }];
-      const folderIds = new Set([folderId]);
-      const seenPaths = new Set<string>();
-      for (const folder of folders) {
-        for await (const file of pages(async (cursor) => {
-          const url = new URL(driveEndpoint);
-          url.searchParams.set(
-            "q",
-            `'${folder.id}' in parents and trashed=false`,
-          );
-          url.searchParams.set(
-            "fields",
-            `nextPageToken,incompleteSearch,files(${fields})`,
-          );
-          url.searchParams.set("supportsAllDrives", "true");
-          url.searchParams.set("pageSize", "1000");
-          if (driveId) {
-            url.searchParams.set("corpora", "drive");
-            url.searchParams.set("driveId", driveId);
-            url.searchParams.set("includeItemsFromAllDrives", "true");
-          }
-          if (cursor) url.searchParams.set("pageToken", cursor);
-          const page = await sourceJson(await request(url), drivePage);
-          requireSource(
-            !page.incompleteSearch,
-            "CORPUS_SOURCE_INCOMPLETE_INVENTORY",
-          );
-          return { items: page.files, next: page.nextPageToken };
-        })) {
-          if (file.trashed || file.mimeType === shortcutMime) continue;
-          requireSource(
-            !file.name.includes("/") && safeCorpusPath(folder.path + file.name),
-            "CORPUS_SOURCE_INVALID_PATH",
-          );
-          const entry =
-            file.mimeType === folderMime
-              ? null
-              : googleEntry(file, folder.path);
-          const path = entry?.path ?? folder.path + file.name;
-          const normalized = path.normalize("NFC");
-          requireSource(
-            !seenPaths.has(normalized) && seenPaths.size < 20_000,
-            "CORPUS_SOURCE_DUPLICATE_OR_TOO_MANY_PATHS",
-          );
-          seenPaths.add(normalized);
-          if (entry) entries.push(entry);
-          else {
-            requireSource(
-              !folderIds.has(file.id),
-              "CORPUS_SOURCE_DUPLICATE_ID_OR_PATH",
-            );
-            folderIds.add(file.id);
-            folders.push({ id: file.id, path: path + "/" });
-          }
-        }
-      }
-      return checkedInventory(entries);
+      return { id: folderId, path: "" };
     },
+    async page(folder, cursor) {
+      const url = new URL(driveEndpoint);
+      url.searchParams.set("q", `'${folder.id}' in parents and trashed=false`);
+      url.searchParams.set(
+        "fields",
+        `nextPageToken,incompleteSearch,files(${fields})`,
+      );
+      url.searchParams.set("supportsAllDrives", "true");
+      url.searchParams.set("pageSize", "100");
+      if (driveId) {
+        url.searchParams.set("corpora", "drive");
+        url.searchParams.set("driveId", driveId);
+        url.searchParams.set("includeItemsFromAllDrives", "true");
+      }
+      if (cursor) url.searchParams.set("pageToken", cursor);
+      const page = await folderPageJson(
+        await request(url, 60_000),
+        drivePage,
+        cursor,
+      );
+      requireSource(
+        !page.incompleteSearch,
+        "CORPUS_SOURCE_INCOMPLETE_INVENTORY",
+      );
+      const entries: CorpusSourceEntry[] = [];
+      const folders = [];
+      for (const file of page.files) {
+        if (file.trashed || file.mimeType === shortcutMime) continue;
+        const path = folder.path + file.name;
+        requireSource(
+          !file.name.includes("/") && safeCorpusPath(path),
+          "CORPUS_SOURCE_INVALID_PATH",
+        );
+        if (file.mimeType === folderMime)
+          folders.push({ id: file.id, path: path + "/" });
+        else entries.push(googleEntry(file, folder.path));
+      }
+      return { entries, folders, next: page.nextPageToken };
+    },
+  };
+  return {
+    kind: "google-drive",
+    identity: JSON.stringify([driveId, folderId]),
+    pagedInventory,
+    inventory: () => collectFolderInventory(pagedInventory),
     async open(entry) {
       const current = await item(entry.id);
       const directory = entry.path.slice(0, entry.path.lastIndexOf("/") + 1);

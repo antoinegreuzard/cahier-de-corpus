@@ -562,3 +562,122 @@ test("collector expiry and pins on protected originals cannot postpone a definit
   assert.equal(cleanup.retryAt, null);
   assert.equal(await new Response(stream).text(), "keep");
 });
+
+async function sourceWithBudget(t, fileLimit) {
+  const db = openLocalSqlite();
+  t.after(() => db.close());
+  const blobs = fixture();
+  let ms = start.getTime();
+  const clock = () => new Date(ms);
+  let entry;
+  let content;
+  let opened = 0;
+  const source = {
+    kind: "google-drive",
+    identity: "budgeted-originals",
+    async inventory() {
+      return [entry];
+    },
+    async open() {
+      opened++;
+      return new Response(content).body;
+    },
+  };
+  await initializePortableSchema(db);
+  async function connect() {
+    const corpus = portableCorpus(db, blobs, source, { fileLimit, clock });
+    await corpus.initialize();
+    return corpus;
+  }
+  const corpus = await connect();
+  async function enqueue(revision, text, bytes = Buffer.byteLength(text)) {
+    entry = input(revision, bytes);
+    content = text;
+    ms += 2000;
+    const id = await corpus.queue(clock());
+    assert.equal(await corpus.tick(clock()), true);
+    return id;
+  }
+  async function publish(revision, text, bytes) {
+    const id = await enqueue(revision, text, bytes);
+    assert.equal(await corpus.tick(clock()), true);
+    assert.equal(await corpus.tick(clock()), false);
+    await corpus.publish(clock(), id);
+    return id;
+  }
+  return {
+    db,
+    corpus,
+    connect,
+    clock,
+    enqueue,
+    publish,
+    opened: () => opened,
+    advanceTo: (date) => {
+      ms = Date.parse(date);
+    },
+    originals: () =>
+      [...blobs.data.values()].map((body) => Buffer.from(body).toString()),
+  };
+}
+
+test("unknown-size originals use available capacity and reclaim only the space needed by the stream", async (t) => {
+  const { db, corpus, originals, clock, publish } = await sourceWithBudget(
+    t,
+    12,
+  );
+  await publish(1, "1111");
+  await publish(2, "2222");
+  // An old process may have left an oversized reservation hint on upgrade.
+  await db.execute(
+    "UPDATE cahier_config SET value=? WHERE name='storageDemand'",
+    [
+      JSON.stringify({
+        bytes: 12,
+        until: new Date(clock().getTime() + 60_000).toISOString(),
+      }),
+    ],
+  );
+  await publish(3, "3", null);
+  await corpus.tick(clock());
+  assert.deepEqual(originals(), ["1111", "2222", "3"]);
+  assert.equal((await corpus.storage.status()).totalPruned.contents, 0);
+
+  await publish(4, "4444", null);
+  await corpus.tick(clock());
+  assert.deepEqual(originals(), ["2222", "3", "4444"]);
+  assert.deepEqual((await corpus.storage.status()).totalPruned, {
+    bytes: 4,
+    contents: 1,
+  });
+});
+
+for (const bytes of [4, null])
+  test(`a ${bytes === null ? "previously measured" : "known"} original defers download while waiting for capacity`, async (t) => {
+    const { corpus, connect, clock, enqueue, publish, opened, advanceTo } =
+      await sourceWithBudget(t, 8);
+    const first = await publish(1, "1111");
+    const second = await publish(2, "2222");
+    const [{ storage_key: key }] = await corpus.rows(first);
+    const pinned = await corpus.storage.open(key);
+    const id = await enqueue(3, "3333", bytes);
+    assert.equal(await corpus.tick(clock()), false);
+    const beforeRetry = bytes === null ? 3 : 2;
+    assert.equal(opened(), beforeRetry);
+    const waiting = await corpus.run(id);
+    assert.equal(waiting.error_code, "CORPUS_RETENTION_RETRY_REQUIRED");
+
+    const restarted = await connect();
+    advanceTo(waiting.claim_until);
+    assert.equal(await restarted.tick(clock()), false);
+    assert.equal(opened(), beforeRetry);
+    assert.equal((await restarted.run(second)).stage, "published");
+
+    await pinned.cancel();
+    advanceTo((await restarted.run(id)).claim_until);
+    assert.equal(await restarted.tick(clock()), true);
+    assert.equal(opened(), beforeRetry + 1);
+    assert.equal(await restarted.tick(clock()), false);
+    await restarted.publish(clock(), id);
+    assert.equal(await restarted.storage.open(key), null);
+  });

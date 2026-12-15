@@ -40,6 +40,8 @@ Hyperdrive fournit l’adresse au Worker et gère le regroupement des connexions
 | OneDrive     | `CORPUS_SOURCE=onedrive`, `CORPUS_ONEDRIVE_DRIVE_ID`, `CORPUS_ONEDRIVE_FOLDER_ID`, `CORPUS_ONEDRIVE_CLIENT_ID`, secret `CORPUS_ONEDRIVE_CLIENT_SECRET` et clé de chiffrement dans `CORPUS_ONEDRIVE_STATE_KEY` (32 octets aléatoires encodés en base64url). Placer le jeton initial fourni par l’assistant OneDrive dans le secret `CORPUS_ONEDRIVE_REFRESH_TOKEN`. Le profil conserve les jetons renouvelés sous forme chiffrée dans la base. |
 | Amazon S3    | `CORPUS_SOURCE=s3`, `CORPUS_S3_BUCKET`, `CORPUS_S3_REGION`, éventuellement `CORPUS_S3_PREFIX`, et identifiants AWS dans `AWS_ACCESS_KEY_ID`, `AWS_SECRET_ACCESS_KEY`, éventuellement `AWS_SESSION_TOKEN`. Restreindre le rôle à la liste du préfixe et à la lecture des objets.                                                                                                                                                               |
 
+Si l’autorisation OneDrive expire ou est révoquée, renouveler le jeton et sa génération. [Réautoriser OneDrive](hosting.md#réautoriser-onedrive-sur-vercel-ou-cloudflare)
+
 L’inventaire d’une source distante doit tenir dans une invocation. Sur Workers Free, vérifier que les demandes de pages, de dossiers et d’authentification tiennent dans la limite de 50 sous-requêtes externes par invocation. [Limites de Cloudflare Workers](https://developers.cloudflare.com/workers/platform/limits/#subrequests)
 
 Les mêmes alarmes reprennent le nettoyage du stockage. Le budget est configurable en octets avec `CAHIER_CORPUS_STORAGE_LIMIT`. [Rétention du corpus portable](hosting.md#rétention-du-corpus-portable)

@@ -18,6 +18,7 @@ export { CorpusSourceError } from "./source.ts";
 
 export function configuredCorpusSource(
   env: NodeJS.ProcessEnv = process.env,
+  privateDirectory?: string,
 ): CorpusSource | null {
   function required(name: string) {
     const value = env[name];
@@ -28,7 +29,10 @@ export function configuredCorpusSource(
     case "work":
       return null;
     case "directory": {
-      const source = directorySource(required("CORPUS_SOURCE_DIR"));
+      const source = directorySource(
+        required("CORPUS_SOURCE_DIR"),
+        privateDirectory,
+      );
       const mountedSourceId = env.CORPUS_SOURCE_ID;
       return mountedSourceId
         ? {

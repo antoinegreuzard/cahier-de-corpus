@@ -1,10 +1,11 @@
 import assert from "node:assert/strict";
-import { mkdtemp, rm } from "node:fs/promises";
+import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { request } from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
 import { setTimeout as delay } from "node:timers/promises";
+import { configuredCorpusSource } from "../../server/corpus-sources/index.ts";
 import {
   privateFileBlobs,
   startPortableNode,
@@ -88,8 +89,17 @@ test("portable private files validate keys and lengths, support byte ranges, and
   assert.equal(await blobs.open(key), null);
 });
 
-test("portable Node serves HTTP, uses the configured origin, and persists private originals and sessions", async (t) => {
-  const dataDir = await temporary(t, "cahier-portable-node-");
+test("portable Node serves private originals and sessions after restarting without the source", async (t) => {
+  const root = await temporary(t, "cahier-portable-node-");
+  const dataDir = join(root, "state");
+  const corpusDir = join(root, "corpus");
+  await mkdir(dataDir);
+  await mkdir(corpusDir);
+  await writeFile(join(corpusDir, "test.md"), sourceText);
+  const source = configuredCorpusSource(
+    { CORPUS_SOURCE: "directory", CORPUS_SOURCE_DIR: corpusDir },
+    dataDir,
+  );
   const options = {
     engine: "sqlite",
     dataDir,
@@ -194,6 +204,7 @@ test("portable Node serves HTTP, uses the configured origin, and persists privat
   assert.equal(await part.text(), "# Corpu");
   await started.stop();
   await started.stop();
+  await rm(corpusDir, { recursive: true });
 
   const reopened = await startPortableNode(options);
   t.after(() => reopened.stop());
@@ -214,6 +225,12 @@ test("portable Node serves HTTP, uses the configured origin, and persists privat
     )[0].id,
     document.id,
   );
+  const archived = await fetch(
+    afterRestart + "/api/corpus/file?path=test.md&mode=download",
+    { headers: { cookie } },
+  );
+  assert.equal(archived.status, 200);
+  assert.equal(await archived.text(), sourceText);
 });
 
 test("portable Node rejects invalid configuration and an absent SQL endpoint", async (t) => {

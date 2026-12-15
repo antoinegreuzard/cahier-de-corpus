@@ -119,11 +119,7 @@ test("local Cloudflare corpus reopens a previous namespace without reseeding or 
   const initial = localCorpusSettings(environment);
   const archiveObject = "instance-existante";
   const archiveNamespace = `${archiveObject}-PreviousArchive`;
-  const keys = JSON.parse(readFileSync(initial.keysPath, "utf8"));
-  writeFileSync(
-    initial.keysPath,
-    JSON.stringify({ ...keys, kind: `${archiveObject}-dev-corpus-v1` }),
-  );
+  const keys = readFileSync(initial.keysPath, "utf8");
   const settings = {
     ...initial,
     archiveObject,
@@ -275,6 +271,7 @@ test("local Cloudflare corpus reopens a previous namespace without reseeding or 
   );
   await cloud.mf.dispose();
   const migrated = localCorpusSettings(environment);
+  assert.equal(readFileSync(initial.keysPath, "utf8"), keys);
   assert.equal(migrated.archiveObject, archiveObject);
   assert.equal(migrated.archiveNamespace, archiveNamespace);
   cloud = createLocalCorpus({ ...migrated, apiPort: 0 });

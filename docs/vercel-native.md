@@ -19,9 +19,13 @@ Les déploiements Git automatiques sont désactivés dans les deux configuration
 - **OneDrive**. Configurer `CORPUS_SOURCE=onedrive`, `CORPUS_ONEDRIVE_DRIVE_ID`, `CORPUS_ONEDRIVE_FOLDER_ID`, `CORPUS_ONEDRIVE_CLIENT_ID`, `CORPUS_ONEDRIVE_CLIENT_SECRET` et `CORPUS_ONEDRIVE_TENANT` si nécessaire. Pour le premier import, générer le jeton initial avec `node scripts/onedrive-auth.ts`, le fournir dans `CORPUS_ONEDRIVE_REFRESH_TOKEN` et configurer une clé aléatoire de 32 octets encodée en base64url dans `CORPUS_ONEDRIVE_STATE_KEY`. La base conserve les jetons renouvelés sous forme chiffrée. [Configuration OAuth OneDrive](hosting.md#corpus-complet-sur-node-et-sqlite)
 - **Amazon S3**. Configurer `CORPUS_SOURCE=s3`, `CORPUS_S3_REGION`, `CORPUS_S3_BUCKET`, éventuellement `CORPUS_S3_PREFIX`, et les identifiants `AWS_ACCESS_KEY_ID`, `AWS_SECRET_ACCESS_KEY` et `AWS_SESSION_TOKEN` si la session AWS est temporaire. Limiter les permissions à la lecture des objets et à la liste du préfixe.
 
+Si l’autorisation OneDrive expire ou est révoquée, renouveler le jeton et sa génération. [Réautoriser OneDrive](hosting.md#réautoriser-onedrive-sur-vercel-ou-cloudflare)
+
 ## Réception et publication
 
 Fournir un secret `CRON_SECRET` au projet API. Le cron quotidien appelle l’API à 16 h UTC, puis Vercel Workflow suspend les exécutions jusqu’à 19 h 30 et 20 h en heure de Paris. L’administration peut également démarrer une réception. Si une opération attend la libération d’un traitement en cours ou l’heure de publication, le workflow programme la reprise à l’heure indiquée par l’API. Les secrets sont lus côté serveur au moment du traitement. [Vercel Cron Jobs](https://vercel.com/docs/schedules/cron-jobs/manage-cron-jobs) · [Vercel Workflow](https://vercel.com/docs/workflows)
+
+Les inventaires Google Drive et OneDrive sont enregistrés page par page, puis appliqués à l’archive par lots. En cas d’interruption, le Workflow reprend à la dernière page enregistrée. Un nouveau parcours confirme le contenu de la source avant la publication. Le nombre de pages et de fichiers contribue au nombre d’événements Workflow. [Événements Workflow](https://vercel.com/docs/workflows/pricing#events)
 
 ## Recette
 

@@ -67,6 +67,8 @@ const indexKind =
   "CASE WHEN LOWER(e.path) LIKE '%.html' OR LOWER(e.path) LIKE '%.htm' THEN 1 ELSE 0 END";
 const searchBodies = `LEFT JOIN cahier_search_bodies s ON s.content_hash=e.content_hash AND s.kind=${indexKind}
   LEFT JOIN cahier_search legacy ON legacy.content_hash=e.content_hash AND s.kind IS NULL`;
+const searchHitLimit = 2000;
+const snippetBatchSize = 32;
 
 function parseRange(value: string, size: number) {
   const match = /^bytes=(\d*)-(\d*)$/.exec(value);
@@ -97,32 +99,55 @@ export function portableReading(
     const run = await publishedRun(id);
     return { run, entries: run ? await corpus.rows(run.id) : [] };
   }
-  async function matchingText(run: string, q: string) {
+  async function matchingPaths(run: string, q: string) {
     const tokens = terms(q).map(sha);
-    if (!tokens.length) return new Map<string, string>();
-    const rows = await db.query<{ path: string; body: string }>(
+    if (!tokens.length) return [];
+    // A long query may have more distinct tokens than Durable SQLite bindings.
+    const useJson = db.dialect === "sqlite";
+    const placeholders = useJson
+      ? "SELECT value FROM json_each(?)"
+      : tokens.map(() => "?").join(",");
+    return db.query<{ path: string }>(
       `WITH matches AS (
         SELECT content_hash,kind FROM (
           SELECT term_hash,content_hash,kind FROM cahier_search_terms
           UNION ALL SELECT term_hash,content_hash,-1 AS kind FROM cahier_terms
-        ) search_terms WHERE term_hash IN (${tokens.map(() => "?").join(",")})
+        ) search_terms WHERE term_hash IN (${placeholders})
         GROUP BY content_hash,kind HAVING COUNT(*)=?
       )
-      SELECT e.path,COALESCE(s.body,legacy.body) body FROM cahier_entries e
+      SELECT e.path FROM cahier_entries e
       ${searchBodies}
       JOIN matches m ON m.content_hash=COALESCE(s.content_hash,legacy.content_hash) AND m.kind=COALESCE(s.kind,-1)
-      WHERE e.run_id=? AND (${indexableFilter}) LIMIT 2001`,
-      [...tokens, tokens.length, run],
+      WHERE e.run_id=? AND (${indexableFilter})
+      ORDER BY e.file_id LIMIT ${searchHitLimit + 1}`,
+      [...(useJson ? [JSON.stringify(tokens)] : tokens), tokens.length, run],
     );
-    return new Map(
-      rows.map(({ path, body }) => {
-        const position = Math.max(
-          0,
-          fold(body).indexOf(fold(q.split(/\s+/)[0] || "")) - 40,
-        );
-        return [path, body.slice(position, position + 150)];
-      }),
-    );
+  }
+  async function pageSnippets(
+    run: PortableRun | null,
+    q: string,
+    matches: ReadonlySet<string> | undefined,
+    paths: string[],
+  ) {
+    const snippets = new Map<string, string>();
+    if (!run || !matches?.size) return snippets;
+    const hits = paths.filter((path) => matches.has(path));
+    const term = fold(q.split(/\s+/)[0] || "");
+    for (let offset = 0; offset < hits.length; offset += snippetBatchSize) {
+      const batch = hits.slice(offset, offset + snippetBatchSize);
+      const rows = await db.query<{ path: string; body: string | null }>(
+        `SELECT e.path,COALESCE(s.body,legacy.body) body FROM cahier_entries e
+        ${searchBodies}
+        WHERE e.run_id=? AND e.path_hash IN (${batch.map(() => "?").join(",")})`,
+        [run.id, ...batch.map(sha)],
+      );
+      for (const { path, body } of rows) {
+        if (body === null) continue;
+        const position = Math.max(0, fold(body).indexOf(term) - 40);
+        snippets.set(path, body.slice(position, position + 150));
+      }
+    }
+    return snippets;
   }
   async function indexStatus(id?: string): Promise<IndexStatus> {
     const key = id || (await setting(db, "published"));
@@ -175,10 +200,13 @@ export function portableReading(
     const prefix = documentMode ? options.folder : query.get("prefix") || "";
     const q = (query.get("q") || "").slice(0, 300);
     const search = fold(q);
-    const content =
+    const matches =
       options.scope === "content" && run
-        ? await matchingText(run.id, q)
+        ? await matchingPaths(run.id, q)
         : undefined;
+    const content =
+      matches &&
+      new Set(matches.slice(0, searchHitLimit).map(({ path }) => path));
     const within = entries
       .map(portableFile)
       .filter((entry) => entry.path.startsWith(prefix));
@@ -221,6 +249,7 @@ export function portableReading(
     return {
       run,
       files,
+      q,
       content,
       sort: options.sort,
       folders,
@@ -230,8 +259,11 @@ export function portableReading(
           (documentMode ? entries : within).map(({ path }) => fileFormat(path)),
         ),
       ].sort(),
-      ...(content
-        ? { index: await indexStatus(run?.id), capped: content.size > 2000 }
+      ...(matches
+        ? {
+            index: await indexStatus(run?.id),
+            capped: matches.length > searchHitLimit,
+          }
         : {}),
     };
   }
@@ -259,7 +291,7 @@ export function portableReading(
   async function catalog(query: URLSearchParams) {
     const offset = integer(query, "offset", 0, 20000);
     const limit = integer(query, "limit", 100, 100) || 24;
-    const { run, files, content, sort, ...metadata } =
+    const { run, files, q, content, sort, ...metadata } =
       await matchingFiles(query);
     files.sort(
       (a, b) =>
@@ -270,13 +302,22 @@ export function portableReading(
               (Date.parse(a.modifiedAt || "") || 0)
             : 0) || sequence(a.path, b.path),
     );
+    const page = files.slice(offset, offset + limit);
+    const snippets = await pageSnippets(
+      run,
+      q,
+      content,
+      page.map(({ path }) => path),
+    );
     return {
       ...metadata,
       total: files.length,
       snapshot: run?.id || null,
-      files: files.slice(offset, offset + limit).map((file) => ({
+      files: page.map((file) => ({
         ...file,
-        ...(content?.has(file.path) ? { snippet: content.get(file.path) } : {}),
+        ...(snippets.has(file.path)
+          ? { snippet: snippets.get(file.path) }
+          : {}),
       })),
     };
   }
@@ -286,7 +327,7 @@ export function portableReading(
   ) {
     const offset = integer(query, "offset", 0, 20000);
     const limit = integer(query, "limit", 24, 100) || 24;
-    const { run, files, content, sort, ...metadata } = await matchingFiles(
+    const { run, files, q, content, sort, ...metadata } = await matchingFiles(
       query,
       true,
     );
@@ -304,17 +345,22 @@ export function portableReading(
       ...notes,
     ];
     entries.sort((a, b) => compareCatalogDocuments(a, b, sort));
+    const page = entries.slice(offset, offset + limit);
+    const snippets = await pageSnippets(
+      run,
+      q,
+      content,
+      page.flatMap((entry) => ("file" in entry ? [entry.path] : [])),
+    );
     return {
       ...metadata,
       total: entries.length,
       corpus: Boolean(run),
-      documents: entries
-        .slice(offset, offset + limit)
-        .map((entry) =>
-          "file" in entry
-            ? card(entry.file, entry.run, content?.get(entry.path))
-            : entry,
-        ),
+      documents: page.map((entry) =>
+        "file" in entry
+          ? card(entry.file, entry.run, snippets.get(entry.path))
+          : entry,
+      ),
     };
   }
   function snapshotBlobs(entries: PortableEntry[]): CorpusBlobs {

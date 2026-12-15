@@ -25,6 +25,8 @@ Hors Compose, démarrer Node avec les réglages ci-dessous. Le profil historique
 
 L’administration permet de lancer une synchronisation et de consulter son état. Le service lance également une réception quotidienne à partir de 19 h 30 et publie le lot complet à partir de 20 h, heure de Paris. La configuration de la source peut être corrigée avant le premier lot. Une fois un lot créé, utiliser une nouvelle instance avec son propre `DATA_DIR` pour importer un autre corpus. `CAHIER_DATABASE_ENGINE` vaut `sqlite` pour ce profil.
 
+Si le dossier source est temporairement indisponible, Node ouvre son archive au redémarrage et laisse les publications lisibles. La synchronisation contrôle le montage et sa séparation avec `DATA_DIR` avant chaque inventaire ou téléchargement.
+
 Pour initialiser OneDrive, enregistrer une application Entra avec la plateforme Web, l’URI `http://localhost:8765/callback` et la permission Graph déléguée `Files.Read`. Sur la machine qui ouvre le navigateur, lancer `node scripts/onedrive-auth.ts` avec les variables de client, de tenant et de fichier de jeton. L’outil ouvre un rappel local avec PKCE et écrit le jeton de renouvellement dans le fichier privé configuré. Si la recette est effectuée sur une autre machine, installer ce fichier sur le volume de l’API avant de démarrer la synchronisation. [Flux OAuth Microsoft](https://learn.microsoft.com/en-us/entra/identity-platform/v2-oauth2-auth-code-flow)
 
 ## Choisir un moteur pour une nouvelle instance
@@ -53,6 +55,12 @@ Pour Google Drive ou OneDrive, ajouter au service `cahier` un montage en lecture
 Les API portables acceptent 256 Mio par original synchronisé. L’interface d’administration accepte des fichiers directs de 2 Mio et des ZIP de 3 Mio avant décompression. La réimportation JSON rétablit les fichiers de 10 Mio au maximum issus d’un export.
 
 La configuration des ressources, des secrets et du collecteur est détaillée dans les guides natifs. [Cloudflare](cloudflare-native.md) · [Vercel](vercel-native.md)
+
+### Réautoriser OneDrive sur Vercel ou Cloudflare
+
+Si l’autorisation OneDrive a été révoquée, suivre la procédure OAuth ci-dessus pour obtenir un nouveau jeton pour le même lecteur et le même dossier. Côté API, remplacer le secret `CORPUS_ONEDRIVE_REFRESH_TOKEN` et augmenter `CORPUS_ONEDRIVE_AUTHORIZATION_GENERATION`. Utiliser `1` si la variable était absente, puis un entier supérieur pour chaque nouvelle autorisation. Garder la clé `CORPUS_ONEDRIVE_STATE_KEY` et redéployer l’API.
+
+Lancer une synchronisation depuis l’administration. Une fois l’échange OAuth réussi, l’API conserve la nouvelle autorisation chiffrée dans la base et gère ses rotations. Conserver la valeur de `CORPUS_ONEDRIVE_AUTHORIZATION_GENERATION` lors des déploiements suivants.
 
 ### Limites de stockage et d’indexation
 

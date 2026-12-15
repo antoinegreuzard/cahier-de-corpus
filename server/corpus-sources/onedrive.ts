@@ -3,9 +3,9 @@ import { safeCorpusPath } from "../corpus.ts";
 import {
   accessTokenSchema,
   cachedAccessToken,
-  checkedInventory,
+  collectFolderInventory,
   CorpusSourceError,
-  pages,
+  folderPageJson,
   requireSource,
   sameSourceEntry,
   sourceBody,
@@ -13,6 +13,7 @@ import {
   sourceRequest,
   type CorpusSource,
   type CorpusSourceEntry,
+  type PagedInventory,
 } from "./source.ts";
 
 const graph = "https://graph.microsoft.com";
@@ -62,7 +63,7 @@ const graphPage = z.object({
 
 export type OneDriveTokenState = {
   load(): Promise<string>;
-  save(token: string): Promise<void>;
+  save(token: string, previous: string): Promise<void>;
 };
 
 export function oneDriveTokenProvider(options: {
@@ -104,8 +105,7 @@ export function oneDriveTokenProvider(options: {
       }),
       fetcher,
     );
-    if (token.refresh_token && token.refresh_token !== refreshToken)
-      await state.save(token.refresh_token);
+    await state.save(token.refresh_token ?? refreshToken, refreshToken);
     return token;
   });
 }
@@ -160,21 +160,22 @@ export function oneDriveSource(options: {
       graph,
     );
   }
-  async function request(url: URL) {
-    return sourceRequest(fetcher, url, {
-      headers: { Authorization: `Bearer ${await accessToken()}` },
-    });
+  async function request(url: URL, timeout?: number) {
+    return sourceRequest(
+      fetcher,
+      url,
+      { headers: { Authorization: `Bearer ${await accessToken()}` } },
+      timeout,
+    );
   }
-  async function item(id: string) {
+  async function item(id: string, timeout?: number) {
     const url = itemUrl(id);
     url.searchParams.set("$select", fields);
-    return sourceJson(await request(url), itemSchema);
+    return sourceJson(await request(url, timeout), itemSchema);
   }
-  return {
-    kind: "onedrive",
-    identity: JSON.stringify([driveId, folderId]),
-    async inventory() {
-      const root = await item(folderId);
+  const pagedInventory: PagedInventory = {
+    async root() {
+      const root = await item(folderId, 60_000);
       requireSource(
         root.id === folderId &&
           root.folder &&
@@ -182,53 +183,49 @@ export function oneDriveSource(options: {
           !root.deleted,
         "CORPUS_SOURCE_INVALID_ONEDRIVE_FOLDER",
       );
-      const entries: CorpusSourceEntry[] = [];
-      const folders = [{ id: folderId, path: "" }];
-      const folderIds = new Set([folderId]);
-      const seenPaths = new Set<string>();
-      for (const folder of folders) {
-        const children = itemUrl(folder.id);
-        children.pathname += "/children";
-        children.searchParams.set("$select", fields);
-        for await (const file of pages(async (cursor) => {
-          const url = cursor
-            ? checkedUrl(cursor, "CORPUS_SOURCE_INVALID_PAGINATION")
-            : children;
-          requireSource(
-            url.origin === graph &&
-              url.pathname === children.pathname &&
-              !url.username &&
-              !url.password &&
-              !url.hash,
-            "CORPUS_SOURCE_INVALID_PAGINATION",
-          );
-          const page = await sourceJson(await request(url), graphPage);
-          return { items: page.value, next: page["@odata.nextLink"] };
-        })) {
-          if (file.remoteItem || file.deleted) continue;
-          const path = folder.path + file.name;
-          requireSource(
-            !file.name.includes("/") && safeCorpusPath(path),
-            "CORPUS_SOURCE_INVALID_PATH",
-          );
-          const normalized = path.normalize("NFC");
-          requireSource(
-            !seenPaths.has(normalized) && seenPaths.size < 20_000,
-            "CORPUS_SOURCE_DUPLICATE_OR_TOO_MANY_PATHS",
-          );
-          seenPaths.add(normalized);
-          if (file.folder) {
-            requireSource(
-              !folderIds.has(file.id),
-              "CORPUS_SOURCE_DUPLICATE_ID_OR_PATH",
-            );
-            folderIds.add(file.id);
-            folders.push({ id: file.id, path: path + "/" });
-          } else entries.push(oneDriveEntry(file, folder.path));
-        }
-      }
-      return checkedInventory(entries);
+      return { id: folderId, path: "" };
     },
+    async page(folder, cursor) {
+      const children = itemUrl(folder.id);
+      children.pathname += "/children";
+      children.searchParams.set("$select", fields);
+      children.searchParams.set("$top", "100");
+      const url = cursor
+        ? checkedUrl(cursor, "CORPUS_SOURCE_INVALID_PAGINATION")
+        : children;
+      requireSource(
+        url.origin === graph &&
+          url.pathname === children.pathname &&
+          !url.username &&
+          !url.password &&
+          !url.hash,
+        "CORPUS_SOURCE_INVALID_PAGINATION",
+      );
+      const page = await folderPageJson(
+        await request(url, 60_000),
+        graphPage,
+        cursor,
+      );
+      const entries: CorpusSourceEntry[] = [];
+      const folders = [];
+      for (const file of page.value) {
+        if (file.remoteItem || file.deleted) continue;
+        const path = folder.path + file.name;
+        requireSource(
+          !file.name.includes("/") && safeCorpusPath(path),
+          "CORPUS_SOURCE_INVALID_PATH",
+        );
+        if (file.folder) folders.push({ id: file.id, path: path + "/" });
+        else entries.push(oneDriveEntry(file, folder.path));
+      }
+      return { entries, folders, next: page["@odata.nextLink"] };
+    },
+  };
+  return {
+    kind: "onedrive",
+    identity: JSON.stringify([driveId, folderId]),
+    pagedInventory,
+    inventory: () => collectFolderInventory(pagedInventory),
     async open(entry) {
       const directory = entry.path.slice(0, entry.path.lastIndexOf("/") + 1);
       const current = oneDriveEntry(await item(entry.id), directory);

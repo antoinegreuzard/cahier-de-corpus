@@ -102,12 +102,12 @@ export function localCorpusSettings(environment: NodeJS.ProcessEnv) {
   } catch {
     throw new Error("Fichier d’accès dev:corpus invalide ; il est conservé.");
   }
-  const archiveObject =
+  const configuredObject =
     typeof keys?.kind === "string"
       ? namedAccessKind.exec(keys.kind)?.[1]
       : undefined;
   if (
-    !archiveObject ||
+    !configuredObject ||
     typeof keys.admin !== "string" ||
     keys.admin.length < 32 ||
     typeof keys.reader !== "string" ||
@@ -118,14 +118,24 @@ export function localCorpusSettings(environment: NodeJS.ProcessEnv) {
       "Clés de développement invalides ; aucun remplacement automatique.",
     );
   const objectState = path.join(directory, "state", "do");
-  const namespaces = existsSync(objectState)
+  const persisted = existsSync(objectState)
     ? readdirSync(objectState, { withFileTypes: true })
-        .filter(
-          (entry) =>
-            entry.isDirectory() && entry.name.startsWith(`${archiveObject}-`),
-        )
+        .filter((entry) => entry.isDirectory())
         .map(({ name }) => name)
     : [];
+  const namespaces = persisted.filter((name) =>
+    name.startsWith(`${configuredObject}-`),
+  );
+  // An intermediate release wrote the current marker before renaming the archive.
+  const previous = new Map<string, string>();
+  if (!namespaces.length && keys.kind === accessKind)
+    for (const namespace of persisted) {
+      const owner = /^([a-z0-9][a-z0-9-]*)-(?:[A-Z][A-Za-z0-9]*)?Archive$/.exec(
+        namespace,
+      )?.[1];
+      if (owner) previous.set(namespace, owner);
+    }
+  namespaces.push(...previous.keys());
   if (namespaces.length > 1)
     throw new Error(
       "Plusieurs espaces de données correspondent à ce corpus local.",
@@ -140,7 +150,7 @@ export function localCorpusSettings(environment: NodeJS.ProcessEnv) {
     apiPort,
     backend,
     origin: `http://127.0.0.1:${port}`,
-    archiveObject,
+    archiveObject: previous.get(namespaces[0]) ?? configuredObject,
     archiveNamespace: namespaces[0],
   };
 }

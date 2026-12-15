@@ -10,12 +10,61 @@ export type CorpusSourceEntry = {
   bytes: number | null;
 };
 
+export type InventoryFolder = { id: string; path: string };
+export type InventoryPage = {
+  entries: CorpusSourceEntry[];
+  folders: InventoryFolder[];
+  next?: string;
+};
+export type PagedInventory = {
+  root(): Promise<InventoryFolder>;
+  page(folder: InventoryFolder, cursor?: string): Promise<InventoryPage>;
+};
+
 export type CorpusSource = {
   kind: "directory" | "google-drive" | "onedrive" | "s3";
   identity: string;
   inventory(): Promise<CorpusSourceEntry[]>;
+  pagedInventory?: PagedInventory;
   open(entry: CorpusSourceEntry): Promise<ReadableStream<Uint8Array>>;
 };
+
+export async function collectFolderInventory(scan: PagedInventory) {
+  const root = await scan.root();
+  const folders = [root];
+  const folderIds = new Set([root.id]);
+  const paths = new Set<string>();
+  const entries: CorpusSourceEntry[] = [];
+  function addPath(path: string) {
+    const normalized = path.normalize("NFC");
+    requireSource(
+      !paths.has(normalized) && paths.size < 20_000,
+      "CORPUS_SOURCE_DUPLICATE_OR_TOO_MANY_PATHS",
+    );
+    paths.add(normalized);
+  }
+  for (const folder of folders) {
+    for await (const page of pages(async (cursor) => {
+      const current = await scan.page(folder, cursor);
+      return { items: [current], next: current.next };
+    })) {
+      for (const entry of page.entries) {
+        addPath(entry.path);
+        entries.push(entry);
+      }
+      for (const child of page.folders) {
+        addPath(child.path.slice(0, -1));
+        requireSource(
+          !folderIds.has(child.id),
+          "CORPUS_SOURCE_DUPLICATE_ID_OR_PATH",
+        );
+        folderIds.add(child.id);
+        folders.push(child);
+      }
+    }
+  }
+  return checkedInventory(entries);
+}
 
 export class CorpusSourceError extends Error {
   constructor(code: string) {
@@ -93,12 +142,13 @@ export async function sourceRequest(
   fetcher: typeof fetch,
   url: string | URL,
   options: RequestInit = {},
+  timeout = 180_000,
 ) {
   try {
     return await fetcher(url, {
       ...options,
       redirect: "manual",
-      signal: AbortSignal.timeout(180_000),
+      signal: AbortSignal.timeout(timeout),
     });
   } catch {
     throw new CorpusSourceError("CORPUS_SOURCE_UNAVAILABLE");
@@ -115,6 +165,18 @@ export async function requireSourceResponse(response: Response) {
   if (response.status === 404 || response.status === 412)
     throw new CorpusSourceError("CORPUS_SOURCE_CHANGED");
   throw new CorpusSourceError("CORPUS_SOURCE_UNAVAILABLE");
+}
+
+export async function folderPageJson<T>(
+  response: Response,
+  schema: z.ZodType<T>,
+  cursor?: string,
+) {
+  if (cursor && (response.status === 400 || response.status === 410)) {
+    await response.body?.cancel().catch(() => undefined);
+    throw new CorpusSourceError("CORPUS_SOURCE_CURSOR_REJECTED");
+  }
+  return sourceJson(response, schema);
 }
 
 export async function sourceJson<T>(

@@ -24,6 +24,7 @@ export type RemoteCorpusSourceEnv = {
   CORPUS_ONEDRIVE_CLIENT_ID?: string;
   CORPUS_ONEDRIVE_CLIENT_SECRET?: string;
   CORPUS_ONEDRIVE_REFRESH_TOKEN?: string;
+  CORPUS_ONEDRIVE_AUTHORIZATION_GENERATION?: string;
   CORPUS_ONEDRIVE_STATE_KEY?: string;
   CORPUS_ONEDRIVE_TENANT?: string;
   CORPUS_S3_BUCKET?: string;
@@ -78,6 +79,7 @@ export function configuredRemoteCorpusSource(
         key: required("CORPUS_ONEDRIVE_STATE_KEY"),
         context: JSON.stringify([tenant, clientId, driveId, folderId]),
         initialToken: env.CORPUS_ONEDRIVE_REFRESH_TOKEN,
+        authorizationGeneration: env.CORPUS_ONEDRIVE_AUTHORIZATION_GENERATION,
       });
       return oneDriveSource({
         driveId,

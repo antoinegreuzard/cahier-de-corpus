@@ -1,4 +1,8 @@
-import type { SqlDatabase, SqlExecutor } from "../portable-db/database.ts";
+import type {
+  SqlDatabase,
+  SqlExecutor,
+  SqlValue,
+} from "../portable-db/database.ts";
 
 export type ManifestSource = {
   id: string;
@@ -33,6 +37,36 @@ export type PortableEntry = {
   byte_count: number | null;
 };
 
+async function migrateMariaDbText(db: SqlDatabase) {
+  const marker = "mariaDbUtf8Text";
+  if (await setting(db, marker)) return;
+  const textColumns: [string, Record<string, string>][] = [
+    ["cahier_config", { value: "LONGTEXT" }],
+    ["cahier_entries", { path: "LONGTEXT", metadata: "LONGTEXT" }],
+    ["cahier_corpus_publications", { preview: "LONGTEXT" }],
+    ["cahier_search", { body: "LONGTEXT" }],
+    ["cahier_search_bodies", { body: "LONGTEXT" }],
+    ["cahier_links", { href: "LONGTEXT" }],
+    ["cahier_grants", { label: "VARCHAR(100)" }],
+  ];
+  for (const [table, columns] of textColumns) {
+    const fields = await db.query<{ Field: string; Collation: string | null }>(
+      `SHOW FULL COLUMNS FROM ${table}`,
+    );
+    const replacements: string[] = [];
+    for (const [name, type] of Object.entries(columns)) {
+      const field = fields.find(({ Field }) => Field === name);
+      if (!field?.Collation?.startsWith("utf8mb4_"))
+        replacements.push(
+          `MODIFY COLUMN ${name} ${type} CHARACTER SET utf8mb4 NOT NULL`,
+        );
+    }
+    if (replacements.length)
+      await db.execute(`ALTER TABLE ${table} ${replacements.join(",")}`);
+  }
+  await setSetting(db, marker, "1");
+}
+
 export async function initializePortableSchema(db: SqlDatabase) {
   const text = db.dialect === "mariadb" ? "LONGTEXT" : "TEXT";
   const schemas = [
@@ -47,6 +81,10 @@ export async function initializePortableSchema(db: SqlDatabase) {
       path ${text} NOT NULL, metadata ${text} NOT NULL, fingerprint VARCHAR(64) NOT NULL,
       version_no INTEGER NOT NULL, content_hash VARCHAR(64), storage_key VARCHAR(180), byte_count INTEGER,
       PRIMARY KEY (run_id,file_id), UNIQUE (run_id,path_hash))`,
+    `CREATE TABLE IF NOT EXISTS cahier_inventory_scan (
+      run_id VARCHAR(64) NOT NULL, item_key VARCHAR(64) NOT NULL, path_hash VARCHAR(64),
+      kind VARCHAR(8) NOT NULL, metadata ${text} NOT NULL, page_cursor ${text},
+      PRIMARY KEY (run_id,item_key), UNIQUE (run_id,path_hash))`,
     `CREATE TABLE IF NOT EXISTS cahier_corpus_publications (
       run_id VARCHAR(64) PRIMARY KEY, previous_id VARCHAR(64),
       files INTEGER NOT NULL, added INTEGER NOT NULL, updated INTEGER NOT NULL, removed INTEGER NOT NULL,
@@ -84,7 +122,12 @@ export async function initializePortableSchema(db: SqlDatabase) {
     `CREATE TABLE IF NOT EXISTS cahier_corpus_usage (
       id INTEGER PRIMARY KEY, stored BIGINT NOT NULL, reserved BIGINT NOT NULL)`,
   ];
-  for (const statement of schemas) await db.execute(statement);
+  for (const statement of schemas)
+    await db.execute(
+      db.dialect === "mariadb"
+        ? `${statement} DEFAULT CHARACTER SET utf8mb4`
+        : statement,
+    );
   await db.execute(
     "CREATE INDEX IF NOT EXISTS cahier_entries_history ON cahier_entries(file_id,version_no)",
   );
@@ -95,6 +138,7 @@ export async function initializePortableSchema(db: SqlDatabase) {
       "stage,published_at,created_at,id",
     ],
     ["cahier_entries", "cahier_entry_storage", "storage_key"],
+    ["cahier_inventory_scan", "cahier_scan_pending", "run_id,kind,item_key"],
     ["cahier_parts", "cahier_part_storage", "storage_key"],
     ["cahier_corpus_objects", "cahier_object_due", "state,until_at"],
     ["cahier_corpus_pins", "cahier_pin_storage", "storage_key,expires_at"],
@@ -112,12 +156,14 @@ export async function initializePortableSchema(db: SqlDatabase) {
     "home",
     "schemaVersion",
     "oneDrive",
+    "oneDriveAuthorization",
     "retry",
     "storageReady",
     "storageDirty",
     "storageDemand",
     "storagePruned",
     "collectorActivity",
+    "mariaDbUtf8Text",
   ]) {
     const statement =
       db.dialect === "mariadb"
@@ -127,6 +173,7 @@ export async function initializePortableSchema(db: SqlDatabase) {
   }
   if ((await setting(db, "schemaVersion")) !== "1")
     throw new Error("CAHIER_SCHEMA_VERSION_UNSUPPORTED");
+  if (db.dialect === "mariadb") await migrateMariaDbText(db);
 }
 
 export async function setting(db: SqlExecutor, name: string) {
@@ -150,4 +197,18 @@ export async function setSetting(db: SqlExecutor, name: string, value: string) {
 export async function lockedSetting(db: SqlExecutor, name: string) {
   await db.execute("UPDATE cahier_config SET value=value WHERE name=?", [name]);
   return setting(db, name);
+}
+
+export async function insertRows(
+  db: SqlExecutor,
+  statement: string,
+  rows: SqlValue[][],
+) {
+  for (let offset = 0; offset < rows.length; offset += 8) {
+    const batch = rows.slice(offset, offset + 8);
+    const bindings = batch
+      .map((row) => `(${row.map(() => "?").join(",")})`)
+      .join(",");
+    await db.execute(`${statement} VALUES ${bindings}`, batch.flat());
+  }
 }

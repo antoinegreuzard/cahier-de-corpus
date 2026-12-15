@@ -6,6 +6,7 @@ import {
 import {
   CORPUS_FILE_LIMIT,
   CORPUS_MANIFEST_LIMIT,
+  CorpusError,
   requireCorpus,
   sha,
 } from "../corpus.ts";
@@ -13,15 +14,13 @@ import { localDate, localParts, nextPublication } from "../schedule.ts";
 import { extractHtmlIndex, extractLinks } from "../document-links.ts";
 import { fold } from "../../shared/search.ts";
 import type { CorpusEntry } from "../../shared/corpus.ts";
-import type {
-  SqlDatabase,
-  SqlExecutor,
-  SqlValue,
-} from "../portable-db/database.ts";
+import type { SqlDatabase, SqlExecutor } from "../portable-db/database.ts";
 import type { PortableBlobStore } from "./blobs.ts";
+import { advanceInventory, discardInventory } from "./inventory.ts";
 import { portablePublications } from "./publications.ts";
-import { portableRetention } from "./retention.ts";
+import { CorpusStorageRetry, portableRetention } from "./retention.ts";
 import {
+  insertRows,
   lockedSetting,
   setSetting,
   setting,
@@ -48,6 +47,19 @@ const nowIso = (date: Date) => date.toISOString();
 const newId = () => randomUUID().replaceAll("-", "");
 const asRecord = (entry: PortableEntry) =>
   JSON.parse(entry.metadata) as ManifestSource;
+type Retry = {
+  id: string;
+  attempts: number;
+  cursorRestarts?: number;
+  capacity?: { file: string; bytes: number };
+};
+
+async function retryFor(db: SqlExecutor, id: string) {
+  const pending = JSON.parse(
+    (await setting(db, "retry")) || "null",
+  ) as Retry | null;
+  return pending?.id === id ? pending : { id, attempts: 0 };
+}
 export type PortableSource =
   CorpusSource | { kind: "directory"; identity: string };
 
@@ -114,20 +126,6 @@ function prepareInventory(raw: ManifestSource[]) {
   return { entries, hash: sha(serialized) };
 }
 
-async function insertRows(
-  db: SqlExecutor,
-  statement: string,
-  rows: SqlValue[][],
-) {
-  for (let offset = 0; offset < rows.length; offset += 8) {
-    const batch = rows.slice(offset, offset + 8);
-    const bindings = batch
-      .map((row) => `(${row.map(() => "?").join(",")})`)
-      .join(",");
-    await db.execute(`${statement} VALUES ${bindings}`, batch.flat());
-  }
-}
-
 type Part = {
   storage_key: string;
   byte_count: number;
@@ -146,6 +144,7 @@ export function portableCorpus(
   const publications = portablePublications(db);
   const sourceId = sha(JSON.stringify([source.kind, source.identity]));
   const external = !("inventory" in source);
+  const paged = "inventory" in source && source.pagedInventory;
   const fileId = (id: string) =>
     `libfile_${sha(JSON.stringify([sourceId, id]))}`;
   async function run(id: string, tx: SqlExecutor = db) {
@@ -224,6 +223,7 @@ export function portableCorpus(
       if (active && ["queued", "staging", "sealing"].includes(active.stage))
         return active.id;
       const id = newId();
+      if (paged) await discardInventory(tx);
       await tx.execute(
         "INSERT INTO cahier_runs(id,base_id,stage,created_at) VALUES (?,?,?,?)",
         [id, (await setting(tx, "head")) || null, "queued", nowIso(now)],
@@ -248,9 +248,25 @@ export function portableCorpus(
       await setSetting(tx, "active", base.id);
       return base.id;
     }
-    const previous = new Map(
-      (base ? await rows(base.id, tx) : []).map((file) => [file.file_id, file]),
+    await storeInventoryEntries(
+      id,
+      entries,
+      base ? await rows(base.id, tx) : [],
+      tx,
     );
+    await tx.execute(
+      "UPDATE cahier_runs SET inventory_hash=?,stage='staging' WHERE id=?",
+      [hash, id],
+    );
+    return id;
+  }
+  async function storeInventoryEntries(
+    id: string,
+    entries: ManifestSource[],
+    previousRows: PortableEntry[],
+    tx: SqlExecutor,
+  ) {
+    const previous = new Map(previousRows.map((file) => [file.file_id, file]));
     await insertRows(
       tx,
       "INSERT INTO cahier_entries(run_id,file_id,path_hash,path,metadata,fingerprint,version_no,content_hash,storage_key,byte_count)",
@@ -278,11 +294,38 @@ export function portableCorpus(
         ];
       }),
     );
-    await tx.execute(
-      "UPDATE cahier_runs SET inventory_hash=?,stage='staging' WHERE id=?",
-      [hash, id],
-    );
-    return id;
+  }
+  async function applyInventoryPage(active: PortableRun) {
+    return owned(active, async (tx) => {
+      const batch = await tx.query<{ item_key: string; metadata: string }>(
+        `SELECT item_key,metadata FROM cahier_inventory_scan
+         WHERE run_id=? AND kind='file' ORDER BY item_key LIMIT 64`,
+        [active.id],
+      );
+      if (!batch.length) {
+        await tx.execute("UPDATE cahier_runs SET stage='staging' WHERE id=?", [
+          active.id,
+        ]);
+        await discardInventory(tx, active.id);
+        return true;
+      }
+      const entries = batch.map(
+        ({ metadata }) => JSON.parse(metadata) as ManifestSource,
+      );
+      const bindings = batch.map(() => "?").join(",");
+      const old = active.base_id
+        ? await tx.query<PortableEntry>(
+            `SELECT * FROM cahier_entries WHERE run_id=? AND file_id IN (${bindings})`,
+            [active.base_id, ...entries.map(({ id }) => fileId(id))],
+          )
+        : [];
+      await storeInventoryEntries(active.id, entries, old, tx);
+      await tx.execute(
+        `DELETE FROM cahier_inventory_scan WHERE run_id=? AND item_key IN (${bindings})`,
+        [active.id, ...batch.map(({ item_key }) => item_key)],
+      );
+      return true;
+    });
   }
   async function publish(at: Date, requested?: string) {
     return db.transaction(async (tx) => {
@@ -371,44 +414,55 @@ export function portableCorpus(
   async function recordFile(
     active: PortableRun,
     entry: PortableEntry,
-    body: ReadableStream<Uint8Array>,
+    parts: Part[],
     now: Date,
   ) {
     const key = `originals/${newId()}`;
     const metadata = asRecord(entry);
-    let reserved: number;
-    try {
-      reserved = await storage.reserve(
-        key,
-        metadata.bytes ?? CORPUS_FILE_LIMIT,
-        now,
-        metadata.bytes !== null,
-      );
-    } catch (error) {
-      await body.cancel().catch(() => undefined);
-      throw error;
-    }
+    const capacity =
+      metadata.bytes === null
+        ? (await retryFor(db, active.id)).capacity
+        : undefined;
+    const minimum =
+      metadata.bytes ??
+      (capacity?.file === entry.file_id ? capacity.bytes : null);
+    let reserved = await storage.reserve(
+      key,
+      minimum ?? CORPUS_FILE_LIMIT,
+      now,
+      minimum !== null,
+    );
     const hash = createHash("sha256");
     const excerpts: Uint8Array[] = [];
     let bytes = 0;
+    let capacityError: CorpusError | undefined;
     const indexable = indexablePath(entry.path);
-    const stream = body.pipeThrough(
-      new TransformStream<Uint8Array, Uint8Array>({
-        transform(chunk, transfer) {
-          if (indexable && bytes < PORTABLE_INDEX_LIMIT)
-            excerpts.push(chunk.slice(0, PORTABLE_INDEX_LIMIT - bytes));
-          bytes += chunk.byteLength;
-          requireCorpus(
-            bytes <= (metadata.bytes ?? CORPUS_FILE_LIMIT),
-            "FILE_SIZE_MISMATCH",
-          );
-          requireCorpus(bytes <= reserved, "CORPUS_STORAGE_BUDGET_REACHED");
-          hash.update(chunk);
-          transfer.enqueue(chunk);
-        },
-      }),
-    );
     try {
+      const body =
+        "open" in source ? await source.open(metadata) : partStream(parts);
+      const stream = body.pipeThrough(
+        new TransformStream<Uint8Array, Uint8Array>({
+          async transform(chunk, transfer) {
+            if (indexable && bytes < PORTABLE_INDEX_LIMIT)
+              excerpts.push(chunk.slice(0, PORTABLE_INDEX_LIMIT - bytes));
+            bytes += chunk.byteLength;
+            requireCorpus(
+              bytes <= (metadata.bytes ?? CORPUS_FILE_LIMIT),
+              "FILE_SIZE_MISMATCH",
+            );
+            if (bytes > reserved) {
+              try {
+                reserved = await storage.extend(key, bytes, clock());
+              } catch (error) {
+                if (error instanceof CorpusError) capacityError = error;
+                throw error;
+              }
+            }
+            hash.update(chunk);
+            transfer.enqueue(chunk);
+          },
+        }),
+      );
       await blobs.write(key, stream, metadata.bytes);
       requireCorpus(
         metadata.bytes === null || bytes === metadata.bytes,
@@ -491,7 +545,7 @@ export function portableCorpus(
     } catch (error) {
       // Only a still-reserved key can be reclaimed after an uncertain SQL acknowledgment.
       await storage.discard(key, now).catch(() => undefined);
-      throw error;
+      throw capacityError ?? error;
     }
   }
   function partStream(parts: Part[]) {
@@ -537,7 +591,28 @@ export function portableCorpus(
         [release, active.id],
       );
       await setSetting(tx, "head", active.id);
+      if (paged) {
+        await discardInventory(tx, active.id);
+        await setSetting(tx, "retry", "");
+      }
     });
+  }
+  async function scan(adapter: CorpusSource, active: PortableRun) {
+    const entries = paged
+      ? await advanceInventory(db, paged, active.id, (persist) =>
+          owned(active, async (tx) => {
+            await persist(tx);
+            const pending = await retryFor(tx, active.id);
+            if (pending.attempts)
+              await setSetting(
+                tx,
+                "retry",
+                JSON.stringify({ ...pending, attempts: 0 }),
+              );
+          }),
+        )
+      : await adapter.inventory();
+    return entries === null ? null : prepareInventory(entries);
   }
   async function tick(now = clock()) {
     await publish(now);
@@ -549,20 +624,41 @@ export function portableCorpus(
     const active = await claim(now);
     if (!active) return cleaning;
     let retrying = false;
+    let pendingFile: PortableEntry | undefined;
     try {
       if (active.stage === "queued" && "inventory" in source) {
-        const manifest = prepareInventory(await source.inventory());
-        return await owned(
-          active,
-          async (tx) =>
-            (await inventoryFor(
-              active.id,
-              manifest.hash,
-              manifest.entries,
-              active,
-              tx,
-            )) === active.id,
-        );
+        if (paged && active.inventory_hash)
+          return await applyInventoryPage(active);
+        const manifest = await scan(source, active);
+        if (!manifest) return true;
+        return await owned(active, async (tx) => {
+          if (paged) {
+            await setSetting(tx, "retry", "");
+            const base = active.base_id && (await run(active.base_id, tx));
+            if (
+              !base ||
+              base.inventory_hash !== manifest.hash ||
+              manifest.entries.some(
+                (entry) => !entry.revision && !entry.modifiedAt,
+              )
+            ) {
+              await tx.execute(
+                "UPDATE cahier_runs SET inventory_hash=? WHERE id=?",
+                [manifest.hash, active.id],
+              );
+              return true;
+            }
+            await discardInventory(tx, active.id);
+          }
+          const id = await inventoryFor(
+            active.id,
+            manifest.hash,
+            manifest.entries,
+            active,
+            tx,
+          );
+          return id === active.id;
+        });
       }
       const entry = (
         await db.query<PortableEntry>(
@@ -571,25 +667,24 @@ export function portableCorpus(
         )
       )[0];
       if (entry) {
+        pendingFile = entry;
         const parts = external
           ? await db.query<Part>(
               "SELECT * FROM cahier_parts WHERE run_id=? AND file_id=? ORDER BY part_no",
               [active.id, entry.file_id],
             )
           : [];
-        const body =
-          "open" in source
-            ? await source.open(asRecord(entry))
-            : partStream(parts);
-        await recordFile(active, entry, body, now);
+        await recordFile(active, entry, parts, now);
         return true;
       }
-      if ("inventory" in source)
+      if ("inventory" in source) {
+        const manifest = await scan(source, active);
+        if (!manifest) return true;
         requireCorpus(
-          prepareInventory(await source.inventory()).hash ===
-            active.inventory_hash,
+          manifest.hash === active.inventory_hash,
           "SOURCE_CHANGED_REINVENTORY_REQUIRED",
         );
+      }
       await ready(active, now);
       await publish(now);
       return false;
@@ -599,18 +694,59 @@ export function portableCorpus(
           ? error.message
           : "CORPUS_SOURCE_SYNC_FAILED";
       retrying = await owned(active, async (tx) => {
-        if (message === "CORPUS_RETENTION_RETRY_REQUIRED") {
+        const pending = await retryFor(tx, active.id);
+        const cursorRestarts = pending.cursorRestarts ?? 0;
+        if (
+          paged &&
+          message === "CORPUS_SOURCE_CURSOR_REJECTED" &&
+          cursorRestarts < 3
+        ) {
+          await discardInventory(tx, active.id);
+          await setSetting(
+            tx,
+            "retry",
+            JSON.stringify({
+              ...pending,
+              attempts: 0,
+              cursorRestarts: cursorRestarts + 1,
+            }),
+          );
           await tx.execute(
             "UPDATE cahier_runs SET error_code=?,claim_until=? WHERE id=?",
-            [message, nowIso(new Date(now.getTime() + 2000)), active.id],
+            [
+              message,
+              nowIso(new Date(now.getTime() + 10_000 * 2 ** cursorRestarts)),
+              active.id,
+            ],
           );
           return true;
         }
-        const pending = JSON.parse((await setting(tx, "retry")) || "null") as {
-          id: string;
-          attempts: number;
-        } | null;
-        const attempts = pending?.id === active.id ? pending.attempts : 0;
+        if (error instanceof CorpusStorageRetry && pendingFile) {
+          const until = nowIso(
+            new Date(
+              now.getTime() +
+                Math.max(
+                  2000,
+                  Math.min(30_000, Date.parse(error.retryAt) - now.getTime()),
+                ),
+            ),
+          );
+          if (asRecord(pendingFile).bytes === null)
+            await setSetting(
+              tx,
+              "retry",
+              JSON.stringify({
+                ...pending,
+                capacity: { file: pendingFile.file_id, bytes: error.bytes },
+              }),
+            );
+          await tx.execute(
+            "UPDATE cahier_runs SET error_code=?,claim_until=? WHERE id=?",
+            [message, until, active.id],
+          );
+          return true;
+        }
+        const { attempts } = pending;
         if (
           attempts < 3 &&
           [
@@ -625,7 +761,7 @@ export function portableCorpus(
           await setSetting(
             tx,
             "retry",
-            JSON.stringify({ id: active.id, attempts: attempts + 1 }),
+            JSON.stringify({ ...pending, attempts: attempts + 1 }),
           );
           await tx.execute(
             "UPDATE cahier_runs SET error_code=?,claim_until=? WHERE id=?",
@@ -637,6 +773,7 @@ export function portableCorpus(
           "UPDATE cahier_runs SET stage='failed',error_code=? WHERE id=?",
           [message, active.id],
         );
+        if (paged) await discardInventory(tx, active.id);
         await storage.markDirty(tx);
         return false;
       }).catch(() => false);

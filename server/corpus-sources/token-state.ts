@@ -4,7 +4,11 @@ import { CorpusSourceError, requireSource } from "./source.ts";
 
 export type OneDriveTokenStorage = {
   load(): Promise<string | null | undefined>;
-  save(encrypted: string): Promise<void>;
+  replace(
+    previous: string | null,
+    encrypted: string,
+    generation: number,
+  ): Promise<boolean>;
 };
 
 export function encryptedOneDriveTokenState(options: {
@@ -12,8 +16,21 @@ export function encryptedOneDriveTokenState(options: {
   key: string;
   context: string;
   initialToken?: string;
+  authorizationGeneration?: string;
 }): OneDriveTokenState {
-  const { storage, context, initialToken } = options;
+  const {
+    storage,
+    context,
+    initialToken,
+    authorizationGeneration = "0",
+  } = options;
+  const generation = Number(authorizationGeneration);
+  requireSource(
+    Number.isSafeInteger(generation) &&
+      generation >= 0 &&
+      String(generation) === authorizationGeneration,
+    "CORPUS_SOURCE_INVALID_ONEDRIVE_AUTHORIZATION_GENERATION",
+  );
   let bytes: Uint8Array<ArrayBuffer>;
   try {
     bytes = decodeBase64url(options.key);
@@ -25,26 +42,48 @@ export function encryptedOneDriveTokenState(options: {
     throw new CorpusSourceError("CORPUS_SOURCE_INVALID_ONEDRIVE_STATE_KEY");
   }
   const encoder = new TextEncoder();
-  const additionalData = encoder.encode("onedrive-refresh-token\0" + context);
+  // Generation zero preserves the format and authenticated data of existing tokens.
+  const additionalData = encoder.encode(
+    "onedrive-refresh-token\0" +
+      context +
+      (generation ? `\0${generation}` : ""),
+  );
   const key = () =>
     crypto.subtle.importKey("raw", bytes, "AES-GCM", false, [
       "encrypt",
       "decrypt",
     ]);
+  let loadedEnvelope: string | null = null;
+  let replacingAuthorization = false;
 
   return {
     async load() {
       try {
-        const envelope = await storage.load();
-        if (envelope === null || envelope === undefined) {
+        loadedEnvelope = (await storage.load()) ?? null;
+        const envelope =
+          loadedEnvelope &&
+          /^(?:v1|v2\.([1-9]\d*))\.([A-Za-z0-9_-]+)\.([A-Za-z0-9_-]+)$/.exec(
+            loadedEnvelope,
+          );
+        requireSource(
+          loadedEnvelope === null || envelope,
+          "CORPUS_SOURCE_ONEDRIVE_TOKEN_UNREADABLE",
+        );
+        const storedGeneration = Number(envelope?.[1] ?? 0);
+        requireSource(
+          Number.isSafeInteger(storedGeneration),
+          "CORPUS_SOURCE_ONEDRIVE_TOKEN_UNREADABLE",
+        );
+        requireSource(
+          storedGeneration <= generation,
+          "CORPUS_SOURCE_ONEDRIVE_AUTHORIZATION_OUTDATED",
+        );
+        replacingAuthorization = storedGeneration < generation;
+        if (!envelope || replacingAuthorization) {
           requireSource(initialToken, "CORPUS_SOURCE_ONEDRIVE_TOKEN_REQUIRED");
           return initialToken;
         }
-        const [version, nonce, ciphertext, ...extra] = envelope.split(".");
-        requireSource(
-          version === "v1" && nonce && ciphertext && !extra.length,
-          "CORPUS_SOURCE_ONEDRIVE_TOKEN_UNREADABLE",
-        );
+        const [, , nonce, ciphertext] = envelope;
         const iv = decodeBase64url(nonce);
         requireSource(
           iv.length === 12,
@@ -65,13 +104,18 @@ export function encryptedOneDriveTokenState(options: {
       } catch (error) {
         if (
           error instanceof CorpusSourceError &&
-          error.message === "CORPUS_SOURCE_ONEDRIVE_TOKEN_REQUIRED"
+          [
+            "CORPUS_SOURCE_ONEDRIVE_TOKEN_REQUIRED",
+            "CORPUS_SOURCE_ONEDRIVE_AUTHORIZATION_OUTDATED",
+          ].includes(error.message)
         )
           throw error;
         throw new CorpusSourceError("CORPUS_SOURCE_ONEDRIVE_TOKEN_UNREADABLE");
       }
     },
-    async save(token) {
+    async save(token, previous) {
+      if (!replacingAuthorization && token === previous) return;
+      let replaced: boolean;
       try {
         requireSource(token, "CORPUS_SOURCE_ONEDRIVE_TOKEN_REQUIRED");
         const iv = crypto.getRandomValues(new Uint8Array(12));
@@ -82,10 +126,17 @@ export function encryptedOneDriveTokenState(options: {
             encoder.encode(token),
           ),
         );
-        await storage.save(`v1.${base64url(iv)}.${base64url(ciphertext)}`);
+        const version = generation ? `v2.${generation}` : "v1";
+        replaced = await storage.replace(
+          loadedEnvelope,
+          `${version}.${base64url(iv)}.${base64url(ciphertext)}`,
+          generation,
+        );
       } catch {
         throw new CorpusSourceError("CORPUS_SOURCE_TOKEN_STORAGE_FAILED");
       }
+      // Another execution has already stored a newer authorization or token.
+      requireSource(replaced, "CORPUS_SOURCE_UNAVAILABLE");
     },
   };
 }

@@ -1,6 +1,6 @@
 import { randomUUID } from "node:crypto";
 import type { CorpusStorageStatus } from "../../shared/corpus.ts";
-import { requireCorpus } from "../corpus.ts";
+import { CorpusError, requireCorpus } from "../corpus.ts";
 import { CORPUS_STORAGE_BUDGET } from "../corpus-limits.ts";
 import type { SqlDatabase, SqlExecutor } from "../portable-db/database.ts";
 import type { PortableBlobStore } from "./blobs.ts";
@@ -22,6 +22,16 @@ type Stored = {
   state: "ready" | "reserved" | "deleting";
 };
 type Demand = { bytes: number; until: string };
+export class CorpusStorageRetry extends CorpusError {
+  readonly bytes: number;
+  readonly retryAt: string;
+
+  constructor(bytes: number, retryAt: string) {
+    super("CORPUS_RETENTION_RETRY_REQUIRED");
+    this.bytes = bytes;
+    this.retryAt = retryAt;
+  }
+}
 type Pruned = NonNullable<CorpusStorageStatus["lastPrune"]>;
 const notPinned = `NOT EXISTS (SELECT 1 FROM cahier_corpus_pins pin
   WHERE pin.storage_key=o.storage_key AND pin.expires_at>?)`;
@@ -122,7 +132,7 @@ export function portableRetention(
     return previous && previous.until > now.toISOString() ? previous : null;
   }
 
-  async function pressureAt(now: Date, requested: number) {
+  async function pressureAt(now: Date, requested: number, extendingKey = "") {
     const { stored, reserved } = await usage(db);
     const deficit = stored + reserved + requested - fileLimit;
     const at = now.toISOString();
@@ -136,11 +146,12 @@ export function portableRetention(
           SELECT MAX(pin.expires_at) FROM cahier_corpus_pins pin
           WHERE pin.storage_key=o.storage_key AND pin.expires_at>?
         ),?) ELSE o.until_at END) due
-        FROM cahier_corpus_objects o WHERE o.state IN ('reserved','deleting')
-          OR (o.state='ready' AND ${unprotected})`,
+        FROM cahier_corpus_objects o WHERE o.storage_key<>?
+          AND (o.state IN ('reserved','deleting') OR (o.state='ready' AND ${unprotected}))`,
       [
         at,
         at,
+        extendingKey,
         active,
         await setting(db, "head"),
         await setting(db, "published"),
@@ -182,11 +193,10 @@ export function portableRetention(
     );
   }
 
-  async function cleanup(now = clock()) {
+  async function cleanup(now = clock(), requested = 0) {
     const plan = await db.transaction(async (tx) => {
       await lock(tx);
       const at = now.toISOString();
-      const current = await demand(tx, now);
       const dirty = Boolean(await setting(tx, "storageDirty"));
       const expired = await tx.query<{ id: string }>(
         "SELECT id FROM cahier_corpus_pins WHERE expires_at<=? ORDER BY expires_at LIMIT ?",
@@ -201,14 +211,13 @@ export function portableRetention(
         "SELECT storage_key FROM cahier_corpus_objects WHERE state IN ('reserved','deleting') AND until_at<=? LIMIT 1",
         [at],
       );
-      if (!current && !dirty && !due.length)
+      if (!requested && !dirty && !due.length)
         return { deleting: [], lease: "", more: expired.length > batchSize };
       const { stored, reserved } = await usage(tx);
-      const desired = current?.bytes || 0;
       const candidates = await destructiveCandidates(
         tx,
         now,
-        desired,
+        requested,
         stored + reserved,
         batchSize + 1,
       );
@@ -230,8 +239,8 @@ export function portableRetention(
         // Stop once the budget can accommodate the pending write. Remaining
         // unused objects are handled by the next pass.
         if (
-          stored + reserved + desired > fileLimit &&
-          stored + reserved + desired - bytes <= fileLimit
+          stored + reserved + requested > fileLimit &&
+          stored + reserved + requested - bytes <= fileLimit
         )
           break;
       }
@@ -302,51 +311,73 @@ export function portableRetention(
     return plan.more || plan.deleting.length > 0;
   }
 
-  async function reserve(key: string, wanted: number, now: Date, exact = true) {
+  async function allocate(
+    key: string,
+    wanted: number,
+    now: Date,
+    mode: "exact" | "partial" | "extend",
+  ) {
+    const exact = mode !== "partial";
+    const extending = mode === "extend";
     requireCorpus(
       wanted <= fileLimit || !exact,
       "CORPUS_STORAGE_BUDGET_REACHED",
     );
     const requested = Math.min(fileLimit, wanted);
-    const allocate = (allowPartial: boolean) =>
+    const attempt = () =>
       db.transaction(async (tx) => {
         await lock(tx);
+        const [allocation] = extending
+          ? await tx.query<{ byte_count: number }>(
+              "SELECT byte_count FROM cahier_corpus_objects WHERE storage_key=? AND state='reserved' AND until_at>?",
+              [key, now.toISOString()],
+            )
+          : [];
+        requireCorpus(!extending || allocation, "CORPUS_TRANSFER_REPLACED");
+        const previous = allocation ? Number(allocation.byte_count) : 0;
+        const needed = Math.max(0, requested - previous);
         const { stored, reserved } = await usage(tx);
         const free = Math.max(0, fileLimit - stored - reserved);
-        const current = await demand(tx, now);
-        if (free >= requested || (allowPartial && free > 0)) {
-          const bytes = Math.min(free, requested);
+        if (exact && free < needed) return { needed, bytes: null };
+        const added = Math.min(free, needed);
+        const bytes = previous + added;
+        if (extending)
+          await tx.execute(
+            "UPDATE cahier_corpus_objects SET byte_count=?,until_at=? WHERE storage_key=?",
+            [bytes, after(now, writeLeaseMs), key],
+          );
+        else
           await tx.execute(
             "INSERT INTO cahier_corpus_objects(storage_key,byte_count,state,until_at,created_at) VALUES (?,?,'reserved',?,?)",
             [key, bytes, after(now, writeLeaseMs), now.toISOString()],
           );
-          await account(tx, 0, bytes);
-          if (current && bytes >= current.bytes)
-            await setSetting(tx, "storageDemand", "");
-          return bytes;
-        }
-        await setSetting(
-          tx,
-          "storageDemand",
-          JSON.stringify({
-            bytes: Math.max(requested, current?.bytes || 0),
-            until: after(now, demandMs),
-          }),
-        );
-        return null;
+        if (added) await account(tx, 0, added);
+        const current = exact ? await demand(tx, now) : null;
+        if (current && added >= current.bytes)
+          await setSetting(tx, "storageDemand", "");
+        return { needed, bytes };
       });
-    const first = await allocate(false);
-    if (first !== null) return first;
-    await cleanup(now);
-    const retried = await allocate(!exact);
-    if (retried !== null) return retried;
-    const pending = (await pressureAt(now, requested)) !== null;
-    requireCorpus(
-      false,
-      pending
-        ? "CORPUS_RETENTION_RETRY_REQUIRED"
-        : "CORPUS_STORAGE_BUDGET_REACHED",
-    );
+    const first = await attempt();
+    if (first.bytes !== null) return first.bytes;
+    const extendingKey = extending ? key : "";
+    if (await pressureAt(now, first.needed, extendingKey)) {
+      await cleanup(now, first.needed);
+      const retried = await attempt();
+      if (retried.bytes !== null) return retried.bytes;
+    }
+    // Keep diagnostics for the blocked write. Only a live allocation attempt
+    // supplies the demand for pruning published originals.
+    await db.transaction(async (tx) => {
+      await lock(tx);
+      await setSetting(
+        tx,
+        "storageDemand",
+        JSON.stringify({ bytes: first.needed, until: after(now, demandMs) }),
+      );
+    });
+    const retryAt = await pressureAt(now, first.needed, extendingKey);
+    if (retryAt) throw new CorpusStorageRetry(wanted, retryAt);
+    throw new CorpusError("CORPUS_STORAGE_BUDGET_REACHED");
   }
 
   async function complete(tx: SqlExecutor, key: string, bytes: number) {
@@ -454,7 +485,6 @@ export function portableRetention(
     const [row] = await tx.query<{ due: string | null }>(
       "SELECT MIN(until_at) due FROM cahier_corpus_objects WHERE state IN ('reserved','deleting')",
     );
-    const current = await demand(tx, now);
     const active = await setting(tx, "active");
     const stages = JSON.parse(
       (await setting(tx, "collectorActivity")) || "null",
@@ -463,19 +493,9 @@ export function portableRetention(
     const [pin] = await tx.query<{ due: string | null }>(
       "SELECT MIN(expires_at) due FROM cahier_corpus_pins",
     );
-    const dirty = Boolean(await setting(tx, "storageDirty"));
-    let maintenance: string | null = dirty ? now.toISOString() : null;
-    if (!maintenance && current) {
-      const { stored, reserved } = await usage(tx);
-      const candidates = await destructiveCandidates(
-        tx,
-        now,
-        current.bytes,
-        stored + reserved,
-        1,
-      );
-      if (candidates.length) maintenance = now.toISOString();
-    }
+    const maintenance = (await setting(tx, "storageDirty"))
+      ? now.toISOString()
+      : null;
     const due = [row.due, collector, pin?.due || null, maintenance]
       .filter((value) => value !== null)
       .sort();
@@ -535,7 +555,10 @@ export function portableRetention(
     initialize,
     markDirty,
     pin,
-    reserve,
+    reserve: (key: string, wanted: number, now: Date, exact = true) =>
+      allocate(key, wanted, now, exact ? "exact" : "partial"),
+    extend: (key: string, wanted: number, now: Date) =>
+      allocate(key, wanted, now, "extend"),
     complete,
     discard,
     open,

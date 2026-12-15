@@ -216,6 +216,81 @@ test("the portable reader protects and navigates versioned originals, archives a
   );
 
   await t.test(
+    "full-text catalogues fetch snippets only for the filtered page",
+    async (t) => {
+      const query = t.mock.method(db, "query");
+      const filters = {
+        snapshot: first,
+        scope: "content",
+        q: "RÉCIT",
+        category: "sources",
+        format: "md",
+        sort: "size",
+        offset: "1",
+        limit: "1",
+      };
+      const catalogue = (endpoint, extra) =>
+        json(
+          get(
+            `/api/${endpoint}?${new URLSearchParams({ ...filters, ...extra })}`,
+          ),
+        );
+      const corpus = await catalogue("corpus", { prefix: folder });
+      const documents = await catalogue("document-catalog", { folder });
+      for (const result of [corpus, documents]) {
+        assert.equal(result.total, 2);
+        assert.equal(result.index.snapshot, first);
+        assert.equal(result.index.partial, 1);
+        assert.equal(result.capped, false);
+      }
+      assert.deepEqual(
+        corpus.files.map(({ path }) => path),
+        [nextNote],
+      );
+      assert.deepEqual(
+        documents.documents.map(({ path }) => path),
+        [nextNote],
+      );
+      assert.match(corpus.files[0].snippet, /Récit/);
+      assert.equal(documents.documents[0].excerpt, corpus.files[0].snippet);
+
+      const longQuery = [
+        "récit",
+        ...Array.from({ length: 110 }, (_, i) =>
+          String.fromCharCode(0x4e00 + i),
+        ),
+      ].join(" ");
+      const noMatches = await catalogue("corpus", {
+        q: longQuery,
+        offset: "0",
+      });
+      assert.equal(noMatches.total, 0);
+      const bodyReads = query.mock.calls.filter(({ arguments: [sql] }) =>
+        /\b(?:s|legacy)\.body\b/.test(sql),
+      );
+      assert.equal(bodyReads.length, 2);
+      for (const {
+        arguments: [sql, parameters],
+        result,
+      } of bodyReads) {
+        assert.match(sql, /e\.path_hash IN/);
+        assert.equal(parameters.length, 2);
+        assert.deepEqual(
+          (await result).map(({ path }) => path),
+          [nextNote],
+        );
+      }
+      const {
+        arguments: [, parameters],
+      } = query.mock.calls.findLast(({ arguments: [sql] }) =>
+        sql.startsWith("WITH matches"),
+      );
+      assert.equal(parameters.length, 3);
+      assert.equal(parameters[1], 111);
+    },
+  );
+
+  await t.test(
     "HTML isolation, original downloads and bounded previews",
     async () => {
       const anon = await runtime.fetch(
@@ -658,5 +733,31 @@ test("the portable reader protects and navigates versioned originals, archives a
   assert.equal(
     sameSnapshot.outgoing.find(({ path }) => path === atlas).state,
     "pruned",
+  );
+
+  await t.test(
+    "full-text catalogues cap matches before pagination",
+    async () => {
+      // Copies of one indexed original exercise the cap without ingesting gigabytes.
+      await db.execute(
+        `WITH RECURSIVE copies(n) AS (SELECT 1 UNION ALL SELECT n+1 FROM copies WHERE n<2000)
+       INSERT INTO cahier_entries
+         (run_id,file_id,path_hash,path,metadata,fingerprint,version_no,content_hash,storage_key,byte_count)
+       SELECT e.run_id,'copy-'||n,'copy-'||n,'copies/'||n||'.md',e.metadata,
+              e.fingerprint,e.version_no,e.content_hash,e.storage_key,e.byte_count
+       FROM copies CROSS JOIN cahier_entries e WHERE e.run_id=? AND e.path=?`,
+        [first, note],
+      );
+      const search = new URLSearchParams({
+        snapshot: first,
+        scope: "content",
+        q: "comparaison",
+        offset: "2000",
+      });
+      const result = await json(get(`/api/corpus?${search}`));
+      assert.equal(result.capped, true);
+      assert.equal(result.total, 2000);
+      assert.deepEqual(result.files, []);
+    },
   );
 });

@@ -4,6 +4,7 @@ import {
   mkdir,
   mkdtemp,
   readFile,
+  rename,
   rm,
   stat,
   symlink,
@@ -24,6 +25,13 @@ import { oneDriveSource } from "../../server/corpus-sources/onedrive.ts";
 import { configuredRemoteCorpusSource } from "../../server/corpus-sources/remote.ts";
 import { s3Source } from "../../server/corpus-sources/s3.ts";
 import { encryptedOneDriveTokenState } from "../../server/corpus-sources/token-state.ts";
+import { openLocalSqlite } from "../../server/portable-db/sqlite.ts";
+import { hostedCorpusSourceFromEnv } from "../../server/portable/hosted-source.ts";
+import {
+  initializePortableSchema,
+  setSetting,
+  setting,
+} from "../../server/portable/schema.ts";
 
 const modifiedAt = "2026-03-16T13:00:00Z";
 const text = (body) => new Response(body).text();
@@ -85,6 +93,31 @@ test("directory inventory streams originals, rejects changed files and refuses s
   await assert.rejects(
     () => corpus.inventory(),
     /CORPUS_SOURCE_REQUIRES_REGULAR_FILES/,
+  );
+});
+
+test("the directory adapter rejects overlap with private data even after a source remount", async (t) => {
+  const root = await temporaryDirectory(t);
+  const source = join(root, "inbox");
+  const state = join(root, "private");
+  await mkdir(source);
+  await mkdir(state);
+  await writeFile(join(source, "source.txt"), "Fichier de recette");
+  const corpus = directorySource(source, state);
+  const [entry] = await corpus.inventory();
+  await assert.rejects(
+    () => directorySource(root, state).inventory(),
+    /CORPUS_SOURCE_OVERLAPS_DATA_DIRECTORY/,
+  );
+  await rename(source, join(root, "unmounted"));
+  await symlink(state, source, "dir");
+  await assert.rejects(
+    () => corpus.inventory(),
+    /CORPUS_SOURCE_OVERLAPS_DATA_DIRECTORY/,
+  );
+  await assert.rejects(
+    () => corpus.open(entry),
+    /CORPUS_SOURCE_OVERLAPS_DATA_DIRECTORY/,
   );
 });
 
@@ -429,13 +462,15 @@ test("remote OneDrive rotates an encrypted refresh token and a separate runtime 
     CORPUS_ONEDRIVE_REFRESH_TOKEN: "fixture-bootstrap-token",
     CORPUS_ONEDRIVE_STATE_KEY: Buffer.alloc(32, 4).toString("base64url"),
   };
-  let encrypted;
+  let encrypted = null;
   const oneDriveTokenStorage = {
     async load() {
       return encrypted;
     },
-    async save(value) {
+    async replace(previous, value) {
+      if (encrypted !== previous) return false;
       encrypted = value;
+      return true;
     },
   };
   const received = [];
@@ -485,6 +520,141 @@ test("remote OneDrive rotates an encrypted refresh token and a separate runtime 
     /CORPUS_SOURCE_ONEDRIVE_TOKEN_UNREADABLE/,
   );
 });
+
+test(
+  "hosted OneDrive can replace a revoked authorization without accepting an older concurrent refresh",
+  { timeout: 5000 },
+  async (t) => {
+    const db = openLocalSqlite();
+    t.after(() => db.close());
+    await initializePortableSchema(db);
+    await setSetting(db, "published", "existing-archive");
+    const env = {
+      CORPUS_SOURCE: "onedrive",
+      CORPUS_ONEDRIVE_DRIVE_ID: "fixture-drive",
+      CORPUS_ONEDRIVE_FOLDER_ID: "fixture-folder",
+      CORPUS_ONEDRIVE_CLIENT_ID: "fixture-client",
+      CORPUS_ONEDRIVE_CLIENT_SECRET: "fixture-client-secret",
+      CORPUS_ONEDRIVE_REFRESH_TOKEN: "first-authorization",
+      CORPUS_ONEDRIVE_STATE_KEY: Buffer.alloc(32, 4).toString("base64url"),
+    };
+    const oldRefreshStarted = Promise.withResolvers();
+    const oldRefreshResponse = Promise.withResolvers();
+    const received = [];
+    let holdingOldRefresh = false;
+    let rotateReplacement = false;
+    function grant(refreshToken) {
+      return Response.json({
+        access_token: "fixture-access-token",
+        expires_in: 3600,
+        refresh_token: refreshToken,
+      });
+    }
+    t.mock.method(globalThis, "fetch", async (target, options) => {
+      const url = new URL(target);
+      if (url.pathname.endsWith("/token")) {
+        const token = options.body.get("refresh_token");
+        received.push(token);
+        switch (token) {
+          case "first-authorization":
+            return grant("revoked-token");
+          case "revoked-token":
+            if (holdingOldRefresh) {
+              oldRefreshStarted.resolve();
+              return oldRefreshResponse.promise;
+            }
+            return Response.json({ error: "invalid_grant" }, { status: 400 });
+          case "refused-replacement":
+            return new Response(null, { status: 503 });
+          case "replacement-authorization":
+            return grant(rotateReplacement ? "rotated-replacement" : undefined);
+          case "rotated-replacement":
+            return grant();
+          default:
+            assert.fail(`Unexpected fixture refresh token: ${token}`);
+        }
+      }
+      assert.equal(
+        options.headers.Authorization,
+        "Bearer fixture-access-token",
+      );
+      if (url.pathname.endsWith("/fixture-folder"))
+        return Response.json({
+          id: "fixture-folder",
+          name: "Dossier",
+          folder: {},
+        });
+      assert(url.pathname.endsWith("/fixture-folder/children"));
+      return Response.json({ value: [] });
+    });
+    const source = (settings) => hostedCorpusSourceFromEnv(settings, db);
+    await source(env).inventory();
+    const previous = await setting(db, "oneDrive");
+    assert.match(previous, /^v1\./);
+    await assert.rejects(
+      () => source(env).inventory(),
+      /CORPUS_SOURCE_UNAVAILABLE/,
+    );
+
+    holdingOldRefresh = true;
+    const inFlight = assert.rejects(
+      source(env).inventory(),
+      /CORPUS_SOURCE_UNAVAILABLE/,
+    );
+    try {
+      await oldRefreshStarted.promise;
+      const replacement = {
+        ...env,
+        CORPUS_ONEDRIVE_AUTHORIZATION_GENERATION: "1",
+        CORPUS_ONEDRIVE_REFRESH_TOKEN: "replacement-authorization",
+      };
+      await assert.rejects(
+        () =>
+          source({
+            ...replacement,
+            CORPUS_ONEDRIVE_REFRESH_TOKEN: "refused-replacement",
+          }).inventory(),
+        /CORPUS_SOURCE_UNAVAILABLE/,
+      );
+      assert.equal(await setting(db, "oneDrive"), previous);
+      // Installation succeeds even if the OAuth server returns no rotated token.
+      await source(replacement).inventory();
+      const installed = await setting(db, "oneDriveAuthorization");
+      assert.match(installed, /^v2\.1\./);
+      assert(!installed.includes("replacement-authorization"));
+      oldRefreshResponse.resolve(grant("late-stale-token"));
+      await inFlight;
+      assert.equal(await setting(db, "oneDriveAuthorization"), installed);
+      assert.equal(await setting(db, "oneDrive"), "");
+      // A previous deployment may still update its own slot during rollout.
+      await setSetting(db, "oneDrive", previous);
+
+      rotateReplacement = true;
+      await source({
+        ...replacement,
+        CORPUS_ONEDRIVE_REFRESH_TOKEN: undefined,
+      }).inventory();
+      await source(replacement).inventory();
+      assert.deepEqual(received, [
+        "first-authorization",
+        "revoked-token",
+        "revoked-token",
+        "refused-replacement",
+        "replacement-authorization",
+        "replacement-authorization",
+        "rotated-replacement",
+      ]);
+      await assert.rejects(
+        () => source(env).inventory(),
+        /CORPUS_SOURCE_ONEDRIVE_AUTHORIZATION_OUTDATED/,
+      );
+      assert.equal(await setting(db, "published"), "existing-archive");
+    } finally {
+      oldRefreshResponse.resolve(grant("late-stale-token"));
+      await inFlight;
+    }
+  },
+);
 
 test("S3 cancels a mismatched download and recovers after listing the new revision", async () => {
   let version = 0;

@@ -5,6 +5,11 @@ import { openPortableDatabase } from "../../server/portable-db/index.ts";
 import { openMariaDbDatabase } from "../../server/portable-db/mariadb.ts";
 import { postgresSql } from "../../server/portable-db/postgres.ts";
 import { openLocalSqlite } from "../../server/portable-db/sqlite.ts";
+import {
+  initializePortableSchema,
+  setSetting,
+  setting,
+} from "../../server/portable/schema.ts";
 
 test("PostgreSQL placeholders preserve text, identifiers and comments", () => {
   assert.equal(
@@ -201,6 +206,74 @@ const engines = [
     blobType: "BLOB",
   },
 ];
+
+test(
+  "MariaDB stores Unicode corpus data and migrates older Latin-1 columns",
+  { skip: !process.env.CAHIER_TEST_MARIADB_URL },
+  async (t) => {
+    const connection = openMariaDbDatabase(process.env.CAHIER_TEST_MARIADB_URL);
+    const suffix = randomBytes(8).toString("hex");
+    const tables = new Set();
+    const scope = (sql) =>
+      sql.replace(/\bcahier_\w+\b/g, (name) => {
+        const table = `${name}_${suffix}`;
+        if (sql.startsWith(`CREATE TABLE IF NOT EXISTS ${name} `))
+          tables.add(table);
+        return table;
+      });
+    const db = {
+      dialect: "mariadb",
+      query: (sql, args) => connection.query(scope(sql), args),
+      execute: (sql, args) => connection.execute(scope(sql), args),
+    };
+    t.after(async () => {
+      try {
+        for (const table of tables)
+          await connection.execute(`DROP TABLE IF EXISTS ${table}`);
+      } finally {
+        await connection.close();
+      }
+    });
+
+    await initializePortableSchema(db);
+    assert.equal(await setting(db, "mariaDbUtf8Text"), "1");
+    const emoji = "Carnet 東京 📚";
+    await setSetting(db, "home", emoji);
+    assert.equal(await setting(db, "home"), emoji);
+
+    await setSetting(db, "home", "Café");
+    await setSetting(db, "mariaDbUtf8Text", "");
+    await db.execute(
+      "ALTER TABLE cahier_config MODIFY COLUMN value LONGTEXT CHARACTER SET latin1 NOT NULL",
+    );
+    await db.execute(
+      "ALTER TABLE cahier_entries MODIFY COLUMN path LONGTEXT CHARACTER SET latin1 NOT NULL",
+    );
+    await db.execute(
+      `INSERT INTO cahier_entries(run_id,file_id,path_hash,path,metadata,fingerprint,version_no)
+       VALUES ('fixture','file','hash',?,'{}','revision',1)`,
+      ["Café.md"],
+    );
+    await initializePortableSchema(db);
+    assert.equal(await setting(db, "home"), "Café");
+    assert.deepEqual(await db.query("SELECT path FROM cahier_entries"), [
+      { path: "Café.md" },
+    ]);
+    const paths = await db.query("SHOW FULL COLUMNS FROM cahier_entries");
+    assert.match(
+      paths.find(({ Field }) => Field === "path").Collation,
+      /^utf8mb4_/,
+    );
+    await setSetting(db, "home", emoji);
+    await db.execute("UPDATE cahier_entries SET path=?", [`${emoji}.md`]);
+    assert.equal(await setting(db, "home"), emoji);
+    await initializePortableSchema(db);
+    assert.deepEqual(await db.query("SELECT path FROM cahier_entries"), [
+      { path: `${emoji}.md` },
+    ]);
+    assert.equal(await setting(db, "home"), emoji);
+  },
+);
 
 for (const {
   dialect,
