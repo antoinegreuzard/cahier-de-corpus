@@ -1,3 +1,4 @@
+import { notFound } from "next/navigation";
 import type { ReactNode } from "react";
 import type { PageData, PageView } from "../shared/page-data.ts";
 import { SessionBoundary } from "../src/SessionBoundary.tsx";
@@ -24,6 +25,7 @@ export async function privatePage(
   const result = await backend<PageData>(
     `/api/page-data?${new URLSearchParams({ view, query: query.toString(), id })}`,
   );
+  if (view === "administration" && result.data?.access.demo) notFound();
   const access = {
     loading: false,
     data: result.data?.access || null,

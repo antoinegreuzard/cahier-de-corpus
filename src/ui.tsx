@@ -7,7 +7,7 @@ import { Highlight } from "./ReadingTools.tsx";
 import { ArrowUpRight, BookOpen, Plus, RefreshCw } from "lucide-react";
 
 import { AppLink, LinkProgress } from "./AppLink.tsx";
-import { type DataState } from "./data.tsx";
+import { type DataState, usePublicDemo } from "./data.tsx";
 
 export const categories = {
   travaux: "Travaux",
@@ -71,6 +71,7 @@ export function Empty({
   icon?: LucideIcon;
   action?: boolean;
 }) {
+  const demo = usePublicDemo();
   return (
     <div className="empty">
       <div className="empty-icon">
@@ -78,7 +79,7 @@ export function Empty({
       </div>
       <h2>{title}</h2>
       <p>{children}</p>
-      {action && (
+      {action && !demo && (
         <AppLink className="button" href="/administration">
           <Plus size={16} />
           Importer des documents

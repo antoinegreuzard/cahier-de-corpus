@@ -67,6 +67,7 @@ export async function startPortableNode(options: {
   source: CorpusSource;
   adminToken: string;
   readerToken: string;
+  publicDemo?: boolean;
   env?: NodeJS.ProcessEnv;
 }) {
   const {
@@ -75,6 +76,7 @@ export async function startPortableNode(options: {
     source,
     adminToken,
     readerToken,
+    publicDemo,
     env = process.env,
   } = options;
   const port = Number(env.PORT || 3000);
@@ -95,6 +97,7 @@ export async function startPortableNode(options: {
     source,
     adminToken,
     readerToken,
+    publicDemo,
     publicOrigin,
     previousNamespace: env.CAHIER_PREVIOUS_NAMESPACE,
     previousImportOrigin: env.CAHIER_PREVIOUS_IMPORT_ORIGIN,

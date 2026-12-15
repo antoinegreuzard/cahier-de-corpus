@@ -11,6 +11,12 @@ import type { DataState, Seeds } from "../shared/page-data.ts";
 export type { DataState, Seeds } from "../shared/page-data.ts";
 const InitialData = createContext<Seeds>({});
 const Refresh = createContext({ refresh: 0, changed: () => {} });
+const PublicDemo = createContext(false);
+
+export function usePublicDemo() {
+  return useContext(PublicDemo);
+}
+
 export function endSession() {
   window.dispatchEvent(new Event("cahier-session-ended"));
   try {
@@ -47,9 +53,11 @@ export async function api<T = unknown>(
 }
 export function DataProvider({
   seeds,
+  demo = false,
   children,
 }: {
   seeds: Seeds;
+  demo?: boolean;
   children: ReactNode;
 }) {
   const [refresh, setRefresh] = useState(0);
@@ -58,13 +66,15 @@ export function DataProvider({
     return () => clearInterval(timer);
   }, []);
   return (
-    <InitialData.Provider value={seeds}>
-      <Refresh.Provider
-        value={{ refresh, changed: () => setRefresh((n) => n + 1) }}
-      >
-        {children}
-      </Refresh.Provider>
-    </InitialData.Provider>
+    <PublicDemo.Provider value={demo}>
+      <InitialData.Provider value={seeds}>
+        <Refresh.Provider
+          value={{ refresh, changed: () => setRefresh((n) => n + 1) }}
+        >
+          {children}
+        </Refresh.Provider>
+      </InitialData.Provider>
+    </PublicDemo.Provider>
   );
 }
 export function useData<T>(path: string | null, refresh = 0): DataState<T> {

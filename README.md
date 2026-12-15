@@ -2,6 +2,8 @@
 
 Cahier de corpus est un carnet de recherche privé. Il permet de lire et de rechercher des documents, de conserver leurs originaux et leurs versions, et de suivre les publications dans un journal. Le dépôt contient le logiciel et un corpus de démonstration fictif. Chaque installation conserve ses documents, comptes et clés dans son propre environnement.
 
+[Essayer la démo en ligne](https://demo.antoinegreuzard.fr/corpus) pour consulter le corpus fictif en lecture seule.
+
 ## Essayer en local
 
 Utiliser la version de Node indiquée dans [`.node-version`](.node-version), puis lancer :

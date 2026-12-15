@@ -133,7 +133,7 @@ export function SessionBoundary({
       />
     );
   return (
-    <DataProvider seeds={seeds}>
+    <DataProvider seeds={seeds} demo={access.data.demo}>
       <Shell>{children}</Shell>
     </DataProvider>
   );
