@@ -56,7 +56,7 @@ export function subscriptionEnvironment(environment) {
   return Object.fromEntries(
     Object.entries(environment).filter(
       ([key]) =>
-        !/TOKEN|SECRET|PASSWORD|API_KEY|^(CAHIER_|CORPUS_|MARIA_|CLOUDFLARE_|VERCEL(?:_|$)|E2E_|OAUTH_|GITHUB_|GOOGLE_)|^(DATA_DIR|LIBRARY_DIR)$/.test(
+        !/TOKEN|SECRET|PASSWORD|API_KEY|^(CAHIER_|CORPUS_|CAHIER_|CLOUDFLARE_|VERCEL(?:_|$)|E2E_|OAUTH_|GITHUB_|GOOGLE_)|^(DATA_DIR|LIBRARY_DIR)$/.test(
           key,
         ),
     ),

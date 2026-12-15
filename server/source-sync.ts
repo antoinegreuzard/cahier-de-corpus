@@ -16,7 +16,7 @@ import {
   type Corpus,
 } from "./corpus.ts";
 import { blobKey } from "./corpus-blobs.ts";
-import { CORPUS_STORAGE_BUDGET } from "./corpus-retention.ts";
+import { CORPUS_STORAGE_BUDGET } from "./corpus-limits.ts";
 import {
   checkedInventory,
   CorpusSourceError,
@@ -131,6 +131,7 @@ export async function syncCorpusSource({
   corpus,
   blobs,
   staging,
+  stagingLimit = CORPUS_STORAGE_BUDGET,
   signal,
   exportBytes,
   anticipate,
@@ -139,6 +140,7 @@ export async function syncCorpusSource({
   corpus: Corpus;
   blobs: WritableCorpusBlobs;
   staging: string;
+  stagingLimit?: number;
   signal: AbortSignal;
   exportBytes: (id: string, transportId: string) => number | undefined;
   anticipate: (runId: string) => void;
@@ -177,7 +179,7 @@ export async function syncCorpusSource({
           );
           stagedBytes += item.bytes;
           requireCorpus(
-            stagedBytes <= CORPUS_STORAGE_BUDGET,
+            stagedBytes <= stagingLimit,
             "CORPUS_STORAGE_BUDGET_REACHED",
           );
           exports.set(libraryId, item);
@@ -249,6 +251,7 @@ export async function createCorpusSync(options: {
   corpus: Corpus;
   blobs: WritableCorpusBlobs;
   staging: string;
+  stagingLimit?: number;
   anticipate: (runId: string) => void;
   cleanupRetryAt: () => string | null;
 }) {

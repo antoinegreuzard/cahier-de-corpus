@@ -1,8 +1,10 @@
 import { join } from "node:path";
+import { corpusLinkRoots } from "../shared/corpus.ts";
 import type { Store } from "./archive.ts";
 import { contentIndex } from "./content-index.ts";
 import { createCorpus } from "./corpus.ts";
 import type { CorpusAccess } from "./corpus-blobs.ts";
+import { configuredCorpusLimits } from "./corpus-limits.ts";
 import { createCorpusRetention } from "./corpus-retention.ts";
 import type { CorpusSource } from "./corpus-sources/index.ts";
 import { createCorpusBlobs } from "./corpus-storage.ts";
@@ -16,10 +18,18 @@ export async function nodeCorpus(
   store: Store,
   source: CorpusSource,
   dataDirectory: string,
+  env: NodeJS.ProcessEnv = process.env,
 ) {
+  const { storage, index } = configuredCorpusLimits(env);
   const sourceId = sourceIdentity(source);
   bindCorpusSource(store, sourceId);
-  const corpus = createCorpus(store, { sourceId });
+  const corpus = createCorpus(
+    store,
+    { sourceId },
+    {
+      linkRoots: corpusLinkRoots(env.CAHIER_CORPUS_LINK_ROOTS),
+    },
+  );
   const pageSize = store.db
     .prepare<{ page_size: number }>("PRAGMA page_size")
     .get()!.page_size;
@@ -29,16 +39,17 @@ export async function nodeCorpus(
   );
   const databaseBytes = () =>
     (pages.get()!.page_count - free.get()!.freelist_count) * pageSize;
-  const retention = createCorpusRetention(store, databaseBytes, undefined, {
+  const retention = createCorpusRetention(store, databaseBytes, storage, {
     background: true,
     databaseReserved: () => blobs.databaseReserved(),
   });
   const blobs = createCorpusBlobs(
     store.db,
-    undefined,
+    storage.files,
     databaseBytes,
     retention.makeRoom,
     retention.wake,
+    storage.database,
   );
   const access: CorpusAccess = {
     corpus,
@@ -48,7 +59,10 @@ export async function nodeCorpus(
       indexAt = 0;
     },
   };
-  const reading = contentIndex(store, access, databaseBytes);
+  const reading = contentIndex(store, access, databaseBytes, {
+    limits: index,
+    databaseLimit: storage.database,
+  });
   access.reading = reading;
   if (!store.getSetting("readingIndex")) reading.configure(true);
   let indexAt = 0;
@@ -58,6 +72,7 @@ export async function nodeCorpus(
     corpus,
     blobs,
     staging: join(dataDirectory, "corpus-staging"),
+    stagingLimit: storage.files,
     anticipate: retention.anticipate,
     cleanupRetryAt: () => retention.status(blobs.pinned()).cleanup.retryAt,
   });

@@ -38,8 +38,8 @@ test("R2 requires finite configured caps below the account allowances", (t) => {
 });
 
 test("R2 reservations include multipart and committed bytes and survive connection changes", (t) => {
-  const directory = mkdtempSync(join(tmpdir(), "maria-r2-budget-"));
-  const path = join(directory, "maria.sqlite");
+  const directory = mkdtempSync(join(tmpdir(), "cahier-r2-budget-"));
+  const path = join(directory, "cahier.sqlite");
   const first = openStore(path);
   const second = openStore(path);
   t.after(() => {

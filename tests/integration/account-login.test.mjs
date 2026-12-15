@@ -73,7 +73,7 @@ for (const provider of ["github", "google"]) {
     await f.restart();
     const response = await f.callback({
       ...login,
-      cookie: `${login.cookie}; maria_session=old`,
+      cookie: `${login.cookie}; cahier_session=old`,
     });
     assert.equal(response.status, 200);
     assert.equal(response.headers.get("location"), null);
@@ -90,7 +90,7 @@ for (const provider of ["github", "google"]) {
       assert.equal(html.includes(sensitive), false);
     const sessionHeader = response.headers
       .getSetCookie()
-      .find((value) => value.startsWith("maria_session="));
+      .find((value) => value.startsWith("cahier_session="));
     assert.match(sessionHeader, /HttpOnly.*Secure.*SameSite=Strict/);
     assert.equal(sessionHeader.includes("upstream-access-token"), false);
     const cookie = sessionHeader.split(";")[0];
@@ -180,7 +180,7 @@ for (const provider of ["github", "google"]) {
       assert.equal(
         response.headers
           .getSetCookie()
-          .some((value) => value.startsWith("maria_session=")),
+          .some((value) => value.startsWith("cahier_session=")),
         false,
       );
       assert.equal(
@@ -211,7 +211,7 @@ test("OAuth cookies remain secure and callback limits apply per client before pr
   assert.equal(completed.status, 200);
   const cleared = completed.headers
     .getSetCookie()
-    .find((cookie) => cookie.startsWith("maria_oauth="));
+    .find((cookie) => cookie.startsWith("cahier_oauth="));
   assert.match(cleared, /Path=\/api\/auth.*HttpOnly.*Secure.*SameSite=Lax/);
 });
 
@@ -263,7 +263,7 @@ test("OAuth refuses missing, mismatched, expired, denied and duplicate state bef
     { state: "x".repeat(257) },
     { state: "unknown" },
     { cookie: "" },
-    { cookie: "maria_oauth=incorrect" },
+    { cookie: "cahier_oauth=incorrect" },
     { provider: "google" },
     { provider: "unknown" },
   ]) {
@@ -404,7 +404,7 @@ test("an in-flight legacy OAuth state remains valid after an upgrade and mismatc
     );
   assert.match(
     (
-      await f.callback({ ...login, state, cookie: "maria_oauth=wrong" })
+      await f.callback({ ...login, state, cookie: "cahier_oauth=wrong" })
     ).headers.get("location"),
     /auth_error=failed/,
   );

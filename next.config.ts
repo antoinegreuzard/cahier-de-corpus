@@ -3,18 +3,18 @@ import { withBotId } from "botid/next/config";
 import { configuredBackendOrigin } from "./shared/backend.ts";
 const backend = configuredBackendOrigin();
 const cloudflareFrontend = process.env.CAHIER_FRONTEND === "cloudflare";
-const coverage = process.env.MARIA_COVERAGE === "true";
+const coverage = process.env.CAHIER_COVERAGE === "true";
 if (coverage && process.env.VERCEL)
   throw new Error(
     "Les sources de couverture ne doivent jamais être déployées.",
   );
 const config: NextConfig = {
   env: {
-    NEXT_PUBLIC_MARIA_APP_ORIGIN: process.env.PUBLIC_APP_ORIGIN || "",
-    NEXT_PUBLIC_MARIA_LINK_ORIGINS:
-      process.env.NEXT_PUBLIC_MARIA_LINK_ORIGINS || "",
-    NEXT_PUBLIC_MARIA_BOTID_ENABLED:
-      !cloudflareFrontend && process.env.MARIA_BOTID_ENABLED === "true"
+    NEXT_PUBLIC_CAHIER_APP_ORIGIN: process.env.PUBLIC_APP_ORIGIN || "",
+    NEXT_PUBLIC_CAHIER_LINK_ORIGINS:
+      process.env.NEXT_PUBLIC_CAHIER_LINK_ORIGINS || "",
+    NEXT_PUBLIC_CAHIER_BOTID_ENABLED:
+      !cloudflareFrontend && process.env.CAHIER_BOTID_ENABLED === "true"
         ? "true"
         : "false",
   },

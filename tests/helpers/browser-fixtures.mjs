@@ -1,7 +1,7 @@
 import { test as base, expect } from "@playwright/test";
 export const test = base.extend({
   page: async ({ page, javaScriptEnabled }, use) => {
-    if (process.env.MARIA_COVERAGE !== "true" || javaScriptEnabled === false)
+    if (process.env.CAHIER_COVERAGE !== "true" || javaScriptEnabled === false)
       return use(page);
     await page.coverage.startJSCoverage({ resetOnNavigation: false });
     try {

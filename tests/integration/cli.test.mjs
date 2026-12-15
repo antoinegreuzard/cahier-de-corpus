@@ -11,11 +11,11 @@ import {
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { execFileSync } from "node:child_process";
-import { stripVTControlCharacters } from "node:util";
+import { parseEnv, stripVTControlCharacters } from "node:util";
 import { openStore } from "../../server/store.ts";
 
 test("CLI imports a source directory and historical manifest, publishes once and retains versions", async (t) => {
-  const root = await mkdtemp(join(tmpdir(), "maria-cli-"));
+  const root = await mkdtemp(join(tmpdir(), "cahier-cli-"));
   t.after(() => rm(root, { recursive: true, force: true }));
   const inbox = join(root, "inbox");
   await mkdir(inbox);
@@ -47,7 +47,7 @@ test("CLI imports a source directory and historical manifest, publishes once and
   assert.equal(JSON.parse(run("import.ts", manifest)).unchanged, 1);
   run("publish.ts");
   assert.match(run("publish.ts"), /Aucune modification/);
-  const store = openStore(join(env.DATA_DIR, "maria.sqlite"));
+  const store = openStore(join(env.DATA_DIR, "archive.sqlite"));
   try {
     const doc = store.document(store.list()[0].id);
     assert.equal(doc.versions.length, 2);
@@ -57,8 +57,75 @@ test("CLI imports a source directory and historical manifest, publishes once and
   }
 });
 
+test("installation migration retains private settings and reopens the existing archive", async (t) => {
+  const root = await mkdtemp(join(tmpdir(), "cahier-migrate-"));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const path = join(root, "ancienne.sqlite");
+  const store = openStore(path);
+  store.import([{ sourceKey: "piece.md", content: "# Document conservé" }]);
+  store.close();
+  const input = join(root, ".env.before");
+  const output = join(root, ".env.after");
+  const secret = "x".repeat(40);
+  const original = `DATA_DIR="${root}"\nANCIEN_ADMIN_TOKEN=${secret}\nNEXT_PUBLIC_ANCIEN_NAME="Équipe de lecture"\n`;
+  await writeFile(input, original);
+  const result = execFileSync(
+    process.execPath,
+    [
+      resolve("scripts/migrate-installation.ts"),
+      "--input",
+      input,
+      "--output",
+      output,
+      "--previous-prefix",
+      "ANCIEN",
+      "--previous-namespace",
+      "ancien",
+      "--archive-file",
+      "ancienne.sqlite",
+      "--archive-object",
+      "instance-existing",
+      "--data-volume",
+      "volume-existing",
+    ],
+    { encoding: "utf8" },
+  );
+  assert.ok(!result.includes(secret));
+  assert.equal(await readFile(input, "utf8"), original);
+  assert.equal((await stat(output)).mode & 0o777, 0o600);
+  const migrated = parseEnv(await readFile(output, "utf8"));
+  assert.deepEqual(
+    { ...migrated },
+    {
+      DATA_DIR: root,
+      CAHIER_ADMIN_TOKEN: secret,
+      NEXT_PUBLIC_CAHIER_NAME: "Équipe de lecture",
+      CAHIER_PREVIOUS_NAMESPACE: "ancien",
+      CAHIER_ARCHIVE_DATABASE_FILE: "ancienne.sqlite",
+      CAHIER_ARCHIVE_OBJECT_NAME: "instance-existing",
+      CAHIER_DATA_VOLUME: "volume-existing",
+      CAHIER_DATA_VOLUME_EXTERNAL: "true",
+    },
+  );
+  assert.match(
+    stripVTControlCharacters(
+      execFileSync(process.execPath, [resolve("scripts/publish.ts")], {
+        env: { ...process.env, ...migrated },
+        encoding: "utf8",
+      }),
+    ),
+    /count: 1/,
+  );
+  const reopened = openStore(path);
+  try {
+    assert.equal(reopened.list()[0].title, "Document conservé");
+  } finally {
+    reopened.close();
+  }
+});
+
 test("cloud key preparation is private, repeatable and never prints secrets", async (t) => {
-  const root = await mkdtemp(join(tmpdir(), "maria-keys-"));
+  const root = await mkdtemp(join(tmpdir(), "cahier-keys-"));
   t.after(() => rm(root, { recursive: true, force: true }));
   const run = () =>
     execFileSync(
@@ -70,7 +137,7 @@ test("cloud key preparation is private, repeatable and never prints secrets", as
   const path = join(root, ".local/cloudflare-secrets.json");
   const before = await readFile(path, "utf8");
   const keys = JSON.parse(before);
-  assert.notEqual(keys.MARIA_ADMIN_TOKEN, keys.MARIA_VIEWER_TOKEN);
+  assert.notEqual(keys.CAHIER_ADMIN_TOKEN, keys.CAHIER_VIEWER_TOKEN);
   for (const key of Object.values(keys)) {
     assert.equal(key.length, 64);
     assert.ok(!output.includes(key));

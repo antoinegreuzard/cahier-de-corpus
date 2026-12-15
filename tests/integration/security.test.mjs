@@ -153,7 +153,7 @@ test("session and admin request limits precede storage and parsing without block
   });
   let now = Date.now();
   t.mock.method(Date, "now", () => now);
-  const cookie = "maria_session=" + randomBytes(32).toString("hex");
+  const cookie = "cahier_session=" + randomBytes(32).toString("hex");
   const sessionProbe = () =>
     request("/api/admin/session", { headers: { cookie } });
 

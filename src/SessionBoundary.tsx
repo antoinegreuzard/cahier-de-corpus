@@ -44,7 +44,7 @@ export function SessionBoundary({
       if (e.persisted) reload();
     };
     const storage = (e: StorageEvent) => {
-      if (e.key === "maria-logout") reload();
+      if (e.key === "cahier-logout") reload();
     };
     let pending: AbortController | undefined;
     let disposed = false;

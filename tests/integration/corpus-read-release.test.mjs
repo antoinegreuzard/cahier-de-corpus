@@ -7,7 +7,7 @@ import { createCorpus, sha } from "../../server/corpus.ts";
 import { createCorpusBlobs } from "../../server/corpus-storage.ts";
 import { createCorpusRetention } from "../../server/corpus-retention.ts";
 import { blobKey } from "../../server/corpus-blobs.ts";
-import { CORPUS_FOLDER } from "../../shared/corpus.ts";
+import { DEMO_CORPUS_FOLDER_ID } from "../../shared/corpus.ts";
 
 test("refused text/HTML previews do not pin binary originals or block retention of superseded versions", async (t) => {
   const store = openStore(),
@@ -30,7 +30,7 @@ test("refused text/HTML previews do not pin binary originals or block retention 
     }));
     const manifest = {
       schema_version: 3,
-      folder: { id: CORPUS_FOLDER, path: "/Lettre Maria" },
+      folder: { id: DEMO_CORPUS_FOLDER_ID, path: "/Corpus" },
       complete: true,
       files,
     };

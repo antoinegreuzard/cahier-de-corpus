@@ -8,7 +8,7 @@ Cette référence décrit le CLI historique à quatre documents. Pour le transfe
 
 ## Source exacte et périmètre
 
-`MARIA_CORPUS_FOLDER_ID` désigne le dossier Library de l’installation. `MARIA_LIBRARY_SCOPE` est un tableau JSON de quatre objets avec les champs `libraryId`, `filename` et `category`. Utiliser les identités et catégories issues de l’environnement cible, et conserver les exemples publics fictifs. L’adaptateur doit assurer la lecture du dossier et le téléchargement des octets originaux.
+`CAHIER_CORPUS_FOLDER_ID` désigne le dossier Library de l’installation. `CAHIER_LIBRARY_SCOPE` est un tableau JSON de quatre objets avec les champs `libraryId`, `filename` et `category`. Utiliser les identités et catégories issues de l’environnement cible, et conserver les exemples publics fictifs. L’adaptateur doit assurer la lecture du dossier et le téléchargement des octets originaux.
 
 ## Composants prêts
 
@@ -61,7 +61,7 @@ ne démontrent pas un accès à Library.
 
 ## Exécution et secrets
 
-Utiliser la version de Node indiquée dans [`.node-version`](../../.node-version). Configurer `MARIA_BACKEND_URL`, `CLOUDFLARE_ACCOUNT_ID`, `MARIA_LIBRARY_NAMESPACE_ID` et `MARIA_LIBRARY_OBJECT_ID` pour la propre instance. Fournir `MARIA_ADMIN_TOKEN` et `CLOUDFLARE_API_TOKEN` via le gestionnaire de secrets. Le CLI adresse la clé administrative au backend configuré et le jeton Cloudflare à `api.cloudflare.com`.
+Utiliser la version de Node indiquée dans [`.node-version`](../../.node-version). Configurer `CAHIER_BACKEND_URL`, `CLOUDFLARE_ACCOUNT_ID`, `CAHIER_LIBRARY_NAMESPACE_ID` et `CAHIER_LIBRARY_OBJECT_ID` pour la propre instance. Fournir `CAHIER_ADMIN_TOKEN` et `CLOUDFLARE_API_TOKEN` via le gestionnaire de secrets. Le CLI adresse la clé administrative au backend configuré et le jeton Cloudflare à `api.cloudflare.com`.
 
 `--registry` pointe vers un fichier JSON sur un volume persistant, réservé aux exécutions de cette synchronisation et exclu de Git.
 

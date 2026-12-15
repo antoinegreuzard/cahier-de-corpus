@@ -13,7 +13,7 @@ la visibilité des contrôles.
 
 ## Stockage et reprise de transfert
 
-`maria_corpus_begin` et `maria_corpus_status` retournent l’état de reprise dans
+`cahier_corpus_begin` et `cahier_corpus_status` retournent l’état de reprise dans
 `storage`. Le bilan complet figure dans `corpusStorage` via `GET /api/admin/status`
 pour le panneau **Stockage du corpus**.
 Toutes les quantités d’espace sont exprimées en octets.

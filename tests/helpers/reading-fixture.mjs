@@ -1,6 +1,6 @@
 import { createCorpus, sha } from "../../server/corpus.ts";
 import { createCorpusBlobs } from "../../server/corpus-storage.ts";
-import { CORPUS_FOLDER } from "../../shared/corpus.ts";
+import { DEMO_CORPUS_FOLDER_ID } from "../../shared/corpus.ts";
 export function readingFixture(store) {
   const corpus = createCorpus(store),
     blobs = createCorpusBlobs(store.db);
@@ -22,7 +22,7 @@ export function readingFixture(store) {
     }));
     const manifest = {
       schema_version: 3,
-      folder: { id: CORPUS_FOLDER, path: "/Lettre Maria" },
+      folder: { id: DEMO_CORPUS_FOLDER_ID, path: "/Corpus" },
       complete: true,
       files,
     };

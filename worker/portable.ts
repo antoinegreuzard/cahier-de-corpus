@@ -24,6 +24,9 @@ type Environment = RemoteCorpusSourceEnv &
     CAHIER_ARCHIVE: DurableObjectNamespace<CahierCorpus>;
     CAHIER_ORIGINALS: R2Bucket;
     CAHIER_INGEST_TOKEN?: string;
+    CAHIER_PREVIOUS_NAMESPACE?: string;
+    CAHIER_PREVIOUS_IMPORT_ORIGIN?: string;
+    CAHIER_CORPUS_LINK_ROOTS?: string;
     CAHIER_CORPUS_STORAGE_LIMIT?: string;
     CORPUS_SOURCE_ID?: string;
     PUBLIC_APP_ORIGIN: string;
@@ -172,6 +175,9 @@ export class CahierCorpus extends DurableObject<Environment> {
         blobs: privateR2Blobs(this.env.CAHIER_ORIGINALS),
         adminToken,
         readerToken,
+        previousNamespace: this.env.CAHIER_PREVIOUS_NAMESPACE,
+        previousImportOrigin: this.env.CAHIER_PREVIOUS_IMPORT_ORIGIN,
+        linkRoots: this.env.CAHIER_CORPUS_LINK_ROOTS,
         publicOrigin: this.env.PUBLIC_APP_ORIGIN,
         ingestToken: this.env.CAHIER_INGEST_TOKEN,
         storageLimit: this.env.CAHIER_CORPUS_STORAGE_LIMIT,

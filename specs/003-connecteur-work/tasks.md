@@ -43,5 +43,5 @@ tâche documentaire terminée et ne sont pas une autorisation de déploiement.
 
 ## Recette complémentaire
 
-- [x] T007 [US3] Contrôler la connexion du plugin et lire le dernier reçu avec `get_profile` et `maria_sync_status` ; consigner la preuve partielle de FR-006 dans `specs/validation.md`.
+- [x] T007 [US3] Contrôler la connexion du plugin et lire le dernier reçu avec `get_profile` et `cahier_sync_status` ; consigner la preuve partielle de FR-006 dans `specs/validation.md`.
 - [x] T008 [US3] Décrire deux essais Work v3 pour FR-006 : transfert de fichiers fictifs et rejeu des mêmes données. Vérifier les reçus et préciser le périmètre de la recette dans `specs/validation.md`.

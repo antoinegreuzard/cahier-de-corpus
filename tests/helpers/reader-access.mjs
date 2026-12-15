@@ -65,7 +65,7 @@ export async function managedKeysContract(request, admin, legacyReader) {
   assert.equal(first.status, 201);
   assert.match(first.headers.get("cache-control"), /private.*no-store/);
   const issued = await first.json();
-  assert.match(issued.key, /^lm_read_[A-Za-z0-9_-]{43}$/);
+  assert.match(issued.key, /^cahier_read_[A-Za-z0-9_-]{43}$/);
   const another = await (
     await send(
       "/api/admin/readers",

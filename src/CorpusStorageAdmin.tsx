@@ -70,6 +70,7 @@ export function CorpusStorageAdmin({
           {label.text}
         </span>
       </div>
+      <p>Plafonds de cette installation.</p>
       <dl className="corpus-storage-metrics">
         {rows.map(([name, value]) => (
           <div key={name}>

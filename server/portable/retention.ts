@@ -1,7 +1,7 @@
 import { randomUUID } from "node:crypto";
 import type { CorpusStorageStatus } from "../../shared/corpus.ts";
 import { requireCorpus } from "../corpus.ts";
-import { CORPUS_STORAGE_BUDGET } from "../corpus-retention.ts";
+import { CORPUS_STORAGE_BUDGET } from "../corpus-limits.ts";
 import type { SqlDatabase, SqlExecutor } from "../portable-db/database.ts";
 import type { PortableBlobStore } from "./blobs.ts";
 import { lockedSetting, setSetting, setting } from "./schema.ts";

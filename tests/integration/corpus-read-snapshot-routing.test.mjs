@@ -5,7 +5,7 @@ import { createApp } from "../../server/app.ts";
 import { blobKey } from "../../server/corpus-blobs.ts";
 import { createCorpus, sha } from "../../server/corpus.ts";
 import { openStore } from "../../server/store.ts";
-import { CORPUS_FOLDER } from "../../shared/corpus.ts";
+import { DEMO_CORPUS_FOLDER_ID } from "../../shared/corpus.ts";
 import { zipEntries } from "../helpers/library-bundle.mjs";
 
 test("full files, previews, embedded assets and ZIP reads use the resolved snapshot", async (t) => {
@@ -38,7 +38,7 @@ test("full files, previews, embedded assets and ZIP reads use the resolved snaps
   }));
   const manifest = {
     schema_version: 3,
-    folder: { id: CORPUS_FOLDER, path: "/Lettre Maria" },
+    folder: { id: DEMO_CORPUS_FOLDER_ID, path: "/Corpus" },
     complete: true,
     files,
   };

@@ -11,14 +11,14 @@ import re
 import zipfile
 
 
-LEGACY_WORK_FOLDER_PATH = "/Lettre Maria"
-
-
-def normalize(path, folder_id):
+def normalize(path, folder_id, expected_folder_path=None):
     inventory = json.loads(Path(path).read_text())
     assert inventory["root"]["verified"] is True
     assert inventory["root"]["native_metadata"]["id"] == folder_id
-    assert inventory["root"]["native_metadata"]["path"] == LEGACY_WORK_FOLDER_PATH
+    folder_path = inventory["root"]["native_metadata"]["path"]
+    assert folder_path.startswith("/") and "\\" not in folder_path
+    assert folder_path == "/" or all(p and p not in (".", "..") for p in folder_path[1:].split("/"))
+    assert not expected_folder_path or folder_path == expected_folder_path
     assert inventory["traversal"]["complete"] is True and not inventory["errors"]
     files = []
     for source in inventory["files"]:
@@ -26,7 +26,7 @@ def normalize(path, folder_id):
         assert relative and not relative.startswith("/") and "\\" not in relative
         assert all(p and p not in (".", "..") for p in relative.split("/"))
         assert source["kind"] == "file" and source["classification"] == "ordinary_library_file"
-        assert source["library_path"] == LEGACY_WORK_FOLDER_PATH + "/" + relative
+        assert source["library_path"] == folder_path.rstrip("/") + "/" + relative
         assert isinstance(source["size_bytes"], int) and 0 <= source["size_bytes"] <= 256 * 1024 * 1024
         assert source["library_file_id"] and source["file_id"]
         files.append(dict(libraryId=source["library_file_id"], path=relative,
@@ -35,7 +35,7 @@ def normalize(path, folder_id):
     assert len({f["libraryId"] for f in files}) == len(files)
     assert len({f["path"] for f in files}) == len(files)
     files = [f for f in files if "/" in f["path"] or not f["path"].lower().endswith(".zip")]
-    return dict(schema_version=3, folder=dict(id=folder_id, path=LEGACY_WORK_FOLDER_PATH), complete=True,
+    return dict(schema_version=3, folder=dict(id=folder_id, path=folder_path), complete=True,
                 files=sorted(files, key=lambda f: f["libraryId"]))
 
 
@@ -47,10 +47,11 @@ def main():
     parser.add_argument("--after", help="Fresh complete inventory after downloads")
     parser.add_argument("--missing", help="JSON from the corpus status tool: only pack its missing page")
     args = parser.parse_args()
-    folder_id = os.environ.get("MARIA_CORPUS_FOLDER_ID", "")
+    folder_id = os.environ.get("CAHIER_CORPUS_FOLDER_ID", "")
     if not re.fullmatch(r"[a-f0-9]{32}", folder_id):
-        parser.error("MARIA_CORPUS_FOLDER_ID doit contenir l'identifiant du dossier Library.")
-    before = normalize(args.inventory, folder_id)
+        parser.error("CAHIER_CORPUS_FOLDER_ID doit contenir l'identifiant du dossier Library.")
+    folder_path = os.environ.get("CAHIER_CORPUS_FOLDER_PATH", "").strip()
+    before = normalize(args.inventory, folder_id, folder_path)
     output = Path(args.output); output.mkdir(parents=True, exist_ok=True)
     def save(name, value):
         (output / name).write_text(json.dumps(value, ensure_ascii=False, indent=2) + "\n")
@@ -59,7 +60,7 @@ def main():
         print(json.dumps(dict(files=len(before["files"]), bytes=sum(f["bytes"] for f in before["files"]))))
         return
     assert args.after, "A fresh after-inventory is required"
-    after = normalize(args.after, folder_id)
+    after = normalize(args.after, folder_id, folder_path)
     assert before == after, "SOURCE_CHANGED_REINVENTORY_REQUIRED"
     selected = before["files"]
     if args.missing:

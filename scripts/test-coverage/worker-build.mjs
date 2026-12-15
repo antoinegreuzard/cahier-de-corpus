@@ -6,7 +6,7 @@ import { createInstrumenter } from "istanbul-lib-instrument";
 import { root, coverageDir, inventory, compile } from "./scope.mjs";
 
 assert.equal(
-  process.env.MARIA_COVERAGE,
+  process.env.CAHIER_COVERAGE,
   "true",
   "Construction réservée aux tests de couverture.",
 );

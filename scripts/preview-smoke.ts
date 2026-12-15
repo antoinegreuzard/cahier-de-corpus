@@ -11,7 +11,7 @@ export async function verifyPreview(
   request: typeof fetch = fetch,
   botIdEnabled = false,
 ) {
-  previewOrigin(origin, targets.teamSlug);
+  previewOrigin(origin, targets.teamSlug, targets.previewProjectSlug);
   backendOrigin(backend, false, "preview", targets.workersSubdomain);
   const get = (path: string, cookie = "", options: RequestInit = {}) => {
     const url = new URL(path, origin);

@@ -6,7 +6,7 @@ import {
 } from "../../shared/backend.ts";
 
 const portable = "https://archives.example.test:8443";
-const cloudflare = "https://lettre-maria.fixture.workers.dev";
+const cloudflare = "https://cahier-de-corpus.fixture.workers.dev";
 
 test("an explicit portable origin works on Vercel and a standalone Next server", () => {
   for (const env of [{}, { VERCEL: "1", VERCEL_ENV: "production" }])
@@ -14,13 +14,11 @@ test("an explicit portable origin works on Vercel and a standalone Next server",
       configuredBackendOrigin({
         ...env,
         CAHIER_BACKEND_URL: portable,
-        MARIA_BACKEND_URL: cloudflare,
       }),
       portable,
     );
 
   assert.throws(() => backendOrigin(portable), /Origine Cloudflare/);
-  assert.throws(() => configuredBackendOrigin({ MARIA_BACKEND_URL: portable }));
 });
 
 test("a portable origin must be a canonical HTTPS origin", () => {
@@ -37,7 +35,6 @@ test("a portable origin must be a canonical HTTPS origin", () => {
       () =>
         configuredBackendOrigin({
           CAHIER_BACKEND_URL: value,
-          MARIA_BACKEND_URL: cloudflare,
         }),
       /CAHIER_BACKEND_URL.*HTTPS/,
     );
@@ -49,17 +46,32 @@ test("portable configuration keeps existing preview isolation and local defaults
     () => configuredBackendOrigin({ ...preview, CAHIER_BACKEND_URL: portable }),
     /Backend isolé/,
   );
-  const isolated = "https://lettre-maria-pr-42.fixture.workers.dev";
+  const isolated = "https://cahier-de-corpus-pr-42.fixture.workers.dev";
   assert.equal(
-    configuredBackendOrigin({ ...preview, MARIA_BACKEND_URL: isolated }),
+    configuredBackendOrigin({ ...preview, CAHIER_BACKEND_URL: isolated }),
     isolated,
   );
   assert.equal(
-    configuredBackendOrigin({ MARIA_BACKEND_URL: cloudflare }),
+    configuredBackendOrigin({ CAHIER_BACKEND_URL: cloudflare }),
     cloudflare,
   );
   assert.equal(
     configuredBackendOrigin({ API_PORT: "4110" }),
     "http://127.0.0.1:4110",
+  );
+  const local = { CAHIER_BACKEND_URL: "http://127.0.0.1:4110" };
+  assert.throws(() => configuredBackendOrigin(local), /origine HTTPS/);
+  assert.equal(
+    configuredBackendOrigin({ ...local, CAHIER_LOCAL_BACKEND: "true" }),
+    local.CAHIER_BACKEND_URL,
+  );
+  assert.throws(
+    () =>
+      configuredBackendOrigin({
+        ...local,
+        CAHIER_LOCAL_BACKEND: "true",
+        VERCEL: "1",
+      }),
+    /origine HTTPS/,
   );
 });

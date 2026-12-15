@@ -71,7 +71,7 @@ async function verifyPrivateSessions(api, front, admin, reader) {
     });
     assert.equal(login.status, 200);
     const issued = login.headers.get("set-cookie");
-    assert.match(issued, /^maria_session=[a-f0-9]{64};/);
+    assert.match(issued, /^cahier_session=[a-f0-9]{64};/);
     assert.match(issued, /HttpOnly; SameSite=Strict; Max-Age=28800; Secure/);
     const Cookie = issued.split(";", 1)[0];
     const access = await fetch(`${api}/api/access`, { headers: { Cookie } });
@@ -206,7 +206,7 @@ test(
       NEXT_TELEMETRY_DISABLED: "1",
       WORKFLOW_TARGET_WORLD: "local",
       CRON_SECRET: secret,
-      MARIA_ADMIN_TOKEN: "",
+      CAHIER_ADMIN_TOKEN: "",
     };
     const built = spawnSync(process.execPath, [cli, "build", "--webpack"], {
       cwd,
@@ -260,7 +260,7 @@ test(
                   ...sourceEnv,
                   PUBLIC_APP_ORIGIN: front,
                   ...(source === "directory"
-                    ? { MARIA_ADMIN_TOKEN: admin, MARIA_VIEWER_TOKEN: reader }
+                    ? { CAHIER_ADMIN_TOKEN: admin, CAHIER_VIEWER_TOKEN: reader }
                     : {
                         CAHIER_ADMIN_TOKEN: admin,
                         CAHIER_VIEWER_TOKEN: reader,

@@ -8,7 +8,7 @@ import { readDirectory, readZip } from "../server/importer.ts";
 import { FILE_IMPORT_ORIGIN } from "../shared/branding.ts";
 
 test("directory imports preserve relative names, binary originals and skip hidden files", async (t) => {
-  const root = await mkdtemp(join(tmpdir(), "maria-import-"));
+  const root = await mkdtemp(join(tmpdir(), "cahier-import-"));
   t.after(() => rm(root, { recursive: true, force: true }));
   await mkdir(join(root, "sources"));
   await writeFile(join(root, "suivi.md"), "# Suivi");

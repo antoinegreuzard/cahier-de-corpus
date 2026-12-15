@@ -19,14 +19,14 @@ test("the Worker authenticates the R2 scheduler and refuses a redirected JWKS", 
   const header = { alg: "RS256", typ: "JWT", kid: "fixture-key" };
   const claims = {
     iss: "https://token.actions.githubusercontent.com",
-    aud: "lettre-maria-r2-copy",
-    sub: "repo:fixture-org@123456/lettre-maria@987654:environment:production",
-    repository: "fixture-org/lettre-maria",
+    aud: "cahier-de-corpus-r2-copy",
+    sub: "repo:fixture-org@123456/cahier-de-corpus@987654:environment:production",
+    repository: "fixture-org/cahier-de-corpus",
     repository_id: "987654",
     repository_owner_id: "123456",
     ref: "refs/heads/main",
     workflow_ref:
-      "fixture-org/lettre-maria/.github/workflows/corpus-r2-migration.yml@refs/heads/main",
+      "fixture-org/cahier-de-corpus/.github/workflows/corpus-r2-migration.yml@refs/heads/main",
     environment: "production",
     event_name: "schedule",
     iat: now,
@@ -67,7 +67,7 @@ test("the Worker authenticates the R2 scheduler and refuses a redirected JWKS", 
   const batch = (index = "1") =>
     mf.dispatchFetch("http://localhost/api/ops/corpus-r2-batch", {
       method: "POST",
-      headers: { authorization: `Bearer ${token}`, "x-maria-r2-batch": index },
+      headers: { authorization: `Bearer ${token}`, "x-cahier-r2-batch": index },
     });
   assert.equal((await batch()).status, 401);
   const response = await batch();

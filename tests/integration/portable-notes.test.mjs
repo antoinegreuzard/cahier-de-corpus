@@ -225,6 +225,11 @@ for (const { engine, driver, open, url, authToken } of engines)
         1,
       );
       assert.equal((await notes.document(draft.id)).version, 1);
+      const beforeMetadata = opened;
+      const metadata = await notes.document(draft.id, 1, true);
+      assert.equal(metadata.body, "");
+      assert.equal(metadata.title, "Résumé");
+      assert.equal(opened, beforeMetadata);
       assert.equal(await notes.download(draft.id, 2), null);
       assert.equal(
         await new Response((await notes.download(draft.id, 1)).body).text(),

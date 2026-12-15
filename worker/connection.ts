@@ -6,26 +6,38 @@ import {
   CimdFetchError,
   insufficientScope,
 } from "@cloudflare/workers-oauth-provider";
-import { backendOrigin } from "../shared/backend.ts";
+import { configuredBackendOrigin } from "../shared/backend.ts";
 import { configuredSiteName } from "../shared/branding.ts";
+import { previousInstallationNamespace } from "../shared/installation-names.ts";
 import { handleMcp } from "./mcp.ts";
+import { archive } from "./archive.ts";
 
-type WorkEnv = Env & { OAUTH_KV: KVNamespace; MARIA_BACKEND_URL: string };
+export { archive };
+
+type WorkEnv = Env & {
+  OAUTH_KV: KVNamespace;
+  CAHIER_BACKEND_URL: string;
+  CAHIER_PREVIOUS_NAMESPACE?: string;
+};
 export const CHATGPT_CLIENT = "https://chatgpt.com/oauth/client.json";
 const AUTHORIZE_PATH = "/api/connect/authorize";
 const scopeLabels = new Map([
-  ["maria.sync", "Transfert des documents configurés"],
-  ["maria.corpus", "Transfert du corpus complet"],
+  ["cahier.sync", "Transfert des documents configurés"],
+  ["cahier.corpus", "Transfert du corpus complet"],
   ["offline_access", "Renouvellement de l’accès"],
 ]);
+function connectionScopes(scopes: readonly string[], previous?: string) {
+  return scopes.map((scope) =>
+    previous && (scope === `${previous}.sync` || scope === `${previous}.corpus`)
+      ? `cahier${scope.slice(previous.length)}`
+      : scope,
+  );
+}
 export type ConnectionIdentity = { userId: string; epoch: string };
 export function connectionEpoch(env: Env) {
   return createHash("sha256")
-    .update(env.MARIA_ADMIN_TOKEN + ":" + env.MARIA_VIEWER_TOKEN)
+    .update(env.CAHIER_ADMIN_TOKEN + ":" + env.CAHIER_VIEWER_TOKEN)
     .digest("hex");
-}
-export function archive(env: Env) {
-  return env.ARCHIVE.get(env.ARCHIVE.idFromName("lettre-maria"));
 }
 const escape = (value: string) =>
   value.replace(/[&<>"']/g, (c) => `&#${c.charCodeAt(0)};`);
@@ -52,13 +64,19 @@ function connectionPage(
   );
 }
 function authServer(env: WorkEnv, issuer: string, resource: string) {
+  const previous = previousInstallationNamespace(env.CAHIER_PREVIOUS_NAMESPACE);
   return new OAuthAuthorizationServer<WorkEnv>({
     issuer,
     resources: [resource],
     defaultResource: resource,
     authorizeEndpoint: `${env.PUBLIC_APP_ORIGIN}${AUTHORIZE_PATH}`,
     tokenEndpoint: "/api/connect/token",
-    scopesSupported: ["maria.sync", "maria.corpus", "offline_access"],
+    scopesSupported: [
+      "cahier.sync",
+      "cahier.corpus",
+      "offline_access",
+      ...(previous ? [`${previous}.sync`, `${previous}.corpus`] : []),
+    ],
     clientIdMetadataDocumentEnabled: true,
     accessTokenTTL: 3600,
     refreshTokenTTL: 90 * 24 * 3600,
@@ -70,7 +88,9 @@ export async function connectionRoute(
   request: Request,
   bindings: Env & {
     OAUTH_KV?: KVNamespace;
-    MARIA_BACKEND_URL?: string;
+    CAHIER_BACKEND_URL?: string;
+    CAHIER_CORPUS_FOLDER_ID?: string;
+    CAHIER_PREVIOUS_NAMESPACE?: string;
     NEXT_PUBLIC_CAHIER_NAME?: string;
   },
   ctx: ExecutionContext,
@@ -82,21 +102,30 @@ export async function connectionRoute(
     !url.pathname.startsWith("/.well-known/oauth-")
   )
     return null;
-  if (!bindings.OAUTH_KV || !bindings.MARIA_BACKEND_URL)
+  if (
+    !bindings.OAUTH_KV ||
+    !bindings.CAHIER_BACKEND_URL ||
+    !/^[a-f0-9]{32}$/.test(bindings.CAHIER_CORPUS_FOLDER_ID || "")
+  )
     return new Response(null, { status: 404 });
   let issuer: string;
   try {
-    issuer = backendOrigin(bindings.MARIA_BACKEND_URL);
+    issuer = configuredBackendOrigin({
+      CAHIER_BACKEND_URL: bindings.CAHIER_BACKEND_URL,
+    });
   } catch {
     return new Response(null, { status: 503 });
   }
   const env = {
     ...bindings,
     OAUTH_KV: bindings.OAUTH_KV,
-    MARIA_BACKEND_URL: bindings.MARIA_BACKEND_URL,
+    CAHIER_BACKEND_URL: bindings.CAHIER_BACKEND_URL,
   };
   const resourceUrl = `${issuer}/api/mcp`;
   const name = configuredSiteName(bindings.NEXT_PUBLIC_CAHIER_NAME);
+  const previous = previousInstallationNamespace(
+    bindings.CAHIER_PREVIOUS_NAMESPACE,
+  );
   const as = authServer(env, issuer, resourceUrl);
   if (url.pathname === AUTHORIZE_PATH) {
     const page = (body: string, headers?: Headers, status?: number) =>
@@ -126,7 +155,8 @@ export async function connectionRoute(
             undefined,
             400,
           );
-        if (!parsed.scope.includes("maria.sync"))
+        const scopes = connectionScopes(parsed.scope, previous);
+        if (!scopes.includes("cahier.sync"))
           return page(
             "<h1>Autorisation de transfert Work requise</h1>",
             undefined,
@@ -138,11 +168,11 @@ export async function connectionRoute(
           );
         const details = await oauth.describeConsent(parsed);
         const consent = await oauth.beginConsent(parsed);
-        const accessDescription = parsed.scope.includes("maria.corpus")
+        const accessDescription = scopes.includes("cahier.corpus")
           ? "Accès au dossier de la Bibliothèque configuré et à tous ses sous-dossiers : transférer les originaux, conserver leur historique et préparer une publication complète à 20 h Paris ou après la fin du transfert en cas de retard."
           : "Accès administrateur limité aux quatre documents configurés : consulter leur état, vérifier un export de la Bibliothèque et préparer les nouvelles versions pour la publication habituelle.";
-        const permissions = details.scope.map((scope) =>
-          escape(scopeLabels.get(scope) || scope),
+        const permissions = connectionScopes(details.scope, previous).map(
+          (scope) => escape(scopeLabels.get(scope) || scope),
         );
         return page(
           `<h1>Autoriser ${escape(details.clientName)} ?</h1><p>Application de <strong>${escape(details.clientDomain || "")}</strong>. Retour vers <strong>${escape(details.redirectHost)}</strong>.</p><p>${escape(accessDescription)}</p><p>Autorisations demandées. ${permissions.join(", ")}. Un jeton de renouvellement inutilisé expire après 90 jours.</p><form method="post"><input type="hidden" name="handle" value="${escape(consent.handle)}"><button name="decision" value="approve">Autoriser</button><button name="decision" value="deny">Refuser</button></form>`,
@@ -180,7 +210,9 @@ export async function connectionRoute(
       const approved = await oauth.approveConsent(canonical, handle);
       if (
         approved.request.clientId !== CHATGPT_CLIENT ||
-        !approved.request.scope.includes("maria.sync")
+        !connectionScopes(approved.request.scope, previous).includes(
+          "cahier.sync",
+        )
       )
         return page("<h1>Application non autorisée</h1>", undefined, 400);
       const { redirectTo } = await oauth.completeAuthorization({
@@ -219,7 +251,7 @@ export async function connectionRoute(
         authorization_servers: [issuer],
         resource_name: `${name} · Bibliothèque`,
       },
-      requiredScopes: ["maria.sync"],
+      requiredScopes: ["cahier.sync"],
       validateToken: (env) => async (resource, token) => {
         const valid = await as.validateToken<ConnectionIdentity>(
           resource,
@@ -233,12 +265,12 @@ export async function connectionRoute(
           valid.props.userId !== (await archive(env).connectionUserId())
         )
           return null;
-        return valid;
+        return { ...valid, scope: connectionScopes(valid.scope, previous) };
       },
       handler: {
         fetch(request, env, context) {
-          if (!context.auth.scope.includes("maria.sync"))
-            return insufficientScope(context.auth, ["maria.sync"]);
+          if (!context.auth.scope.includes("cahier.sync"))
+            return insufficientScope(context.auth, ["cahier.sync"]);
           return handleMcp(
             request,
             env,
@@ -260,7 +292,7 @@ export async function connectionRoute(
       const metadata = (await response.json()) as Record<string, unknown>;
       return Response.json({
         ...metadata,
-        scopes_supported: ["maria.sync", "maria.corpus"],
+        scopes_supported: ["cahier.sync", "cahier.corpus"],
       });
     }
     return response;

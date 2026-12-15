@@ -39,6 +39,9 @@ async function openRuntime() {
       adminToken,
       readerToken,
       publicOrigin,
+      previousNamespace: process.env.CAHIER_PREVIOUS_NAMESPACE,
+      previousImportOrigin: process.env.CAHIER_PREVIOUS_IMPORT_ORIGIN,
+      linkRoots: process.env.CAHIER_CORPUS_LINK_ROOTS,
       ingestToken: process.env.CAHIER_INGEST_TOKEN,
       storageLimit: process.env.CAHIER_CORPUS_STORAGE_LIMIT,
       wakeJob: async () => {

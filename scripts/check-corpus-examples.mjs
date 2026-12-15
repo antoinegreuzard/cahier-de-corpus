@@ -5,7 +5,7 @@ import { readFile, mkdir, writeFile } from "node:fs/promises";
 import { resolve, join, relative } from "node:path";
 import { chromium, expect } from "@playwright/test";
 import { createCloud, inspectArchive } from "../tests/helpers/cloud.mjs";
-import { CORPUS_FOLDER, LEGACY_WORK_FOLDER_PATH } from "../shared/corpus.ts";
+import { isCorpusRoot } from "../shared/corpus.ts";
 import { sha } from "../server/corpus.ts";
 
 const [controlPath, mirrorPath, reportPath] = process.argv.slice(2);
@@ -17,13 +17,16 @@ const control = JSON.parse(await readFile(controlPath, "utf8"));
 const root = resolve(mirrorPath),
   output = resolve(reportPath);
 const originals = [];
-const libraryRoot = `${LEGACY_WORK_FOLDER_PATH}/`;
+const folderId = process.env.CAHIER_CORPUS_FOLDER_ID || "";
+const folderPath = process.env.CAHIER_CORPUS_FOLDER_PATH?.trim() || "";
+assert.match(folderId, /^[a-f0-9]{32}$/, "CAHIER_CORPUS_FOLDER_ID requis");
+assert.ok(isCorpusRoot(folderPath), "CAHIER_CORPUS_FOLDER_PATH requis");
+const libraryRoot = folderPath === "/" ? "/" : `${folderPath}/`;
 for (const d of control.downloaded_library_files) {
   assert.deepEqual(d.metadata_before, d.metadata_after);
   const m = d.metadata_after;
-  const path = m.path.startsWith(libraryRoot)
-    ? m.path.slice(libraryRoot.length)
-    : m.path;
+  assert.ok(m.path.startsWith(libraryRoot));
+  const path = m.path.slice(libraryRoot.length);
   const local = resolve(root, path);
   assert.ok(!relative(root, local).startsWith(".."));
   const bytes = await readFile(local);
@@ -45,7 +48,7 @@ for (const d of control.downloaded_library_files) {
 }
 const manifest = {
   schema_version: 3,
-  folder: { id: CORPUS_FOLDER, path: LEGACY_WORK_FOLDER_PATH },
+  folder: { id: folderId, path: folderPath },
   complete: true,
   files: originals.map((o) => o.metadata),
 };
@@ -63,7 +66,7 @@ let browser;
 try {
   const base = String(await mf.ready);
   const ns = await mf.getDurableObjectNamespace("ARCHIVE");
-  const stub = ns.get(ns.idFromName("lettre-maria"));
+  const stub = ns.get(ns.idFromName("cahier-de-corpus"));
   const started = await stub.corpusOperation("begin", {
     url: "https://fixtures.example.test/manifest",
   });
@@ -137,14 +140,14 @@ try {
         fullPage: true,
       });
       await frame
-        .locator('a[data-maria-path$="bilan_RPA14_COMP_DIFF_13.md"]')
+        .locator('a[data-cahier-path$="bilan_RPA14_COMP_DIFF_13.md"]')
         .click();
       await expect(page.locator("article.markdown")).toBeVisible();
       await page.goto(
         base + "#/corpus?path=" + encodeURIComponent(f.metadata.path),
       );
       await frame
-        .locator('a[data-maria-path$="protocole_COMP_DIFF_RPA14_13.json"]')
+        .locator('a[data-cahier-path$="protocole_COMP_DIFF_RPA14_13.json"]')
         .click();
       await expect(
         page.getByText("Pièce présente dans une archive :"),

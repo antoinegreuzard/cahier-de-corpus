@@ -1,5 +1,6 @@
 import { timingSafeEqual } from "node:crypto";
 import { z } from "zod";
+import { corpusLinkRoots } from "../../shared/corpus.ts";
 import {
   pagePaths,
   pageViews,
@@ -15,6 +16,7 @@ import type {
 } from "../../shared/types.ts";
 import { MAX_FILE_SIZE } from "../archive.ts";
 import { boundedBody } from "../corpus-reader.ts";
+import { configuredCorpusFileLimit } from "../corpus-limits.ts";
 import {
   CORPUS_MANIFEST_LIMIT,
   CorpusError,
@@ -108,20 +110,15 @@ function sameSecret(a: string, b: string) {
   );
 }
 
-function configuredFileLimit(value?: string) {
-  if (value === undefined) return undefined;
-  const bytes = Number(value);
-  if (!/^\d+$/.test(value) || !Number.isSafeInteger(bytes) || bytes <= 0)
-    throw new Error("CAHIER_CORPUS_STORAGE_LIMIT_INVALID");
-  return bytes;
-}
-
 export type PortableRuntimeOptions = {
   db: SqlDatabase;
   blobs: PortableBlobStore;
   source: PortableSource;
   adminToken: string;
   readerToken: string;
+  previousNamespace?: string;
+  previousImportOrigin?: string;
+  linkRoots?: string;
   publicOrigin: string;
   ingestToken?: string;
   storageLimit?: string;
@@ -153,6 +150,9 @@ export async function createPortableRuntime(
     publicOrigin,
     adminToken,
     readerToken,
+    previousNamespace,
+    previousImportOrigin,
+    linkRoots: rootConfig,
     ingestToken,
     storageLimit,
     wakeJob,
@@ -167,20 +167,22 @@ export async function createPortableRuntime(
   )
     throw new Error("CAHIER_INGEST_TOKEN_REQUIRED");
   const corpus = portableCorpus(db, blobs, source, {
-    fileLimit: configuredFileLimit(storageLimit),
+    fileLimit: configuredCorpusFileLimit(storageLimit),
     clock,
   });
-  const notes = createPortableNotes(db, blobs);
+  const notes = createPortableNotes(db, blobs, previousImportOrigin);
   await initialize(async () => {
     await initializePortableSchema(db);
     await corpus.initialize();
     await notes.initialize();
   });
-  const reading = portableReading(db, corpus);
+  const linkRoots = corpusLinkRoots(rootConfig);
+  const reading = portableReading(db, corpus, linkRoots);
   const auth = createPortableAuth(db, {
     adminToken,
     readerToken,
     publicOrigin,
+    previousNamespace,
     clock,
   });
 
@@ -271,7 +273,12 @@ export async function createPortableRuntime(
       libraryLastSync: active?.published_at || null,
       librarySyncFailed: active?.stage === "failed",
       librarySync: {
-        method: source.kind === "directory" ? "folder" : "manual",
+        method:
+          source.kind === "directory"
+            ? "folder"
+            : external
+              ? "collector"
+              : "source",
         lastCompletedAt: active?.published_at || null,
         active: null,
         lastAttempt: null,
@@ -436,11 +443,16 @@ export async function createPortableRuntime(
         version === null || (Number.isSafeInteger(version) && version > 0),
         "INVALID_DOCUMENT_VERSION",
       );
-      const detail = await notes.document(document[1], version);
+      const detail = await notes.document(
+        document[1],
+        version,
+        searchParams.get("metadata") === "1",
+      );
       requireCorpus(detail, "DOCUMENT_NOT_FOUND");
-      return searchParams.get("metadata") === "1"
-        ? { ...detail, body: "" }
-        : detail;
+      return {
+        ...detail,
+        ...(linkRoots.length ? { linkRoots } : {}),
+      };
     }
     return json({ error: "Route introuvable." }, 404);
   }

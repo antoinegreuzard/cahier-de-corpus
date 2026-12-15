@@ -8,8 +8,7 @@ import {
 import { localDate, localParts, nextPublication } from "./schedule.ts";
 import { fold, fileFormat, type SearchOptions } from "../shared/search.ts";
 import {
-  CORPUS_FOLDER,
-  LEGACY_WORK_FOLDER_PATH,
+  isCorpusRoot,
   isRootArchive,
   type CorpusFile,
   type CorpusEntry,
@@ -60,23 +59,32 @@ function uniqueFiles(files: CorpusFile[]) {
   return files;
 }
 
-export function parseCorpusManifest(raw: unknown, folderId = CORPUS_FOLDER) {
+export function parseCorpusManifest(
+  raw: unknown,
+  folderId?: string,
+  folderPath?: string,
+) {
   const result = z
     .object({
       schema_version: z.literal(3),
       folder: z.object({
-        id: z.literal(folderId),
-        path: z.literal(LEGACY_WORK_FOLDER_PATH),
+        id: z.string().regex(/^[a-f0-9]{32}$/),
+        path: z.string().refine(isCorpusRoot),
       }),
       complete: z.literal(true),
       files: z.array(fileSchema).min(1).max(20000),
     })
     .safeParse(raw);
   requireCorpus(result.success, "INVALID_CORPUS_MANIFEST");
+  requireCorpus(
+    (!folderId || result.data.folder.id === folderId) &&
+      (!folderPath || result.data.folder.path === folderPath),
+    "INVALID_CORPUS_MANIFEST",
+  );
   return { ...result.data, files: uniqueFiles(result.data.files) };
 }
-function siteManifest(raw: unknown, folderId: string) {
-  const manifest = parseCorpusManifest(raw, folderId);
+function siteManifest(raw: unknown, folderId?: string, folderPath?: string) {
+  const manifest = parseCorpusManifest(raw, folderId, folderPath);
   return {
     ...manifest,
     files: manifest.files.filter((f) => !isRootArchive(f.path)),
@@ -129,13 +137,25 @@ type Run = {
 const fingerprint = (f: CorpusFile) => sha(JSON.stringify(f));
 export function createCorpus(
   store: Store,
-  source: string | { sourceId: string } = CORPUS_FOLDER,
+  source?: string | { sourceId: string },
+  options: { folderPath?: string; linkRoots?: readonly string[] } = {},
 ) {
   const db = store.db;
-  const legacy = typeof source === "string";
-  const parseManifest = legacy
-    ? (raw: unknown) => siteManifest(raw, source)
-    : (raw: unknown) => sourceManifest(raw, source.sourceId);
+  const legacy = typeof source !== "object";
+  const parseManifest =
+    typeof source === "object"
+      ? (raw: unknown) => sourceManifest(raw, source.sourceId)
+      : (raw: unknown) => siteManifest(raw, source, options.folderPath);
+  const rootsSetting = "corpusLinkRoots";
+  const savedLinkRoots = () =>
+    JSON.parse(store.getSetting(rootsSetting) || "[]") as string[];
+  const linkRoots = (): readonly string[] => [
+    ...new Set([
+      ...(options.linkRoots || []),
+      ...(options.folderPath ? [options.folderPath] : []),
+      ...savedLinkRoots(),
+    ]),
+  ];
   const visible = (path: string) => !legacy || !isRootArchive(path);
   const canReuse = (file: CorpusFile) =>
     Boolean(file.modifiedAt || (!legacy && file.revision));
@@ -191,13 +211,27 @@ export function createCorpus(
   function begin(raw: unknown, now = new Date()) {
     const m = parseManifest(raw),
       digest = sha(JSON.stringify(m));
+    const rememberRoot = () => {
+      if (!("folder" in m) || options.folderPath) return;
+      const saved = savedLinkRoots();
+      if (!saved.includes(m.folder.path))
+        store.setSetting(
+          rootsSetting,
+          JSON.stringify([...saved, m.folder.path]),
+        );
+    };
     const base = head(),
       id = sha(JSON.stringify([base, digest]));
-    if (base && run(base).manifest_hash === digest && m.files.every(canReuse))
+    if (base && run(base).manifest_hash === digest && m.files.every(canReuse)) {
+      rememberRoot();
       return status(base);
-    if (db.prepare("SELECT id FROM corpus_runs WHERE id=?").get(id))
+    }
+    if (db.prepare("SELECT id FROM corpus_runs WHERE id=?").get(id)) {
+      rememberRoot();
       return status(id);
+    }
     db.transaction(() => {
+      rememberRoot();
       db.prepare(
         "INSERT INTO corpus_runs(id,base,manifest_hash,state,created_at) VALUES (?,?,?,'staging',?)",
       ).run(id, base, digest, now.toISOString());
@@ -648,6 +682,7 @@ export function createCorpus(
   }
   return {
     visible,
+    linkRoots,
     begin,
     status,
     expected,

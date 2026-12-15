@@ -451,4 +451,24 @@ test("administration distinguishes a scheduled budget pause from a manual pause"
     .getByRole("button", { name: "Reprendre l’indexation", exact: true })
     .click();
   await expect.poll(() => mutations).toEqual([{ action: "enable" }]);
+  await fixtures([
+    {
+      path: "/api/search-index",
+      json: {
+        ...index,
+        mode: "ingest",
+        complete: true,
+        paused: "",
+        limits: { fileBytes: 262144 },
+      },
+    },
+  ]);
+  await page.reload();
+  await expect(
+    page.getByText("Traitement terminé", { exact: true }),
+  ).toBeVisible();
+  await expect(page.locator(".index-budget")).toHaveCount(0);
+  await expect(page.locator(".index-admin .maintenance-actions")).toHaveCount(
+    0,
+  );
 });

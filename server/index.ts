@@ -12,6 +12,7 @@ import {
 import { isAbsolute, relative, resolve, join, sep } from "node:path";
 import { randomBytes } from "node:crypto";
 import { openStore } from "./store.ts";
+import { archiveDatabasePath } from "./archive-database.ts";
 import { createApp } from "./app.ts";
 import { accountLoginConfig } from "./account-login.ts";
 import { tick } from "./schedule.ts";
@@ -22,6 +23,7 @@ import { hasConfiguredCorpus } from "./source-sync.ts";
 import { sqliteSessions } from "./sqlite-sessions.ts";
 
 const dataDir = resolve(process.env.DATA_DIR || ".local");
+const archiveFile = archiveDatabasePath(dataDir);
 const source = configuredCorpusSource();
 const configuredEngine = process.env.CAHIER_DATABASE_ENGINE || "sqlite";
 const engine =
@@ -34,7 +36,7 @@ const portableRuntime =
   engine !== "sqlite" || process.env.CAHIER_RUNTIME === "portable";
 if (portableRuntime && !source)
   throw new Error("Une source de corpus est requise pour le profil portable.");
-if (portableRuntime && existsSync(join(dataDir, "maria.sqlite")))
+if (portableRuntime && existsSync(archiveFile))
   throw new Error(
     "Le profil portable requiert un répertoire de données distinct de l’installation historique.",
   );
@@ -105,7 +107,7 @@ if (portableRuntime && source) {
     void runtime.stop();
   });
 } else {
-  const store = openStore(join(dataDir, "maria.sqlite"));
+  const store = openStore(archiveFile);
   if (!source && hasConfiguredCorpus(store))
     throw new Error(
       "Rétablir la configuration de la source du corpus de cette instance.",
@@ -121,6 +123,7 @@ if (portableRuntime && source) {
     privateMode: Boolean(portable) || process.env.PRIVATE_MODE !== "false",
     libraryConfigured: Boolean(process.env.LIBRARY_DIR),
     secureCookies: process.env.SECURE_COOKIES === "true",
+    previousNamespace: process.env.CAHIER_PREVIOUS_NAMESPACE,
     publicOrigin: process.env.PUBLIC_APP_ORIGIN,
     accountLogin,
     corpusAccess: portable?.access,

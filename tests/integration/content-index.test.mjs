@@ -283,6 +283,26 @@ test("partial large texts, daily and storage budgets stop safely and resume with
   assert.equal(full.status().paused, "storage-budget");
   assert.equal(full.next(), null);
 });
+test("instance index limits govern storage and daily indexing", async (t) => {
+  const { store, access } = setup(t);
+  await access.publish([["a.txt", "Texte de contrôle"]]);
+  const limits = {
+    ...INDEX_LIMITS,
+    textBytes: 2,
+    dailyReads: 300,
+    dailyWrites: 200,
+  };
+  const reading = contentIndex(store, access, undefined, { limits });
+  reading.configure(true);
+  assert.equal((await reading.step()).paused, "storage-budget");
+  const saved = JSON.parse(store.getSetting("readingIndex"));
+  saved.reads = limits.dailyReads;
+  saved.paused = "";
+  store.setSetting("readingIndex", JSON.stringify(saved));
+  const restarted = contentIndex(store, access, undefined, { limits });
+  assert.equal((await restarted.step()).paused, "daily-budget");
+  assert.equal(restarted.status().indexed, 0);
+});
 test("missing blobs, concurrent batches and index errors leave a resumable checkpoint", async (t) => {
   const { store, access, reading } = setup(t);
   await access.publish([["a.md", "hello"]]);
@@ -514,7 +534,7 @@ test("identical bytes in HTML and text retain their own parsing and searchable f
 test("references do not describe later additions as removals and preserve explicit snapshots and ZIP members", async (t) => {
   const { access, reading } = setup(t);
   reading.configure(true);
-  const body = "[future](future.txt) [racine](/Lettre%20Maria/)";
+  const body = "[future](future.txt) [racine](/Corpus/)";
   const first = await access.publish([["audit.md", body]]);
   await reading.step();
   const second = await access.publish([

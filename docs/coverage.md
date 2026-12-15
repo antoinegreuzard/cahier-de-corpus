@@ -43,6 +43,6 @@ Les tests du rapport vérifient notamment qu’un fichier TypeScript ou TSX jama
 
 La collecte utilise exclusivement des données fictives et des clés temporaires. La commande retire les jetons et secrets hérités de l’environnement avant de lancer les tests. Aucun accès au corpus de production ni appel de déploiement n’est nécessaire.
 
-Les cartes de sources Next sont activées seulement avec `MARIA_COVERAGE=true` ; cette option est refusée sur Vercel. Les scripts de compilation ne sont pas comptés comme exécution des composants qu’ils compilent. Playwright termine les serveurs avec `SIGTERM` pour permettre l’écriture des mesures et la fermeture de Miniflare.
+Les cartes de sources Next sont activées seulement avec `CAHIER_COVERAGE=true` ; cette option est refusée sur Vercel. Les scripts de compilation ne sont pas comptés comme exécution des composants qu’ils compilent. Playwright termine les serveurs avec `SIGTERM` pour permettre l’écriture des mesures et la fermeture de Miniflare.
 
 Le Worker instrumenté est construit séparément dans `.local/coverage-worker/` et ses compteurs sont récupérés par son inspecteur local. Aucun endpoint de couverture n’est ajouté à l’application. Le Worker ordinaire est aussi testé, et `.local/worker-bundle/index.js` reste le seul bundle envoyé aux aperçus. La construction vérifie qu’il ne contient pas les compteurs d’instrumentation. Les constructions de production et d’aperçu restent sans instrumentation.

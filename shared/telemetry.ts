@@ -1,4 +1,4 @@
-export const PUBLIC_ORIGIN = process.env.NEXT_PUBLIC_MARIA_APP_ORIGIN || "";
+export const PUBLIC_ORIGIN = process.env.NEXT_PUBLIC_CAHIER_APP_ORIGIN || "";
 // Allowlist coarse routes; never send document IDs, paths, searches or fragments.
 export function telemetryUrl(
   value: string,

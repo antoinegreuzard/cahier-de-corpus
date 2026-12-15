@@ -220,7 +220,7 @@ test("the portable reader protects and navigates versioned originals, archives a
         assert.match(html, /data:image\/png;base64/);
         assert.doesNotMatch(html, /<iframe/);
         if (member) assert.match(html, /href="#photo"/);
-        else assert.match(html, /data-maria-path="Sources\/récit-2.md"/);
+        else assert.match(html, /data-cahier-path="Sources\/récit-2.md"/);
       }
       const download = await file(atlas, { mode: "download" });
       assert.match(download.headers.get("content-disposition"), /^attachment/);

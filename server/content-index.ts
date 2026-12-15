@@ -8,19 +8,16 @@ import {
   type IndexStatus,
   type Relations,
 } from "../shared/search.ts";
-import { CORPUS_DATABASE_BUDGET } from "./corpus-retention.ts";
+import { CORPUS_DATABASE_BUDGET, INDEX_LIMITS } from "./corpus-limits.ts";
 import {
   DOCUMENT_LINK_LIMIT,
   extractLinks,
   resolveDocumentLink,
 } from "./document-links.ts";
 
-export const INDEX_LIMITS = {
-  fileBytes: 256 * 1024,
-  textBytes: 384 * 1024 * 1024,
-  dailyReads: 100000,
-  dailyWrites: 20000,
-};
+export { INDEX_LIMITS };
+const dailyThreshold = (limit: number, reserve: number) =>
+  limit - Math.min(reserve, Math.floor(limit / 2));
 const eligible = (path: string) =>
   /\.(md|markdown|txt|csv|json|jsonl|html|htm)$/i.test(path);
 const html = (path: string) => /\.html?$/i.test(path);
@@ -47,6 +44,7 @@ export function contentIndex(
   store: Store,
   access: CorpusAccess,
   databaseBytes = () => 0,
+  { limits = INDEX_LIMITS, databaseLimit = CORPUS_DATABASE_BUDGET } = {},
 ) {
   const db = store.db;
   db.exec(`CREATE TABLE IF NOT EXISTS reading_content (id INTEGER PRIMARY KEY, sha TEXT NOT NULL, kind INTEGER NOT NULL, bytes INTEGER NOT NULL, partial INTEGER NOT NULL, links TEXT NOT NULL, UNIQUE(sha,kind));
@@ -80,6 +78,7 @@ export function contentIndex(
     };
   const status = (): IndexStatus => ({
     enabled: state.enabled,
+    mode: "background",
     snapshot: state.snapshot,
     cursor: state.cursor,
     total: state.total,
@@ -90,7 +89,7 @@ export function contentIndex(
     day: state.day,
     reads: state.reads,
     writes: state.writes,
-    limits: INDEX_LIMITS,
+    limits,
     snapshotCurrent:
       !!state.snapshot &&
       state.snapshot === store.getSetting("corpusPublished"),
@@ -127,8 +126,8 @@ export function contentIndex(
         if (state.paused === "daily-budget") state.paused = "";
       }
       if (
-        state.reads >= INDEX_LIMITS.dailyReads - 15000 ||
-        state.writes >= INDEX_LIMITS.dailyWrites - 1500
+        state.reads >= dailyThreshold(limits.dailyReads, 15000) ||
+        state.writes >= dailyThreshold(limits.dailyWrites, 1500)
       ) {
         state.paused = "daily-budget";
         return status();
@@ -211,9 +210,9 @@ export function contentIndex(
         const measured = metrics();
         if (
           state.reads + measured.reads - before.reads >=
-            INDEX_LIMITS.dailyReads - 1000 ||
+            dailyThreshold(limits.dailyReads, 1000) ||
           state.writes + measured.writes - before.writes >=
-            INDEX_LIMITS.dailyWrites - 1000
+            dailyThreshold(limits.dailyWrites, 1000)
         ) {
           state.paused = "daily-budget";
           break;
@@ -240,11 +239,10 @@ export function contentIndex(
           state.cursor++;
           continue;
         }
-        const length = Math.min(file.bytes, INDEX_LIMITS.fileBytes);
+        const length = Math.min(file.bytes, limits.fileBytes);
         if (
-          state.bytes + length > INDEX_LIMITS.textBytes ||
-          databaseBytes() + length * 5 + 8 * 1024 * 1024 >=
-            CORPUS_DATABASE_BUDGET
+          state.bytes + length > limits.textBytes ||
+          databaseBytes() + length * 5 + 8 * 1024 * 1024 >= databaseLimit
         ) {
           state.paused = "storage-budget";
           break;
@@ -388,8 +386,9 @@ export function contentIndex(
         file &&
         relationCache.rows.get(file.sha256 + ":" + Number(html(file.path)));
     const outgoing: Relations["outgoing"] = [];
+    const roots = access.corpus.linkRoots();
     for (const href of row?.links || []) {
-      const target = resolveDocumentLink(path, href);
+      const target = resolveDocumentLink(path, href, roots);
       if (
         !target ||
         (target.path === path &&
@@ -462,7 +461,7 @@ export function contentIndex(
         relationCache.rows
           .get(source.sha256 + ":" + Number(html(source.path)))
           ?.links.some((h) => {
-            const ref = resolveDocumentLink(source.path, h);
+            const ref = resolveDocumentLink(source.path, h, roots);
             return (
               ref?.path === path &&
               (!ref.snapshot || ref.snapshot === index.snapshot)

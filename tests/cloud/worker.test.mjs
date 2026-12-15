@@ -7,7 +7,7 @@ import { createCloud, inspectArchive } from "../helpers/cloud.mjs";
 import { dueDate } from "../../server/schedule.ts";
 
 test("Cloudflare OAuth: provider configuration and pending logins survive a complete runtime restart", async (t) => {
-  const persistence = await mkdtemp(join(tmpdir(), "maria-cloud-oauth-"));
+  const persistence = await mkdtemp(join(tmpdir(), "cahier-cloud-oauth-"));
   const oauth = {
     OAUTH_ADMIN_EMAIL: "admin@example.test",
     GITHUB_CLIENT_ID: "test-client",
@@ -57,7 +57,7 @@ test("Cloudflare OAuth: provider configuration and pending logins survive a comp
 });
 
 test("Cloudflare runtime: private routes, assets, chunked files, persistent sessions and publication", async (t) => {
-  const persistence = await mkdtemp(join(tmpdir(), "maria-cloud-"));
+  const persistence = await mkdtemp(join(tmpdir(), "cahier-cloud-"));
   let { mf, admin, reader } = createCloud({ persistence });
   t.after(async () => {
     await mf.dispose();
@@ -186,7 +186,7 @@ test("Cloudflare runtime: private routes, assets, chunked files, persistent sess
         "UPDATE settings SET value='2020-01-01' WHERE key='lastDailyDate'",
       );
       const ns = await mf.getDurableObjectNamespace("ARCHIVE");
-      const stub = ns.get(ns.idFromName("lettre-maria"));
+      const stub = ns.get(ns.idFromName("cahier-de-corpus"));
       const publication = await stub.publishDue();
       assert.equal(publication.date, dueDate(new Date()));
       assert.equal(await stub.publishDue(), null);

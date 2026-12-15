@@ -5,8 +5,17 @@ import {
   timingSafeEqual,
 } from "node:crypto";
 import { z } from "zod";
-import type { ReaderGrant } from "../../shared/reader-access.ts";
+import {
+  isReaderKey,
+  READER_KEY_PREFIX,
+  type ReaderGrant,
+} from "../../shared/reader-access.ts";
 import type { Role } from "../../shared/types.ts";
+import {
+  SESSION_COOKIE_NAME,
+  sessionCookieNames,
+  sessionCookieValues,
+} from "../../shared/session-cookie.ts";
 import { CorpusError } from "../corpus.ts";
 import type { SqlDatabase, SqlExecutor } from "../portable-db/database.ts";
 import { lockedSetting } from "./schema.ts";
@@ -24,13 +33,6 @@ const grantInput = z
 
 const digest = (value: string) => createHash("sha256").update(value).digest();
 const hash = (value: string) => digest(value).toString("hex");
-
-function sessionCookie(request: Request) {
-  for (const cookie of request.headers.get("cookie")?.split(";") ?? []) {
-    const value = /^maria_session=([a-f0-9]{64})$/.exec(cookie.trim());
-    if (value) return value[1];
-  }
-}
 
 function response(
   data: unknown,
@@ -105,6 +107,7 @@ export function createPortableAuth(
     adminToken: string;
     readerToken: string;
     publicOrigin: string;
+    previousNamespace?: string;
     clock?: () => Date;
   },
 ) {
@@ -112,6 +115,7 @@ export function createPortableAuth(
     adminToken,
     readerToken,
     publicOrigin,
+    previousNamespace,
     clock = () => new Date(),
   } = options;
   if (
@@ -133,13 +137,18 @@ export function createPortableAuth(
   const epoch = hash(JSON.stringify([adminToken, readerToken]));
   const admin = digest(adminToken);
   const reader = digest(readerToken);
+  const cookieNames = sessionCookieNames(previousNamespace);
+  const presentedSessions = (request: Request) =>
+    sessionCookieValues(request.headers.get("cookie"), cookieNames).filter(
+      (id) => /^[a-f0-9]{64}$/.test(id),
+    );
   const startRate =
     db.dialect === "mariadb"
       ? "INSERT IGNORE INTO cahier_rate(bucket,hits,expires_at) VALUES (?,0,?)"
       : "INSERT INTO cahier_rate(bucket,hits,expires_at) VALUES (?,0,?) ON CONFLICT(bucket) DO NOTHING";
 
-  function cookie(id: string, age: number) {
-    return `maria_session=${id}; Path=/; HttpOnly; SameSite=Strict; Max-Age=${age}${secure}`;
+  function cookie(id: string, age: number, name = SESSION_COOKIE_NAME) {
+    return `${name}=${id}; Path=/; HttpOnly; SameSite=Strict; Max-Age=${age}${secure}`;
   }
 
   function mutationAllowed(request: Request) {
@@ -154,7 +163,7 @@ export function createPortableAuth(
     const bearer =
       authorization && /^Bearer ([^\r\n]{1,512})$/i.exec(authorization);
     if (bearer && timingSafeEqual(digest(bearer[1]), admin)) return "admin";
-    const session = sessionCookie(request);
+    const [session] = presentedSessions(request);
     if (!session) return null;
     const row = (
       await db.query<{ role: string }>(
@@ -174,8 +183,7 @@ export function createPortableAuth(
     sessionRole: Role,
     grantId: string | null = null,
   ) {
-    const previous = sessionCookie(request);
-    if (previous)
+    for (const previous of presentedSessions(request))
       await tx.execute("DELETE FROM cahier_sessions WHERE id=?", [
         hash(previous),
       ]);
@@ -225,7 +233,7 @@ export function createPortableAuth(
         { "Retry-After": "60" },
       );
     if (active && Number(active.hits) >= failedLimit) return limited();
-    if (!adminOnly && value && /^lm_read_[A-Za-z0-9_-]{43}$/.test(value)) {
+    if (!adminOnly && isReaderKey(value)) {
       const session = await db.transaction(async (tx) => {
         const keyHash = hash(value);
         await tx.execute(
@@ -261,14 +269,14 @@ export function createPortableAuth(
   async function logout(request: Request) {
     if (!mutationAllowed(request))
       return response({ error: "Origine refusée." }, 403);
-    const session = sessionCookie(request);
-    if (session)
+    for (const session of presentedSessions(request))
       await db.execute("DELETE FROM cahier_sessions WHERE id=?", [
         hash(session),
       ]);
-    return response({ authenticated: false }, 200, {
-      "Set-Cookie": cookie("", 0),
-    });
+    const result = response({ authenticated: false });
+    for (const name of cookieNames)
+      result.headers.append("Set-Cookie", cookie("", 0, name));
+    return result;
   }
 
   async function readers() {
@@ -293,7 +301,7 @@ export function createPortableAuth(
       last_used_at: null,
       revoked_at: null,
     };
-    const key = `lm_read_${randomBytes(32).toString("base64url")}`;
+    const key = `${READER_KEY_PREFIX}${randomBytes(32).toString("base64url")}`;
     await db.transaction(async (tx) => {
       await lockedSetting(tx, "schemaVersion");
       const active = (

@@ -67,7 +67,11 @@ function SyncConnection({
             ? "Réception depuis Work"
             : sync.method === "folder"
               ? "Dossier source configuré"
-              : "Imports manuels"}
+              : sync.method === "collector"
+                ? "Réception depuis un collecteur"
+                : sync.method === "source"
+                  ? "Source configurée"
+                  : "Imports manuels"}
         </strong>
         <p>
           {sync.lastCompletedAt
@@ -86,12 +90,12 @@ function SyncConnection({
           <p role="status">
             {failureMessages[sync.lastAttempt.code || ""] ||
               "Le dernier essai de réception a échoué."}{" "}
-            Consultez le compte rendu Work.
+            Consultez le compte rendu de la synchronisation.
           </p>
         ) : interrupted ? (
           <p role="status">
             Le dernier essai de réception n’a pas abouti. Consultez le compte
-            rendu Work avant de reprendre.
+            rendu de la synchronisation avant de reprendre.
           </p>
         ) : (
           sync.lastAttempt?.operation === "begin" && (
@@ -197,7 +201,7 @@ function CorpusSyncPanel({
   const job = status?.job;
   const message =
     job?.error === "CORPUS_STORAGE_BUDGET_REACHED"
-      ? "Le budget de stockage bloque la réception du lot."
+      ? "La capacité de stockage de cette installation bloque la réception du lot."
       : job?.error === "CORPUS_RETENTION_RETRY_REQUIRED"
         ? "Le nettoyage libère de la place avant la reprise."
         : job && corpusSyncMessages[job.state];

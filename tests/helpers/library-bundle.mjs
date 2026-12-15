@@ -1,7 +1,10 @@
 import { createHash } from "node:crypto";
 import { crc32, deflateRawSync } from "node:zlib";
 import { sourceKey, sourceUrl } from "../../scripts/library-sync/scope.ts";
-import { CORPUS_FOLDER } from "../../shared/corpus.ts";
+import {
+  DEMO_CORPUS_FOLDER_ID,
+  DEMO_CORPUS_FOLDER_PATH,
+} from "../../shared/corpus.ts";
 
 export const SCOPE = [
   {
@@ -45,14 +48,14 @@ export function fixture(
   const manifest = {
     schema_version: 2,
     folder: {
-      id: CORPUS_FOLDER,
-      name: "Lettre Maria",
-      path: "/Lettre Maria",
+      id: DEMO_CORPUS_FOLDER_ID,
+      name: DEMO_CORPUS_FOLDER_PATH.slice(1),
+      path: DEMO_CORPUS_FOLDER_PATH,
     },
     files: SCOPE.map((s, i) => {
       const metadata = {
         name: s.filename,
-        path: `/Lettre Maria/${s.filename}`,
+        path: `${DEMO_CORPUS_FOLDER_PATH}/${s.filename}`,
         library_file_id: s.libraryId,
         file_id: `file_transport_${i}`,
         version_id: revision,

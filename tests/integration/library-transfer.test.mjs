@@ -11,9 +11,10 @@ import {
 } from "../../server/library-transfer.ts";
 import { downloadWorkFile } from "../../server/work-file.ts";
 import { fixture, zipEntries, SCOPE } from "../helpers/library-bundle.mjs";
-import { CORPUS_FOLDER } from "../../shared/corpus.ts";
+import { DEMO_CORPUS_FOLDER_ID } from "../../shared/corpus.ts";
 
-const readLibraryBundle = (buffer) => readBundle(buffer, CORPUS_FOLDER, SCOPE);
+const readLibraryBundle = (buffer) =>
+  readBundle(buffer, DEMO_CORPUS_FOLDER_ID, SCOPE);
 const libraryTransfer = (store) => createTransfer(store, SCOPE);
 
 function setup(t) {
@@ -82,6 +83,28 @@ test("Work bundle: exact original bytes and all four source identities are check
     mutate(invalid);
     await assert.rejects(readLibraryBundle(invalid.zip()));
   }
+});
+
+test("Work bundle accepts the installed folder path and checks every identity within it", async () => {
+  const f = fixture();
+  const root = "/Collections/Fonds d’essai";
+  f.manifest.folder.path = root;
+  f.manifest.folder.name = "Fonds d’essai";
+  for (const file of f.manifest.files) {
+    file.metadata_before.path = `${root}/${file.expected_name}`;
+    file.metadata_after.path = file.metadata_before.path;
+  }
+  const bundle = await readBundle(f.zip(), DEMO_CORPUS_FOLDER_ID, SCOPE, root);
+  assert.equal(bundle.files.length, SCOPE.length);
+  await assert.rejects(
+    readBundle(f.zip(), DEMO_CORPUS_FOLDER_ID, SCOPE, "/Autre"),
+    /INVALID_LIBRARY_MANIFEST/,
+  );
+  f.manifest.files[0].metadata_before.path = `/Autre/${f.manifest.files[0].expected_name}`;
+  await assert.rejects(
+    readBundle(f.zip(), DEMO_CORPUS_FOLDER_ID, SCOPE, root),
+    /LIBRARY_IDENTITY_MISMATCH/,
+  );
 });
 test("Work transfer: preview is read-only; import and durable receipt are atomic and idempotent", async (t) => {
   const { s, transfer } = setup(t);
@@ -158,7 +181,7 @@ test("Work transfer: changed site invalidates preview; missing identities and co
   );
 });
 test("Work transfer: restart retains receipts and a registry failure rolls the whole import back", async (t) => {
-  const dir = mkdtempSync(join(tmpdir(), "maria-transfer-"));
+  const dir = mkdtempSync(join(tmpdir(), "cahier-transfer-"));
   t.after(() => rmSync(dir, { recursive: true, force: true }));
   let s = openStore(join(dir, "state.sqlite"));
   s.import(fixture("1").records);

@@ -336,6 +336,79 @@ test("archive reads use the retained original when an identical copy was pruned"
   );
 });
 
+test("historical HTML uses an available copy of a retained resource", async (t) => {
+  const db = openLocalSqlite();
+  t.after(() => db.close());
+  const blobs = fixture();
+  const image = Buffer.from([137, 80, 78, 71]);
+  const replacement = Buffer.from([137, 80, 78, 72]);
+  const atlas = Buffer.from('<main><img src="figure-a.png"></main>');
+  const entries = new Map([
+    ["atlas.html", { body: atlas, revision: "1", mime: "text/html" }],
+    ["figure-a.png", { body: image, revision: "1", mime: "image/png" }],
+    ["figure-z.png", { body: image, revision: "1", mime: "image/png" }],
+  ]);
+  let now = start;
+  const corpus = portableCorpus(
+    db,
+    blobs,
+    {
+      kind: "google-drive",
+      identity: "portable-retention-html-resources",
+      async inventory() {
+        return [...entries].map(([path, { body, revision, mime }]) => ({
+          id: path,
+          path,
+          revision,
+          mime,
+          bytes: body.length,
+          modifiedAt: null,
+        }));
+      },
+      async open({ id }) {
+        return new Response(entries.get(id).body).body;
+      },
+    },
+    { fileLimit: atlas.length + image.length * 3, clock: () => now },
+  );
+  await initializePortableSchema(db);
+  await corpus.initialize();
+  async function publish(files) {
+    const snapshot = await corpus.queue(now);
+    for (let step = 0; step <= files; step++)
+      assert.equal(await corpus.tick(now), true);
+    assert.equal(await corpus.tick(now), false);
+    await corpus.publish(now, snapshot);
+    return snapshot;
+  }
+  const snapshot = await publish(3);
+  const [retained, pruned] = (await corpus.rows(snapshot)).filter(({ path }) =>
+    path.endsWith(".png"),
+  );
+  assert.equal(retained.content_hash, pruned.content_hash);
+  now = new Date(start.getTime() + 1000);
+  entries.set(pruned.path, {
+    body: replacement,
+    revision: "2",
+    mime: "image/png",
+  });
+  await publish(1);
+  await corpus.storage.reserve("originals/pressure", 1, now);
+  assert.equal(blobs.data.has(pruned.storage_key), false);
+  assert.equal(blobs.data.has(retained.storage_key), true);
+  const preview = await portableReading(db, corpus).file(
+    new Request("https://example.test/", {
+      headers: { "sec-fetch-dest": "iframe", "sec-fetch-site": "same-origin" },
+    }),
+    new URLSearchParams({ path: "atlas.html", mode: "html", snapshot }),
+  );
+  assert.ok(
+    (await preview.text()).includes(
+      `data:image/png;base64,${image.toString("base64")}`,
+    ),
+  );
+});
+
 test("abandoned collector fragments and reservations are reclaimable across restarts without freeing unconfirmed deletions", async (t) => {
   const db = openLocalSqlite();
   t.after(() => db.close());

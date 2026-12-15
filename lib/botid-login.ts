@@ -11,8 +11,8 @@ export function botIdLogin(request: Request, path: LoginPath) {
     {
       enabled:
         process.env.CAHIER_FRONTEND !== "cloudflare" &&
-        process.env.MARIA_BOTID_ENABLED === "true",
-      secret: process.env.MARIA_BOTID_SECRET,
+        process.env.CAHIER_BOTID_ENABLED === "true",
+      secret: process.env.CAHIER_BOTID_SECRET,
       backend: configuredBackendOrigin,
       origin: process.env.PUBLIC_APP_ORIGIN,
     },

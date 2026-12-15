@@ -67,7 +67,7 @@ const legacyRecord = (id) => ({
   creator: { login: "vercel[bot]" },
 });
 const legacyStatus = {
-  environment_url: "https://lettre-maria-ejiqgg8um-fixture-team.vercel.app",
+  environment_url: "https://cahier-de-corpus-ejiqgg8um-fixture-team.vercel.app",
 };
 
 test("legacy Vercel Preview is retired only after all PRs close, with paginated ownership evidence and idempotent cleanup", async () => {
@@ -80,7 +80,7 @@ test("legacy Vercel Preview is retired only after all PRs close, with paginated 
       legacyStatus,
       {
         environment_url:
-          "https://lettre-maria-git-fix-vercel-consolidate-581ae1-fixture-team.vercel.app",
+          "https://cahier-de-corpus-git-fix-vercel-consolidate-581ae1-fixture-team.vercel.app",
       },
     ],
   });
@@ -156,7 +156,7 @@ test("legacy cleanup rejects production, foreign creators and unverified or unre
       [
         {
           environment_url:
-            "https://lettre-maria-git-main-another-team.vercel.app",
+            "https://cahier-de-corpus-git-main-another-team.vercel.app",
         },
       ],
     ],

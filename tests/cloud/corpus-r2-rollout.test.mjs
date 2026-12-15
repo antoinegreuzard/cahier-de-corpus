@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
 import { sha } from "../../server/corpus.ts";
-import { CORPUS_FOLDER } from "../../shared/corpus.ts";
+import { DEMO_CORPUS_FOLDER_ID } from "../../shared/corpus.ts";
 import { createCloud, inspectArchive } from "../helpers/cloud.mjs";
 import { zipEntries } from "../helpers/library-bundle.mjs";
 
@@ -23,7 +23,7 @@ const manifestUrl = "https://files.example.test/manifest";
 function manifest(contents, revision) {
   return {
     schema_version: 3,
-    folder: { id: CORPUS_FOLDER, path: "/Lettre Maria" },
+    folder: { id: DEMO_CORPUS_FOLDER_ID, path: "/Corpus" },
     complete: true,
     files: paths.map((path, i) => {
       const version = i === 2 ? 1 : revision;
@@ -41,7 +41,9 @@ function manifest(contents, revision) {
 }
 
 async function prepareRollout(t) {
-  const persistence = await mkdtemp(join(tmpdir(), "maria-corpus-r2-rollout-"));
+  const persistence = await mkdtemp(
+    join(tmpdir(), "cahier-corpus-r2-rollout-"),
+  );
   let contents = original;
   let current = manifest(contents, 1);
   const outboundService = async (request) => {
@@ -65,7 +67,7 @@ async function prepareRollout(t) {
       r2: true,
       oauth: {
         APP_ENV: "production",
-        MARIA_CORPUS_FOLDER_ID: CORPUS_FOLDER,
+        CAHIER_CORPUS_FOLDER_ID: DEMO_CORPUS_FOLDER_ID,
         CORPUS_R2_SETTINGS: JSON.stringify({
           phase,
           publishedFirst,
@@ -84,7 +86,7 @@ async function prepareRollout(t) {
   };
   const stubOf = async () => {
     const ns = await mf.getDurableObjectNamespace("ARCHIVE");
-    return ns.get(ns.idFromName("lettre-maria"));
+    return ns.get(ns.idFromName("cahier-de-corpus"));
   };
   const sqlOf = () => inspectArchive(mf);
   const markDue = async (runId) => {

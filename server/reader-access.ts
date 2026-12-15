@@ -1,7 +1,11 @@
 import { createHash, randomBytes, randomUUID } from "node:crypto";
 import { z } from "zod";
 import type { Database } from "./database.ts";
-import type { ReaderGrant } from "../shared/reader-access.ts";
+import {
+  isReaderKey,
+  READER_KEY_PREFIX,
+  type ReaderGrant,
+} from "../shared/reader-access.ts";
 
 const input = z.discriminatedUnion("kind", [
   z
@@ -79,7 +83,7 @@ export class ReaderAccess {
       };
       const key =
         data.kind === "key"
-          ? `lm_read_${randomBytes(32).toString("base64url")}`
+          ? `${READER_KEY_PREFIX}${randomBytes(32).toString("base64url")}`
           : undefined;
       this.db
         .prepare(
@@ -114,8 +118,7 @@ export class ReaderAccess {
       .run(new Date().toISOString(), id);
   }
   key(value: unknown): string | undefined {
-    if (typeof value !== "string" || !/^lm_read_[A-Za-z0-9_-]{43}$/.test(value))
-      return;
+    if (!isReaderKey(value)) return;
     const row = this.db
       .prepare<{ id: string }>(
         "SELECT id FROM reader_grants WHERE key_hash=? AND revoked_at IS NULL",

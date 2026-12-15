@@ -96,6 +96,9 @@ export async function startPortableNode(options: {
     adminToken,
     readerToken,
     publicOrigin,
+    previousNamespace: env.CAHIER_PREVIOUS_NAMESPACE,
+    previousImportOrigin: env.CAHIER_PREVIOUS_IMPORT_ORIGIN,
+    linkRoots: env.CAHIER_CORPUS_LINK_ROOTS,
     storageLimit: env.CAHIER_CORPUS_STORAGE_LIMIT,
     wakeJob: async () => tick(),
   }).catch(async (error: unknown) => {

@@ -4,13 +4,13 @@ import { spawnSync } from "node:child_process";
 import { verifyPromotion } from "../../scripts/promotion.ts";
 
 const expected = {
-  origin: "https://maria-tested.vercel.app",
-  projectId: "prj_maria",
+  origin: "https://cahier-tested.vercel.app",
+  projectId: "prj_cahier",
   commit: "reviewed-commit",
 };
 const deployment = {
-  id: "dpl_maria",
-  url: "maria-tested.vercel.app",
+  id: "dpl_cahier",
+  url: "cahier-tested.vercel.app",
   projectId: expected.projectId,
   target: "production",
   readyState: "READY",
@@ -38,22 +38,22 @@ test("promotion requests rollbackInfo to confirm the deployment through the team
     globalThis.fetch = async (input, options) => {
       const url = new URL(input);
       assert.equal(url.origin, "https://api.vercel.com");
-      assert.equal(url.searchParams.get("teamId"), "team_maria");
+      assert.equal(url.searchParams.get("teamId"), "team_cahier");
       assert.equal(options.headers.Authorization, "Bearer test-token");
       request++;
       if (request === 1) {
         assert.equal(options.method, "GET");
-        assert.equal(url.pathname, "/v13/deployments/maria-tested.vercel.app");
+        assert.equal(url.pathname, "/v13/deployments/cahier-tested.vercel.app");
         return Response.json(deployment);
       }
       if (request === 2) {
         assert.equal(options.method, "POST");
-        assert.equal(url.pathname, "/v10/projects/prj_maria/promote/dpl_maria");
+        assert.equal(url.pathname, "/v10/projects/prj_cahier/promote/dpl_cahier");
         return new Response(null, { status: 200 });
       }
       assert.equal(request, 3);
       assert.equal(options.method, "GET");
-      assert.equal(url.pathname, "/v9/projects/prj_maria");
+      assert.equal(url.pathname, "/v9/projects/prj_cahier");
       // Vercel omits lastAliasRequest unless this option is explicitly set.
       assert.equal(url.searchParams.get("rollbackInfo"), "true");
       return Response.json({
@@ -72,12 +72,12 @@ test("promotion requests rollbackInfo to confirm the deployment through the team
         ...process.env,
         DEPLOYMENT_URL: expected.origin,
         VERCEL_PROJECT_ID: expected.projectId,
-        VERCEL_ORG_ID: "team_maria",
+        VERCEL_ORG_ID: "team_cahier",
         VERCEL_TOKEN: "test-token",
         GITHUB_SHA: expected.commit,
       },
     },
   );
   assert.equal(result.status, 0, result.stderr);
-  assert.match(result.stdout, /Version vérifiée promue : dpl_maria/);
+  assert.match(result.stdout, /Version vérifiée promue : dpl_cahier/);
 });

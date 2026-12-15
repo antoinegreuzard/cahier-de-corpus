@@ -32,7 +32,7 @@ test("the separate Cloudflare frontend renders private pages and sends login and
         CAHIER_BACKEND_URL: apiOrigin,
         CAHIER_BACKEND_SERVICE: "corpus-api-fixture",
         PUBLIC_APP_ORIGIN: appOrigin,
-        MARIA_BOTID_ENABLED: "true",
+        CAHIER_BOTID_ENABLED: "true",
         WRANGLER_LOG_PATH: logs,
         WRANGLER_SEND_METRICS: "false",
       },
@@ -82,14 +82,14 @@ async function checkFrontend(
         { authenticated: true },
         {
           headers: {
-            "set-cookie": "maria_session=fixture; Path=/; Secure; HttpOnly",
+            "set-cookie": "cahier_session=fixture; Path=/; Secure; HttpOnly",
           },
         },
       );
     }
     if (url.pathname === "/api/corpus/file") {
       assert.equal(request.headers.get("range"), "bytes=0-1");
-      assert.equal(request.headers.get("cookie"), "maria_session=fixture");
+      assert.equal(request.headers.get("cookie"), "cahier_session=fixture");
       return new Response("ab", {
         status: 206,
         headers: { "content-range": "bytes 0-1/4" },
@@ -136,19 +136,19 @@ async function checkFrontend(
     body: JSON.stringify({ token: "local-test-key" }),
   });
   assert.equal(login.status, 200);
-  assert.match(login.headers.get("set-cookie"), /maria_session=fixture/);
+  assert.match(login.headers.get("set-cookie"), /cahier_session=fixture/);
   const reader = await worker.dispatchFetch(`${appOrigin}/`, {
-    headers: { Cookie: "maria_session=fixture" },
+    headers: { Cookie: "cahier_session=fixture" },
   });
   await reader.text();
   assert.deepEqual(
     requests.map(({ path }) => path),
     ["/api/page-data", "/api/health", "/api/session", "/api/page-data"],
   );
-  assert.equal(requests.at(-1).cookie, "maria_session=fixture");
+  assert.equal(requests.at(-1).cookie, "cahier_session=fixture");
   const ranged = await worker.dispatchFetch(
     `${appOrigin}/api/corpus/file?path=fixture.txt&mode=download`,
-    { headers: { range: "bytes=0-1", cookie: "maria_session=fixture" } },
+    { headers: { range: "bytes=0-1", cookie: "cahier_session=fixture" } },
   );
   assert.equal(ranged.status, 206);
   assert.equal(ranged.headers.get("content-range"), "bytes 0-1/4");

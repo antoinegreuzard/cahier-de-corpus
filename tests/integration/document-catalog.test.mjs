@@ -4,7 +4,7 @@ import { once } from "node:events";
 import { openStore } from "../../server/store.ts";
 import { createCorpus, sha } from "../../server/corpus.ts";
 import { documentCatalog } from "../../server/document-catalog.ts";
-import { CORPUS_FOLDER, corpusUrl } from "../../shared/corpus.ts";
+import { DEMO_CORPUS_FOLDER_ID, corpusUrl } from "../../shared/corpus.ts";
 import { createApp } from "../../server/app.ts";
 
 const now = new Date("2026-10-25T21:00Z");
@@ -19,7 +19,7 @@ const file = (id, path) => ({
 });
 const manifest = (files) => ({
   schema_version: 3,
-  folder: { id: CORPUS_FOLDER, path: "/Lettre Maria" },
+  folder: { id: DEMO_CORPUS_FOLDER_ID, path: "/Corpus" },
   complete: true,
   files,
 });

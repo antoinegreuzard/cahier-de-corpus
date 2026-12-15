@@ -5,7 +5,7 @@ import assert from "node:assert/strict";
 import { chromium, expect } from "@playwright/test";
 import { createCloud } from "../helpers/cloud.mjs";
 import { zipEntries } from "../helpers/library-bundle.mjs";
-import { CORPUS_FOLDER } from "../../shared/corpus.ts";
+import { DEMO_CORPUS_FOLDER_ID } from "../../shared/corpus.ts";
 import { sha } from "../../server/corpus.ts";
 
 test("direct HTML and archived HTML open the protected reader; atlas scripts work without external navigation or session access", async (t) => {
@@ -38,7 +38,7 @@ test("direct HTML and archived HTML open the protected reader; atlas scripts wor
   }));
   const manifest = {
     schema_version: 3,
-    folder: { id: CORPUS_FOLDER, path: "/Lettre Maria" },
+    folder: { id: DEMO_CORPUS_FOLDER_ID, path: "/Corpus" },
     complete: true,
     files,
   };
@@ -67,7 +67,7 @@ test("direct HTML and archived HTML open the protected reader; atlas scripts wor
   const apiBase = String(await mf.ready).replace(/\/$/, "");
   apiPort = Number(new URL(apiBase).port);
   const ns = await mf.getDurableObjectNamespace("ARCHIVE");
-  const stub = ns.get(ns.idFromName("lettre-maria"));
+  const stub = ns.get(ns.idFromName("cahier-de-corpus"));
   const started = await stub.corpusOperation("begin", {
     url: "https://fixtures.example.test/manifest",
   });

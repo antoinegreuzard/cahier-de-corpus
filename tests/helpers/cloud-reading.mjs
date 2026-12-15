@@ -1,4 +1,4 @@
-import { CORPUS_FOLDER } from "../../shared/corpus.ts";
+import { DEMO_CORPUS_FOLDER_ID } from "../../shared/corpus.ts";
 import { sha, zipEntries } from "./library-bundle.mjs";
 import { createCloud } from "./cloud.mjs";
 export async function cloudReading(sample, options = {}) {
@@ -13,7 +13,7 @@ export async function cloudReading(sample, options = {}) {
   }));
   let manifest = {
     schema_version: 3,
-    folder: { id: CORPUS_FOLDER, path: "/Lettre Maria" },
+    folder: { id: DEMO_CORPUS_FOLDER_ID, path: "/Corpus" },
     complete: true,
     files,
   };
@@ -27,7 +27,7 @@ export async function cloudReading(sample, options = {}) {
         : new Response(pack),
   });
   const ns = await cloud.mf.getDurableObjectNamespace("ARCHIVE"),
-    stub = ns.get(ns.idFromName("lettre-maria"));
+    stub = ns.get(ns.idFromName("cahier-de-corpus"));
   const request = async (path, body) => {
     const r = await cloud.mf.dispatchFetch("http://localhost" + path, {
       headers: {

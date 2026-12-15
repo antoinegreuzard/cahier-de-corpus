@@ -13,7 +13,7 @@ import {
 import { dirname, resolve } from "node:path";
 import { validateRecord } from "../../server/archive.ts";
 import { localParts } from "../../server/schedule.ts";
-import { LEGACY_WORK_FOLDER_PATH } from "../../shared/corpus.ts";
+import { isCorpusRoot } from "../../shared/corpus.ts";
 import { sourceKey, sourceUrl, SyncError, type LibraryScope } from "./scope.ts";
 
 export type ImportRecord = {
@@ -162,6 +162,7 @@ function validateSnapshot(
   snapshot: LibrarySnapshot,
   folderUrl: string,
   scope: LibraryScope,
+  expectedFolderPath?: string,
 ) {
   if (
     snapshot.provider !== "chatgpt-library" ||
@@ -171,16 +172,22 @@ function validateSnapshot(
     snapshot.originals.length !== scope.length
   )
     throw new SyncError("LIBRARY_SCOPE_NOT_VERIFIED");
+  let folderPath = expectedFolderPath;
   for (const item of scope) {
     const matches = snapshot.originals.filter(
       (d) => d.libraryId === item.libraryId,
     );
     const d = matches[0];
+    const suffix = `/${item.filename}`;
     if (
       matches.length !== 1 ||
       d.filename !== item.filename ||
-      d.path !== `${LEGACY_WORK_FOLDER_PATH}/${item.filename}`
+      !d.path.endsWith(suffix)
     )
+      throw new SyncError("LIBRARY_IDENTITY_MISMATCH");
+    const root = d.path.slice(0, -suffix.length) || "/";
+    folderPath ??= root;
+    if (!isCorpusRoot(root) || root !== folderPath)
       throw new SyncError("LIBRARY_IDENTITY_MISMATCH");
     if (!(d.bytes instanceof Uint8Array) || d.bytes.length !== d.size)
       throw new SyncError("ORIGINAL_BYTES_UNAVAILABLE");
@@ -215,6 +222,7 @@ export async function synchronize({
   source,
   backend,
   folderUrl,
+  folderPath,
   scope,
   registryPath,
   apply = false,
@@ -223,6 +231,7 @@ export async function synchronize({
   source: LibrarySource;
   backend: Backend;
   folderUrl: string;
+  folderPath?: string;
   scope: LibraryScope;
   registryPath: string;
   apply?: boolean;
@@ -305,7 +314,7 @@ export async function synchronize({
     } catch {
       throw new SyncError("LIBRARY_ORIGINALS_UNAVAILABLE");
     }
-    validateSnapshot(snapshot, folderUrl, scope);
+    validateSnapshot(snapshot, folderUrl, scope, folderPath);
     // Validate the entire snapshot before sending its first write.
     const candidates = scope.map((item) => {
       const key = sourceKey(item.libraryId),

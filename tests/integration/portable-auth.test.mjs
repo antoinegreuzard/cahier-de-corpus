@@ -120,6 +120,28 @@ test("portable reader keys update last use and lose access immediately when revo
   );
 });
 
+test("an upgraded installation accepts its former browser session and revokes both cookies", async (t) => {
+  const { db, config, auth } = await fixture(t);
+  const current = cookieOf(await auth.login(login(readerToken), false));
+  const former = cookieOf(await auth.login(login(adminToken), true)).replace(
+    /^cahier_session=/,
+    "ancien_session=",
+  );
+  const upgraded = createPortableAuth(db, {
+    ...config,
+    previousNamespace: "ancien",
+  });
+  assert.equal(await upgraded.role(session(former)), "admin");
+  assert.equal(await upgraded.role(session(`${former}; ${current}`)), "reader");
+  const logout = await upgraded.logout(session(`${former}; ${current}`));
+  assert.deepEqual(
+    logout.headers.getSetCookie().map((cookie) => cookie.split("=")[0]),
+    ["cahier_session", "ancien_session"],
+  );
+  assert.equal(await upgraded.role(session(former)), null);
+  assert.equal(await upgraded.role(session(current)), null);
+});
+
 test("portable auth refuses cross-site mutations and keeps throttling across instances", async (t) => {
   const { auth, config, db, advance } = await fixture(t);
   const denied = await auth.login(

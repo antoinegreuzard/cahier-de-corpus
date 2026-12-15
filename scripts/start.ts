@@ -16,14 +16,13 @@ const origin =
   settings?.origin ||
   process.env.PUBLIC_APP_ORIGIN ||
   `http://127.0.0.1:${port}`;
-const externalBackend =
-  process.env.CAHIER_BACKEND_URL || process.env.MARIA_BACKEND_URL;
+const externalBackend = process.env.CAHIER_BACKEND_URL;
 const backend =
   settings?.backend ??
   configuredBackendOrigin({
     ...process.env,
     API_PORT: String(apiPort),
-    MARIA_LOCAL_BACKEND: "true",
+    CAHIER_LOCAL_BACKEND: "true",
   });
 let relay: import("node:http").Server | undefined;
 let localCloud:
@@ -143,8 +142,8 @@ async function main() {
           : {}),
         VERCEL_ENV: corpus ? "" : process.env.VERCEL_ENV || "", // Non-secret environment name only.
         PUBLIC_APP_ORIGIN: origin,
-        MARIA_BACKEND_URL: backend,
-        MARIA_LOCAL_BACKEND: backend.startsWith("http:") ? "true" : "false",
+        CAHIER_BACKEND_URL: backend,
+        CAHIER_LOCAL_BACKEND: backend.startsWith("http:") ? "true" : "false",
         NEXT_TELEMETRY_DISABLED: "1",
       },
     );

@@ -54,7 +54,7 @@ test("Deepsec receives only source files and preserves network controls while ex
     CODEX_SANDBOX_NETWORK_DISABLED: "1",
     HTTPS_PROXY: "http://proxy.test",
     NODE_EXTRA_CA_CERTS: "/test/ca",
-    MARIA_ADMIN_TOKEN: "fixture",
+    CAHIER_ADMIN_TOKEN: "fixture",
     CAHIER_DATABASE_URL: "fixture",
     CORPUS_GOOGLE_CREDENTIALS: "fixture",
     CLOUDFLARE_API_TOKEN: "fixture",
@@ -81,7 +81,7 @@ test("Deepsec receives only source files and preserves network controls while ex
       () => subscriptionEnvironment({ [key]: "fixture" }),
       /clé API/,
     );
-  const root = mkdtempSync(path.join(tmpdir(), "maria-audit-test-"));
+  const root = mkdtempSync(path.join(tmpdir(), "cahier-audit-test-"));
   t.after(() => rmSync(root, { recursive: true, force: true }));
   mkdirSync(path.join(root, "server"));
   writeFileSync(
@@ -110,7 +110,7 @@ test("Deepsec receives only source files and preserves network controls while ex
 });
 
 test("the launcher pins the verified ChatGPT model and keeps the local route, serial execution and ten-minute limit", (t) => {
-  const bin = mkdtempSync(path.join(tmpdir(), "maria-audit-bin-"));
+  const bin = mkdtempSync(path.join(tmpdir(), "cahier-audit-bin-"));
   t.after(() => rmSync(bin, { recursive: true, force: true }));
   writeFileSync(
     path.join(bin, "codex"),
@@ -123,7 +123,7 @@ test("the launcher pins the verified ChatGPT model and keeps the local route, se
 console.log(JSON.stringify({
   args: process.argv.slice(2),
   cwd: process.cwd(),
-  productionKeys: Object.keys(process.env).filter(key => /^(MARIA_|CLOUDFLARE_|VERCEL_)/.test(key)),
+  productionKeys: Object.keys(process.env).filter(key => /^(CAHIER_|CLOUDFLARE_|VERCEL_)/.test(key)),
   networkControl: process.env.CODEX_SANDBOX_NETWORK_DISABLED,
 }));
 `,
@@ -144,7 +144,7 @@ console.log(JSON.stringify({
           path.delimiter,
         ),
         CODEX_SANDBOX_NETWORK_DISABLED: "1",
-        MARIA_ADMIN_TOKEN: "fixture",
+        CAHIER_ADMIN_TOKEN: "fixture",
         CLOUDFLARE_API_TOKEN: "fixture",
         VERCEL_TOKEN: "fixture",
       },

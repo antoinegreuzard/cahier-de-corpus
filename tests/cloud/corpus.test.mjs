@@ -6,7 +6,7 @@ import { join } from "node:path";
 import { tmpdir } from "node:os";
 import { setTimeout as delay } from "node:timers/promises";
 import { createCloud, inspectArchive } from "../helpers/cloud.mjs";
-import { CORPUS_FOLDER } from "../../shared/corpus.ts";
+import { DEMO_CORPUS_FOLDER_ID } from "../../shared/corpus.ts";
 import { sha } from "../../server/corpus.ts";
 import { zipEntries } from "../helpers/library-bundle.mjs";
 import { CORPUS_STORAGE_BUDGET } from "../../server/corpus-retention.ts";
@@ -25,7 +25,7 @@ async function waitForStorage(stub, condition) {
 }
 
 test("SQLite corpus: stream above old file limit, reject corruption, restart, packs and atomic publication", async (t) => {
-  const persistence = await mkdtemp(join(tmpdir(), "maria-corpus-"));
+  const persistence = await mkdtemp(join(tmpdir(), "cahier-corpus-"));
   // Same byte size as the largest file in the supplied inventory.
   const big = Buffer.alloc(113_465_380, 31);
   const files = [
@@ -52,7 +52,7 @@ test("SQLite corpus: stream above old file limit, reject corruption, restart, pa
   assert.equal(small.length, files[1].bytes);
   const manifest = {
     schema_version: 3,
-    folder: { id: CORPUS_FOLDER, path: "/Lettre Maria" },
+    folder: { id: DEMO_CORPUS_FOLDER_ID, path: "/Corpus" },
     complete: true,
     files,
   };
@@ -94,7 +94,7 @@ test("SQLite corpus: stream above old file limit, reject corruption, restart, pa
   });
   const stubOf = async () => {
     const ns = await mf.getDurableObjectNamespace("ARCHIVE");
-    return ns.get(ns.idFromName("lettre-maria"));
+    return ns.get(ns.idFromName("cahier-de-corpus"));
   };
   let stub = await stubOf();
   const start = await stub.corpusOperation("begin", {
@@ -256,7 +256,7 @@ test("SQLite retention frees real database pages, preserves current content and 
   });
   const manifest = () => ({
     schema_version: 3,
-    folder: { id: CORPUS_FOLDER, path: "/Lettre Maria" },
+    folder: { id: DEMO_CORPUS_FOLDER_ID, path: "/Corpus" },
     complete: true,
     files: [metadata()],
   });
@@ -268,7 +268,7 @@ test("SQLite retention frees real database pages, preserves current content and 
   });
   t.after(() => mf.dispose());
   const ns = await mf.getDurableObjectNamespace("ARCHIVE");
-  const stub = ns.get(ns.idFromName("lettre-maria"));
+  const stub = ns.get(ns.idFromName("cahier-de-corpus"));
   const sql = await inspectArchive(mf);
   const save = async () => {
     const start = await stub.corpusOperation("begin", {
@@ -384,7 +384,7 @@ test("worker alarms resume retention for a 160 MiB transfer without spending the
   );
   const manifest = {
     schema_version: 3,
-    folder: { id: CORPUS_FOLDER, path: "/Lettre Maria" },
+    folder: { id: DEMO_CORPUS_FOLDER_ID, path: "/Corpus" },
     complete: true,
     files: [...currentFiles, ...padding, largeFile, updatedFile],
   };
@@ -407,7 +407,7 @@ test("worker alarms resume retention for a 160 MiB transfer without spending the
       }),
     );
   };
-  const persistence = await mkdtemp(join(tmpdir(), "maria-corpus-cleanup-"));
+  const persistence = await mkdtemp(join(tmpdir(), "cahier-corpus-cleanup-"));
   const { mf: initialRuntime, admin } = createCloud({
     persistence,
     outboundService,
@@ -419,7 +419,7 @@ test("worker alarms resume retention for a 160 MiB transfer without spending the
   });
   const getStub = async () => {
     const namespace = await mf.getDurableObjectNamespace("ARCHIVE");
-    return namespace.get(namespace.idFromName("lettre-maria"));
+    return namespace.get(namespace.idFromName("cahier-de-corpus"));
   };
   let stub = await getStub();
   await stub.corpusOperation("status", {});

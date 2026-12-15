@@ -10,6 +10,12 @@ export function indexPresentation(status: IndexStatus) {
           ? " L’analyse des prochaines publications est suspendue."
           : ""),
     };
+  if (status.mode === "ingest")
+    return {
+      label: "En attente de publication",
+      tone: "neutral",
+      description: "Les textes sont indexés à la réception des fichiers.",
+    };
   if (!status.enabled)
     return {
       label: status.indexed ? "En pause" : "À activer",

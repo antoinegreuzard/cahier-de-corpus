@@ -12,7 +12,7 @@ const env = Object.fromEntries(
     ([key]) => !/TOKEN|SECRET|PASSWORD|^E2E_|^NODE_V8_COVERAGE$/.test(key),
   ),
 );
-env.MARIA_COVERAGE = "true";
+env.CAHIER_COVERAGE = "true";
 env.NEXT_TELEMETRY_DISABLED = "1";
 env.WRANGLER_SEND_METRICS = "false";
 function run(command, args, collect = false, worker = false) {
@@ -25,7 +25,7 @@ function run(command, args, collect = false, worker = false) {
       ...(collect
         ? { NODE_V8_COVERAGE: path.join(coverageDir, "node-raw") }
         : {}),
-      MARIA_WORKER_COVERAGE: worker ? "true" : "false",
+      CAHIER_WORKER_COVERAGE: worker ? "true" : "false",
     },
   });
   assert.equal(result.status, 0, `Échec : ${command} ${args.join(" ")}`);

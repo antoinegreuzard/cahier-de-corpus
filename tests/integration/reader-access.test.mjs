@@ -76,7 +76,7 @@ test("reader grants reject malformed inputs, role escalation, duplicate emails a
   });
   assert.notEqual(renewed.grant.id, invited.grant.id);
   assert.equal(readers.active(invited.grant.id), false);
-  for (const invalid of [null, "wrong", `lm_read_${"a".repeat(43)}`])
+  for (const invalid of [null, "wrong", `cahier_read_${"a".repeat(43)}`])
     assert.equal(readers.key(invalid), undefined);
 });
 
@@ -134,7 +134,7 @@ test("Google readers are individually authorized and pinned without changing the
   assert.equal(response.status, 200);
   const cookie = response.headers
     .getSetCookie()
-    .find((c) => c.startsWith("maria_session="))
+    .find((c) => c.startsWith("cahier_session="))
     .split(";")[0];
   assert.equal(
     (await (await f.get("/api/access", cookie)).json()).role,
@@ -167,7 +167,7 @@ test("Google readers are individually authorized and pinned without changing the
   const adminResponse = await login();
   const adminCookie = adminResponse.headers
     .getSetCookie()
-    .find((c) => c.startsWith("maria_session="))
+    .find((c) => c.startsWith("cahier_session="))
     .split(";")[0];
   assert.equal(
     (await (await f.get("/api/access", adminCookie)).json()).role,

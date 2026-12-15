@@ -9,8 +9,8 @@ test("Vercel relay contract to real Worker: valid browser proof, direct bypass d
   const secret = randomBytes(32).toString("hex");
   const { mf, reader, admin } = createCloud({
     oauth: {
-      MARIA_BOTID_REQUIRED: "true",
-      MARIA_BOTID_SECRET: secret,
+      CAHIER_BOTID_REQUIRED: "true",
+      CAHIER_BOTID_SECRET: secret,
     },
   });
   t.after(() => mf.dispose());

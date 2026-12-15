@@ -130,10 +130,34 @@ test("the generic file origin preserves revisions and their exact archived prove
   assert.equal(s.document(id, 3).version, 3);
 });
 
+test("an installation can replace a historical display label without duplicating archived originals", (t) => {
+  const previous = "Dépôt historique de test";
+  const store = openStore(":memory:", previous);
+  t.after(() => store.close());
+  const archived = { ...record(), origin: previous };
+  store.import([archived]);
+  store.publish();
+  const [document] = store.list();
+  assert.equal(document.origin, FILE_IMPORT_ORIGIN);
+  assert.equal(store.document(document.id).origin, FILE_IMPORT_ORIGIN);
+  assert.equal(
+    store.db.prepare("SELECT origin FROM revisions").get().origin,
+    previous,
+  );
+  assert.deepEqual(
+    store.import([{ ...archived, origin: FILE_IMPORT_ORIGIN }]),
+    {
+      added: 0,
+      updated: 0,
+      unchanged: 1,
+    },
+  );
+});
+
 test("SQLite restart and online backup retain originals, publications and daily schedule", (t) => {
   const root = mkdtempSync(join(tmpdir(), "cahier-backup-"));
   t.after(() => rmSync(root, { recursive: true, force: true }));
-  const path = join(root, "maria.sqlite");
+  const path = join(root, "archive.sqlite");
   let s = openStore(path);
   s.import([record()]);
   s.publish({

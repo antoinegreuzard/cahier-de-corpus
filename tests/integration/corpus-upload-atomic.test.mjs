@@ -6,7 +6,7 @@ import { createCorpusBlobs } from "../../server/corpus-storage.ts";
 import { createCorpusRetention } from "../../server/corpus-retention.ts";
 import { blobKey } from "../../server/corpus-blobs.ts";
 import { receiveCorpusFile } from "../../worker/corpus-transfer.ts";
-import { CORPUS_FOLDER } from "../../shared/corpus.ts";
+import { DEMO_CORPUS_FOLDER_ID } from "../../shared/corpus.ts";
 
 function fixture(t) {
   const store = openStore();
@@ -28,7 +28,7 @@ function fixture(t) {
   };
   const manifest = {
     schema_version: 3,
-    folder: { id: CORPUS_FOLDER, path: "/Lettre Maria" },
+    folder: { id: DEMO_CORPUS_FOLDER_ID, path: "/Corpus" },
     complete: true,
     files: [metadata],
   };

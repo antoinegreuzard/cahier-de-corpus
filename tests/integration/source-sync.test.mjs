@@ -97,6 +97,62 @@ test("the Node profile imports, publishes and reopens the configured corpus", as
   );
 });
 
+test("the Node corpus uses the installation's staging, storage and index limits", async (t) => {
+  const { directory, state, db } = await fixture(t);
+  const original = "Document local";
+  await writeFile(join(directory, "export.txt"), original);
+  const store = openStore(db);
+  const directoryAdapter = directorySource(directory);
+  const source = {
+    ...directoryAdapter,
+    async inventory() {
+      return (await directoryAdapter.inventory()).map((entry) => ({
+        ...entry,
+        bytes: null,
+      }));
+    },
+    open(entry) {
+      return directoryAdapter.open({
+        ...entry,
+        bytes: Buffer.byteLength(original),
+      });
+    },
+  };
+  const limits = {
+    CAHIER_CORPUS_STORAGE_LIMIT: "8",
+    CAHIER_CORPUS_DATABASE_LIMIT: "33554432",
+    CAHIER_INDEX_TEXT_LIMIT: "4096",
+    CAHIER_INDEX_DAILY_READ_LIMIT: "5000",
+    CAHIER_INDEX_DAILY_WRITE_LIMIT: "3000",
+  };
+  const { access, sync } = await nodeCorpus(store, source, state, limits);
+  t.after(async () => {
+    await sync.stop();
+    store.close();
+  });
+  const storage = access.storage();
+  assert.equal(storage.fileLimit, 8);
+  assert.equal(storage.databaseLimit, 33554432);
+  assert.deepEqual(access.reading.status().limits, {
+    fileBytes: 262144,
+    textBytes: 4096,
+    dailyReads: 5000,
+    dailyWrites: 3000,
+  });
+  sync.queue();
+  const job = await waitForJob(sync);
+  assert.equal(job.error, "CORPUS_STORAGE_BUDGET_REACHED");
+  assert.equal(access.corpus.pending(), null);
+  assert.equal(access.storage().storedBytes, 0);
+  await assert.rejects(
+    nodeCorpus(store, source, state, {
+      ...limits,
+      CAHIER_INDEX_TEXT_LIMIT: "-1",
+    }),
+    /CAHIER_INDEX_TEXT_LIMIT_INVALID/,
+  );
+});
+
 test("an interrupted transfer resumes verified files and rejects a changing inventory", async (t) => {
   const { state, db } = await fixture(t);
   const store = openStore(db);

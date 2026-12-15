@@ -45,6 +45,8 @@ npm run verify
 
 `docker compose up -d --build` démarre le mode Notes et Documents avec un volume persistant. Pour une nouvelle instance avec synchronisation du corpus, les profils Node, Cloudflare et Vercel proposent SQLite, PostgreSQL et MariaDB. L’interface peut utiliser une API HTTPS hébergée séparément. Derrière un proxy HTTPS, configurer l’origine publique et les cookies sécurisés. [Configuration de l’hébergement](docs/hosting.md) · [Stockage R2](docs/corpus-r2-rollout.md)
 
+Pour mettre à jour une installation existante et retrouver sa configuration et ses données, suivre la [migration](docs/migration-installation.md).
+
 L’export des notes et documents historiques ne couvre pas l’intégralité du corpus. Conserver les originaux, les manifestes et les sauvegardes de l’instance dans un stockage privé et vérifier leur restauration sur une installation isolée.
 
 ## Contribuer et signaler un problème

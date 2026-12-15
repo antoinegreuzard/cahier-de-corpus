@@ -143,7 +143,11 @@ export function Dashboard() {
                   ? "Les fichiers sont transmis depuis la Bibliothèque par Work."
                   : data.librarySync.method === "folder"
                     ? "Les fichiers sont synchronisés depuis le dossier source configuré."
-                    : "Vous pouvez ajouter des documents par import manuel."}
+                    : data.librarySync.method === "collector"
+                      ? "Les fichiers sont transmis par le collecteur configuré."
+                      : data.librarySync.method === "source"
+                        ? "Les fichiers sont synchronisés depuis la source configurée."
+                        : "Vous pouvez ajouter des documents par import manuel."}
               </p>
             </div>
           </>

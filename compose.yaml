@@ -1,5 +1,5 @@
 services:
-  maria:
+  cahier:
     build:
       context: .
       args:
@@ -8,7 +8,7 @@ services:
     ports:
       - "127.0.0.1:${CAHIER_HOST_PORT:-3000}:3000"
     volumes:
-      - maria-data:/data
+      - cahier-data:/data
       # Pour une synchronisation continue, monter un export local de la librairie :
       # - /chemin/export-documents:/inbox:ro
     environment:
@@ -19,4 +19,6 @@ services:
       # LIBRARY_DIR: /inbox
     init: true
 volumes:
-  maria-data:
+  cahier-data:
+    name: ${CAHIER_DATA_VOLUME:-${COMPOSE_PROJECT_NAME}_cahier-data}
+    external: ${CAHIER_DATA_VOLUME_EXTERNAL:-false}

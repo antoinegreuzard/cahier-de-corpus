@@ -13,6 +13,7 @@ import {
 import { nextPublication, tick } from "../server/schedule.ts";
 import { durableDatabase, durableSessions } from "./storage.ts";
 import type { SessionStore } from "../shared/types.ts";
+import { corpusLinkRoots, isCorpusRoot } from "../shared/corpus.ts";
 import {
   parseLibraryScope,
   type LibraryScope,
@@ -23,6 +24,7 @@ import {
   TransferError,
 } from "../server/library-transfer.ts";
 import { connectionEpoch, connectionRoute } from "./connection.ts";
+import { archive } from "./archive.ts";
 import {
   createCorpus,
   CORPUS_MANIFEST_LIMIT,
@@ -43,6 +45,10 @@ import {
   type StagedCorpusBlob,
 } from "../server/corpus-storage.ts";
 import { createCorpusRetention } from "../server/corpus-retention.ts";
+import {
+  configuredCorpusLimits,
+  type CorpusLimitsEnvironment,
+} from "../server/corpus-limits.ts";
 import { contentIndex, type ContentIndex } from "../server/content-index.ts";
 
 import { PREVIEW_BYTES, previewOrigin } from "../shared/preview.ts";
@@ -58,18 +64,30 @@ import {
 } from "./corpus-r2-oidc.ts";
 
 import { configuredSiteName } from "../shared/branding.ts";
+import {
+  sessionCookieNames,
+  sessionCookieValues,
+} from "../shared/session-cookie.ts";
 
-type RetentionEnvironment = Env & {
-  NEXT_PUBLIC_CAHIER_NAME?: string;
-  CORPUS_RETENTION_TRIGGER_PERCENT?: string;
-  CORPUS_RETENTION_TARGET_PERCENT?: string;
-  CORPUS_R2?: R2Bucket;
-  CORPUS_R2_SETTINGS?: string;
-  MARIA_CORPUS_FOLDER_ID?: string;
-  MARIA_LIBRARY_SCOPE?: string;
-};
+type PreviewEnvironment = { CAHIER_PREVIEW_VERCEL_PROJECT_SLUG?: string };
 
-export class MariaArchive extends DurableObject<RetentionEnvironment> {
+type RetentionEnvironment = Env &
+  CorpusLimitsEnvironment &
+  PreviewEnvironment & {
+    NEXT_PUBLIC_CAHIER_NAME?: string;
+    CAHIER_PREVIOUS_NAMESPACE?: string;
+    CORPUS_RETENTION_TRIGGER_PERCENT?: string;
+    CORPUS_RETENTION_TARGET_PERCENT?: string;
+    CORPUS_R2?: R2Bucket;
+    CORPUS_R2_SETTINGS?: string;
+    CAHIER_CORPUS_FOLDER_ID?: string;
+    CAHIER_CORPUS_FOLDER_PATH?: string;
+    CAHIER_CORPUS_LINK_ROOTS?: string;
+    CAHIER_PREVIOUS_IMPORT_ORIGIN?: string;
+    CAHIER_LIBRARY_SCOPE?: string;
+  };
+
+export class CahierArchive extends DurableObject<RetentionEnvironment> {
   private ready: Promise<void>;
   private store!: Store;
   private port!: number;
@@ -77,6 +95,7 @@ export class MariaArchive extends DurableObject<RetentionEnvironment> {
   private library: {
     transfers: ReturnType<typeof libraryTransfer>;
     folderId: string;
+    folderPath?: string;
     scope: LibraryScope;
   } | null = null;
   private corpus!: ReturnType<typeof createCorpus>;
@@ -87,8 +106,8 @@ export class MariaArchive extends DurableObject<RetentionEnvironment> {
   constructor(ctx: DurableObjectState, env: RetentionEnvironment) {
     super(ctx, env);
     this.ready = ctx.blockConcurrencyWhile(async () => {
-      const token = this.env.MARIA_ADMIN_TOKEN,
-        viewerToken = this.env.MARIA_VIEWER_TOKEN;
+      const token = this.env.CAHIER_ADMIN_TOKEN,
+        viewerToken = this.env.CAHIER_VIEWER_TOKEN;
       if (
         !token ||
         !viewerToken ||
@@ -100,9 +119,18 @@ export class MariaArchive extends DurableObject<RetentionEnvironment> {
           "Deux clés privées distinctes de 32 caractères minimum sont requises.",
         );
       const db = durableDatabase(ctx.storage);
-      this.store = createStore(db);
+      this.store = createStore(db, env.CAHIER_PREVIOUS_IMPORT_ORIGIN);
       const preview = this.env.APP_ENV === "preview";
-      if (preview) previewOrigin(this.env.PUBLIC_APP_ORIGIN);
+      if (preview)
+        previewOrigin(
+          this.env.PUBLIC_APP_ORIGIN,
+          undefined,
+          this.env.CAHIER_PREVIEW_VERCEL_PROJECT_SLUG,
+        );
+      const { storage, index } = configuredCorpusLimits(env);
+      const storageLimits = preview
+        ? { files: PREVIEW_BYTES, database: PREVIEW_BYTES }
+        : storage;
       const accountLogin = preview
         ? undefined
         : accountLoginConfig(this.env as Env & AccountEnvironment);
@@ -113,24 +141,33 @@ export class MariaArchive extends DurableObject<RetentionEnvironment> {
           viewerToken +
           (accountLogin ? ":" + JSON.stringify(accountLogin) : ""),
       );
-      const folderId = preview ? undefined : env.MARIA_CORPUS_FOLDER_ID;
+      const folderId = preview ? undefined : env.CAHIER_CORPUS_FOLDER_ID;
+      const folderPath = folderId
+        ? env.CAHIER_CORPUS_FOLDER_PATH?.trim() || undefined
+        : undefined;
+      if (folderPath && !isCorpusRoot(folderPath))
+        throw new Error("CAHIER_CORPUS_FOLDER_PATH_INVALID");
       if (
         folderId &&
         /^[a-f0-9]{32}$/.test(folderId) &&
-        env.MARIA_LIBRARY_SCOPE
+        env.CAHIER_LIBRARY_SCOPE
       ) {
-        const scope = parseLibraryScope(env.MARIA_LIBRARY_SCOPE);
+        const scope = parseLibraryScope(env.CAHIER_LIBRARY_SCOPE);
         this.library = {
           transfers: libraryTransfer(this.store, scope),
           folderId,
+          folderPath,
           scope,
         };
       }
-      this.corpus = createCorpus(this.store, folderId);
+      this.corpus = createCorpus(this.store, folderId, {
+        folderPath,
+        linkRoots: corpusLinkRoots(env.CAHIER_CORPUS_LINK_ROOTS),
+      });
       this.corpusRetention = createCorpusRetention(
         this.store,
         () => ctx.storage.sql.databaseSize,
-        preview ? { files: PREVIEW_BYTES, database: PREVIEW_BYTES } : undefined,
+        storageLimits,
         {
           background: !preview,
           triggerPercent: Number(env.CORPUS_RETENTION_TRIGGER_PERCENT ?? 85),
@@ -154,12 +191,13 @@ export class MariaArchive extends DurableObject<RetentionEnvironment> {
       );
       this.corpusBlobs = createCorpusBlobs(
         db,
-        preview ? PREVIEW_BYTES : undefined,
+        storageLimits.files,
         () => ctx.storage.sql.databaseSize,
         this.corpusRetention.makeRoom,
         () => {
           if (this.corpusRetention.wake()) ctx.waitUntil(this.schedule());
         },
+        storageLimits.database,
       );
       if (!preview) {
         this.corpusR2 = createCorpusR2Rollout(
@@ -175,22 +213,25 @@ export class MariaArchive extends DurableObject<RetentionEnvironment> {
         this.store,
         { corpus: this.corpus, blobs, hasOriginal: this.corpusR2?.has },
         () => ctx.storage.sql.databaseSize,
+        { limits: index, databaseLimit: storageLimits.database },
       );
       const app = createApp({
         store: this.store,
         token,
         viewerToken,
         privateMode: true,
-        clientAddress: (req) => req.get("x-maria-client-address") || "unknown",
+        workSourceConfigured: Boolean(folderId),
+        clientAddress: (req) => req.get("x-cahier-client-address") || "unknown",
         publicOrigin: this.env.PUBLIC_APP_ORIGIN,
         siteName: configuredSiteName(this.env.NEXT_PUBLIC_CAHIER_NAME),
         secureCookies: this.env.SECURE_COOKIES !== "false",
+        previousNamespace: this.env.CAHIER_PREVIOUS_NAMESPACE,
         accountLogin,
         sessionStore: this.sessions,
         botId: {
-          required: this.env.MARIA_BOTID_REQUIRED === "true",
-          secret: (this.env as Env & { MARIA_BOTID_SECRET?: string })
-            .MARIA_BOTID_SECRET,
+          required: this.env.CAHIER_BOTID_REQUIRED === "true",
+          secret: (this.env as Env & { CAHIER_BOTID_SECRET?: string })
+            .CAHIER_BOTID_SECRET,
         },
         writeBudget: preview
           ? { used: () => ctx.storage.sql.databaseSize, limit: PREVIEW_BYTES }
@@ -253,11 +294,10 @@ export class MariaArchive extends DurableObject<RetentionEnvironment> {
   }
   async connectionIdentity(cookie: string) {
     await this.ready;
-    const id = cookie
-      .split(";")
-      .map((c) => c.trim())
-      .find((c) => c.startsWith("maria_session="))
-      ?.slice("maria_session=".length);
+    const [id] = sessionCookieValues(
+      cookie,
+      sessionCookieNames(this.env.CAHIER_PREVIOUS_NAMESPACE),
+    );
     const session = id ? this.sessions.get(id) : undefined;
     return session?.role === "admin" && session.expiry > Date.now()
       ? {
@@ -285,10 +325,15 @@ export class MariaArchive extends DurableObject<RetentionEnvironment> {
   async libraryPreview(bytes: Uint8Array) {
     await this.ready;
     if (!this.library) return { error: "LIBRARY_SCOPE_NOT_CONFIGURED" };
-    const { transfers, folderId, scope } = this.library;
+    const { transfers, folderId, folderPath, scope } = this.library;
     try {
       return transfers.preview(
-        await readLibraryBundle(Buffer.from(bytes), folderId, scope),
+        await readLibraryBundle(
+          Buffer.from(bytes),
+          folderId,
+          scope,
+          folderPath,
+        ),
       );
     } catch (error) {
       return {
@@ -300,10 +345,15 @@ export class MariaArchive extends DurableObject<RetentionEnvironment> {
   async libraryApply(bytes: Uint8Array, proposalId: string) {
     await this.ready;
     if (!this.library) return { error: "LIBRARY_SCOPE_NOT_CONFIGURED" };
-    const { transfers, folderId, scope } = this.library;
+    const { transfers, folderId, folderPath, scope } = this.library;
     try {
       return transfers.apply(
-        await readLibraryBundle(Buffer.from(bytes), folderId, scope),
+        await readLibraryBundle(
+          Buffer.from(bytes),
+          folderId,
+          scope,
+          folderPath,
+        ),
         proposalId,
       );
     } catch (error) {
@@ -424,7 +474,7 @@ export class MariaArchive extends DurableObject<RetentionEnvironment> {
     await this.ready;
     if (this.env.APP_ENV === "preview")
       return { error: "WORK_DISABLED_IN_PREVIEW" };
-    const folderId = this.env.MARIA_CORPUS_FOLDER_ID;
+    const folderId = this.env.CAHIER_CORPUS_FOLDER_ID;
     if (
       this.env.APP_ENV === "production" &&
       !/^[a-f0-9]{32}$/.test(folderId ?? "")
@@ -450,6 +500,9 @@ export class MariaArchive extends DurableObject<RetentionEnvironment> {
         const manifest = parseCorpusManifest(
           await readManifest(String(args.url)),
           folderId,
+          folderId
+            ? this.env.CAHIER_CORPUS_FOLDER_PATH?.trim() || undefined
+            : undefined,
         );
         this.corpusRetention.makeRoom(
           0,
@@ -575,13 +628,10 @@ export class MariaArchive extends DurableObject<RetentionEnvironment> {
   }
 }
 
-function archive(env: Env) {
-  return env.ARCHIVE.get(env.ARCHIVE.idFromName("lettre-maria"));
-}
 export default {
   async fetch(
     request: Request,
-    env: Env & CorpusR2GitHubEnvironment,
+    env: Env & CorpusR2GitHubEnvironment & PreviewEnvironment,
     ctx: ExecutionContext,
   ) {
     const pathname = new URL(request.url).pathname;
@@ -596,7 +646,7 @@ export default {
         });
       const run = await corpusR2WorkflowRun(request, env);
       if (!run) return new Response(null, { status: 401, headers });
-      const index = Number(request.headers.get("x-maria-r2-batch") ?? "1");
+      const index = Number(request.headers.get("x-cahier-r2-batch") ?? "1");
       if (
         !Number.isInteger(index) ||
         index < 1 ||
@@ -629,7 +679,11 @@ export default {
       });
     if (env.APP_ENV === "preview") {
       try {
-        previewOrigin(env.PUBLIC_APP_ORIGIN);
+        previewOrigin(
+          env.PUBLIC_APP_ORIGIN,
+          undefined,
+          env.CAHIER_PREVIEW_VERCEL_PROJECT_SLUG,
+        );
       } catch {
         return new Response(null, { status: 503 });
       }
@@ -640,7 +694,7 @@ export default {
       if (connection) return connection;
     }
     if (pathname.startsWith("/api/")) {
-      if (!env.MARIA_ADMIN_TOKEN || !env.MARIA_VIEWER_TOKEN)
+      if (!env.CAHIER_ADMIN_TOKEN || !env.CAHIER_VIEWER_TOKEN)
         return Response.json(
           {
             error:
@@ -653,7 +707,7 @@ export default {
       const headers = new Headers(request.headers);
       const address = headers.get("cf-connecting-ip") || "";
       headers.set(
-        "x-maria-client-address",
+        "x-cahier-client-address",
         isIP(address) ? address : "unknown",
       );
       return archive(env).fetch(new Request(request, { headers }));

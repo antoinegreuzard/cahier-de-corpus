@@ -1,6 +1,6 @@
 import { createHash, createHmac, timingSafeEqual } from "node:crypto";
 
-export const BOTID_PROOF_HEADER = "x-maria-botid-proof";
+export const BOTID_PROOF_HEADER = "x-cahier-botid-proof";
 export const BOTID_PROOF_TTL = 30_000;
 export type LoginPath = "/api/session" | "/api/admin/session";
 export function validBotIdSecret(secret: string | undefined): secret is string {
@@ -11,10 +11,13 @@ function signature(
   path: LoginPath,
   token: string,
   time: string,
+  namespace = "cahier",
 ) {
   const digest = createHash("sha256").update(token).digest("hex");
   return createHmac("sha256", Buffer.from(secret, "hex"))
-    .update(JSON.stringify(["maria-botid-v1", "POST", path, digest, time]))
+    .update(
+      JSON.stringify([`${namespace}-botid-v1`, "POST", path, digest, time]),
+    )
     .digest("hex");
 }
 export function signBotIdProof(
@@ -33,6 +36,7 @@ export function verifyBotIdProof(
   token: unknown,
   proof: string | undefined,
   now = Date.now(),
+  namespace = "cahier",
 ) {
   if (!validBotIdSecret(secret) || typeof token !== "string" || !proof)
     return false;
@@ -42,6 +46,6 @@ export function verifyBotIdProof(
   if (age < -5000 || age > BOTID_PROOF_TTL) return false;
   return timingSafeEqual(
     Buffer.from(match[2], "hex"),
-    Buffer.from(signature(secret, path, token, match[1]), "hex"),
+    Buffer.from(signature(secret, path, token, match[1], namespace), "hex"),
   );
 }

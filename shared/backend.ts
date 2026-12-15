@@ -1,14 +1,21 @@
+function loopbackHttpOrigin(url: URL) {
+  return (
+    url.protocol === "http:" &&
+    ["127.0.0.1", "localhost"].includes(url.hostname)
+  );
+}
+
 export function backendOrigin(
   value?: string,
   local = false,
   environment = "",
   previewSubdomain?: string,
 ): string {
-  if (!value) throw new Error("MARIA_BACKEND_URL est requise.");
+  if (!value) throw new Error("CAHIER_BACKEND_URL est requise.");
   const url = new URL(value);
   if (
     environment === "preview" &&
-    (!/^https:\/\/lettre-maria-pr-[1-9][0-9]*\.[a-z0-9-]+\.workers\.dev$/.test(
+    (!/^https:\/\/cahier-de-corpus-pr-[1-9][0-9]*\.[a-z0-9-]+\.workers\.dev$/.test(
       value,
     ) ||
       (previewSubdomain &&
@@ -23,9 +30,7 @@ export function backendOrigin(
       (url.protocol === "https:" &&
         url.hostname.endsWith(".workers.dev") &&
         !url.port) ||
-      (local &&
-        url.protocol === "http:" &&
-        ["127.0.0.1", "localhost"].includes(url.hostname))
+      (local && loopbackHttpOrigin(url))
     )
   )
     throw new Error("Origine Cloudflare (ou API locale explicite) attendue.");
@@ -33,26 +38,22 @@ export function backendOrigin(
 }
 
 // The standard local API listens on loopback. Hosted builds require an explicit origin.
-export function configuredBackendOrigin(env = process.env): string {
-  if (env.CAHIER_BACKEND_URL) {
-    if (env.VERCEL_ENV === "preview")
-      return backendOrigin(env.CAHIER_BACKEND_URL, false, "preview");
-    const url = URL.parse(env.CAHIER_BACKEND_URL);
-    if (
-      !url ||
-      url.protocol !== "https:" ||
-      url.origin !== env.CAHIER_BACKEND_URL
-    )
-      throw new Error("CAHIER_BACKEND_URL doit être une origine HTTPS.");
-    return url.origin;
+export function configuredBackendOrigin(
+  env: Record<string, string | undefined> = process.env,
+): string {
+  const { CAHIER_BACKEND_URL: value, VERCEL, VERCEL_ENV } = env;
+  if (VERCEL_ENV === "preview") return backendOrigin(value, false, "preview");
+  if (!value) {
+    if (VERCEL) throw new Error("CAHIER_BACKEND_URL est requise.");
+    return backendOrigin(`http://127.0.0.1:${env.API_PORT || 3001}`, true);
   }
-  const localDefault = !env.VERCEL && !env.MARIA_BACKEND_URL;
-  const value = localDefault
-    ? `http://127.0.0.1:${env.API_PORT || 3001}`
-    : env.MARIA_BACKEND_URL;
-  return backendOrigin(
-    value,
-    !env.VERCEL && (localDefault || env.MARIA_LOCAL_BACKEND === "true"),
-    env.VERCEL_ENV,
-  );
+  const local = !VERCEL && env.CAHIER_LOCAL_BACKEND === "true";
+  const url = URL.parse(value);
+  if (
+    !url ||
+    url.origin !== value ||
+    (url.protocol !== "https:" && !(local && loopbackHttpOrigin(url)))
+  )
+    throw new Error("CAHIER_BACKEND_URL doit être une origine HTTPS.");
+  return url.origin;
 }

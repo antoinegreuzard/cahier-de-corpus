@@ -3,7 +3,10 @@ import type { Store } from "./archive.ts";
 import type { Corpus } from "./corpus.ts";
 import { sha } from "./corpus.ts";
 import type { WritableCorpusBlobs } from "./corpus-storage.ts";
-import { CORPUS_FOLDER, LEGACY_WORK_FOLDER_PATH } from "../shared/corpus.ts";
+import {
+  DEMO_CORPUS_FOLDER_ID,
+  DEMO_CORPUS_FOLDER_PATH,
+} from "../shared/corpus.ts";
 
 function zip(name: string, data: Buffer) {
   const path = Buffer.from(name),
@@ -138,7 +141,7 @@ export async function seedPreview(
   }));
   const manifest = {
     schema_version: 3 as const,
-    folder: { id: CORPUS_FOLDER, path: LEGACY_WORK_FOLDER_PATH },
+    folder: { id: DEMO_CORPUS_FOLDER_ID, path: DEMO_CORPUS_FOLDER_PATH },
     complete: true as const,
     files,
   };

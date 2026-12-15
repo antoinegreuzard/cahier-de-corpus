@@ -6,7 +6,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 
 test("cold publication alarms resume only their queued entries without reading historical manifests", async (t) => {
-  const persistence = await mkdtemp(join(tmpdir(), "maria-reading-cold-"));
+  const persistence = await mkdtemp(join(tmpdir(), "cahier-reading-cold-"));
   const sample = Array.from({ length: 24 }, (_, i) => ({
     path: `texte${String(i).padStart(2, "0")}.txt`,
     body: `Comparaison ${i}`,
@@ -15,6 +15,13 @@ test("cold publication alarms resume only their queued entries without reading h
     persistence,
     admin: "a".repeat(64),
     reader: "b".repeat(64),
+    oauth: {
+      CAHIER_CORPUS_STORAGE_LIMIT: "1048576",
+      CAHIER_CORPUS_DATABASE_LIMIT: "67108864",
+      CAHIER_INDEX_TEXT_LIMIT: "32768",
+      CAHIER_INDEX_DAILY_READ_LIMIT: "12000",
+      CAHIER_INDEX_DAILY_WRITE_LIMIT: "5000",
+    },
   };
   let cloud = await cloudReading(sample, options);
   t.after(async () => {
@@ -22,6 +29,9 @@ test("cold publication alarms resume only their queued entries without reading h
     await rm(persistence, { recursive: true, force: true });
   });
   await cloud.publish();
+  const { corpusStorage } = await cloud.request("/api/admin/status");
+  assert.equal(corpusStorage.fileLimit, 1048576);
+  assert.equal(corpusStorage.databaseLimit, 67108864);
   await cloud.stub.readingHistoryProbe();
   await cloud.request("/api/admin/search-index", { action: "enable" });
   for (let batch = 0; batch < 3; batch++) {
@@ -31,6 +41,12 @@ test("cold publication alarms resume only their queued entries without reading h
     await cloud.stub.publishDue();
     const after = await cloud.stub.readingDiagnostics();
     const status = await cloud.request("/api/search-index");
+    assert.deepEqual(status.limits, {
+      fileBytes: 262144,
+      textBytes: 32768,
+      dailyReads: 12000,
+      dailyWrites: 5000,
+    });
     assert.equal(status.cursor, (batch + 1) * 8, JSON.stringify(status));
     assert.equal(status.paused, "");
     assert.ok(

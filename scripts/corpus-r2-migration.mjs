@@ -2,7 +2,7 @@ import { appendFileSync } from "node:fs";
 
 import { backendOrigin } from "../shared/backend.ts";
 
-const audience = "lettre-maria-r2-copy";
+const audience = "cahier-de-corpus-r2-copy";
 const corpusBytesLimit = 4 * 1024 ** 3;
 const minute = 60_000;
 const lookback = 31 * 24 * 60 * minute;
@@ -298,7 +298,7 @@ export async function migrateBatch({
   if (!env.CLOUDFLARE_API_TOKEN)
     throw new Error("CLOUDFLARE_ANALYTICS_TOKEN_UNAVAILABLE");
   const accountId = cloudflareAccount(env);
-  const api = backendOrigin(env.MARIA_BACKEND_URL);
+  const api = backendOrigin(env.CAHIER_BACKEND_URL);
   const corpusBucket = env.CORPUS_R2_BUCKET;
   if (!/^[a-z0-9][a-z0-9-]{1,61}[a-z0-9]$/.test(corpusBucket || ""))
     throw new Error("CORPUS_R2_BUCKET_REQUIRED");
@@ -356,7 +356,7 @@ export async function migrateBatch({
       method: "POST",
       headers: {
         authorization: `Bearer ${token}`,
-        "x-maria-r2-batch": String(index),
+        "x-cahier-r2-batch": String(index),
       },
     },
     "WORKER_BATCH",

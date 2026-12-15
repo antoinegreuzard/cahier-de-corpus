@@ -17,7 +17,7 @@ test("Next resolves the native TypeScript 7 compiler and rejects real type error
   const compiler = getTypeScriptPackageInfo(root);
   assert.equal(compiler.version, "7.0.2");
   assert.equal(compiler.apiPath, undefined);
-  const directory = await mkdtemp(path.join(tmpdir(), "maria-ts7-"));
+  const directory = await mkdtemp(path.join(tmpdir(), "cahier-ts7-"));
   t.after(() => rm(directory, { recursive: true, force: true }));
   const file = path.join(directory, "fixture.ts");
   const check = () =>

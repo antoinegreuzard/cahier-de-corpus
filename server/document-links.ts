@@ -11,6 +11,7 @@ const hiddenHtmlText = new Set(["script", "style", "template", "noscript"]);
 export function resolveDocumentLink(
   base: string,
   href: string,
+  roots?: readonly string[],
 ): {
   path: string;
   fragment: string;
@@ -18,7 +19,7 @@ export function resolveDocumentLink(
   member?: string;
 } | null {
   const app = applicationHref(href);
-  if (!app) return resolveCorpusLink(base, href);
+  if (!app) return resolveCorpusLink(base, href, roots);
   const url = new URL(app, "https://local.invalid");
   const path = url.searchParams.get("path");
   return url.pathname === "/corpus" && path

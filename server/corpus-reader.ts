@@ -85,15 +85,17 @@ export async function renderCorpusHtml(
   path: string,
   snapshot: string,
   access: {
-    corpus: Pick<CorpusAccess["corpus"], "find">;
+    corpus: Pick<CorpusAccess["corpus"], "find"> &
+      Partial<Pick<CorpusAccess["corpus"], "linkRoots">>;
     blobs: CorpusAccess["blobs"];
   },
   archiveResource?: (path: string) => Promise<Resource | null>,
 ) {
   const doc = parse(html);
+  const roots = access.corpus.linkRoots?.();
   let embedded = Buffer.byteLength(html);
   const load = async (href: string, base = path): Promise<Resource | null> => {
-    const ref = resolveCorpusLink(base, href);
+    const ref = resolveCorpusLink(base, href, roots);
     if (!ref) return null;
     if (archiveResource) {
       const resource = await archiveResource(ref.path);
@@ -161,17 +163,17 @@ export async function renderCorpusHtml(
             applicationHref(attr("href") || ""))
         ) {
           const route = applicationHref(attr("href") || "");
-          const ref = resolveCorpusLink(path, attr("href") || "");
+          const ref = resolveCorpusLink(path, attr("href") || "", roots);
           child.attrs = child.attrs.filter(
             (a) => !["href", "target", "ping", "download"].includes(a.name),
           );
           if (route) {
             set("href", "#");
-            set("data-maria-route", route);
+            set("data-cahier-route", route);
           } else if (ref) {
             set("href", "#");
-            set("data-maria-path", ref.path);
-            set("data-maria-fragment", ref.fragment);
+            set("data-cahier-path", ref.path);
+            set("data-cahier-fragment", ref.fragment);
           } else set("title", "Lien externe : consulter le fichier original");
         }
         if (
@@ -199,7 +201,7 @@ export async function renderCorpusHtml(
               nodeName: "#text",
               value: await cssResources(
                 data?.bytes.toString("utf8") || "",
-                resolveCorpusLink(path, href)?.path || path,
+                resolveCorpusLink(path, href, roots)?.path || path,
               ),
               parentNode: child,
             },
@@ -230,7 +232,7 @@ export async function renderCorpusHtml(
   await walk(doc);
   // The frame has an opaque origin. Only in-corpus navigation is accepted by
   // the parent, which validates the sender against its actual iframe window.
-  const bridge = `<script>addEventListener('click',e=>{const a=e.target.closest?.('a[data-maria-path],a[data-maria-route]');if(!a)return;e.preventDefault();if(a.dataset.mariaRoute){parent.postMessage({type:'maria-app-link',href:a.dataset.mariaRoute},'*');return}parent.postMessage({type:'maria-corpus-link',path:a.dataset.mariaPath,fragment:a.dataset.mariaFragment},'*')});</script>`;
+  const bridge = `<script>addEventListener('click',e=>{const a=e.target.closest?.('a[data-cahier-path],a[data-cahier-route]');if(!a)return;e.preventDefault();if(a.dataset.cahierRoute){parent.postMessage({type:'cahier-app-link',href:a.dataset.cahierRoute},'*');return}parent.postMessage({type:'cahier-corpus-link',path:a.dataset.cahierPath,fragment:a.dataset.cahierFragment},'*')});</script>`;
   return serialize(doc) + bridge;
 }
 export function corpusCatalog(access: CorpusAccess, query: URLSearchParams) {
@@ -258,6 +260,8 @@ export function corpusCatalog(access: CorpusAccess, query: URLSearchParams) {
 }
 export async function corpusInfo(access: CorpusAccess, query: URLSearchParams) {
   const { corpus } = access;
+  const roots = corpus.linkRoots();
+  const readerConfig = roots.length ? { linkRoots: roots } : {};
   const snapshot = corpus.snapshot(query.get("snapshot") || undefined);
   const path = query.get("path") || "",
     member = query.get("member") || "";
@@ -274,6 +278,7 @@ export async function corpusInfo(access: CorpusAccess, query: URLSearchParams) {
     requireCorpus(info, "ARCHIVE_MEMBER_NOT_FOUND");
     return {
       ...file,
+      ...readerConfig,
       path: member,
       snapshot,
       mime: corpusMime(member),
@@ -285,6 +290,7 @@ export async function corpusInfo(access: CorpusAccess, query: URLSearchParams) {
   }
   return {
     ...file,
+    ...readerConfig,
     snapshot,
     mime,
     history: corpus.history(file.libraryId),

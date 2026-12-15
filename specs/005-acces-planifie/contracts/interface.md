@@ -25,7 +25,7 @@ modifier les codes de réponse. Les tests associés sont dans [validation.md](..
 
 ## Décision de notification Work
 
-Le résultat de `maria_corpus_commit` de l’exécution courante pilote la décision.
+Le résultat de `cahier_corpus_commit` de l’exécution courante pilote la décision.
 `status.run.receipt` est un reçu historique : il peut conserver `changed>0` et
 `notify=true` alors que l’appel rejoué retourne `notify=false`. Le statut publié
 sert à décrire correctement un événement, jamais à rendre nouveau un événement

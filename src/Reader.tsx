@@ -166,36 +166,37 @@ export function Reader({ id, query }: { id: string; query?: string }) {
                               — consulter le fichier original]
                             </span>
                           ),
-                          a: ({ href, children }) =>
-                            href?.startsWith("#") && !href.startsWith("#/") ? (
-                              <AppLink href={href}>{children}</AppLink>
-                            ) : applicationHref(href || "") ? (
-                              <AppLink href={applicationHref(href || "")!}>
-                                {children}
-                              </AppLink>
-                            ) : (
+                          a: ({ href, children }) => {
+                            const route = applicationHref(href || "");
+                            if (
+                              route ||
+                              (href?.startsWith("#") && !href.startsWith("#/"))
+                            )
+                              return (
+                                <AppLink href={route || href}>
+                                  {children}
+                                </AppLink>
+                              );
+                            const ref = resolveCorpusLink(
+                              doc.filename,
+                              href || "",
+                              doc.linkRoots,
+                            );
+                            return (
                               <AppLink
                                 href={
-                                  resolveCorpusLink(doc.filename, href || "")
-                                    ? corpusUrl(
-                                        resolveCorpusLink(
-                                          doc.filename,
-                                          href || "",
-                                        )!.path,
-                                      ) +
-                                      `&fragment=${encodeURIComponent(resolveCorpusLink(doc.filename, href || "")!.fragment)}`
+                                  ref
+                                    ? corpusUrl(ref.path) +
+                                      `&fragment=${encodeURIComponent(ref.fragment)}`
                                     : href
                                 }
-                                target={
-                                  resolveCorpusLink(doc.filename, href || "")
-                                    ? undefined
-                                    : "_blank"
-                                }
+                                target={ref ? undefined : "_blank"}
                                 rel="noopener noreferrer"
                               >
                                 {children}
                               </AppLink>
-                            ),
+                            );
+                          },
                         }}
                       >
                         {doc.body}

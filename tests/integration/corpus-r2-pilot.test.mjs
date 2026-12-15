@@ -4,7 +4,7 @@ import { blobKey } from "../../server/corpus-blobs.ts";
 import { createCorpusBlobs } from "../../server/corpus-storage.ts";
 import { createCorpus, sha } from "../../server/corpus.ts";
 import { openStore } from "../../server/store.ts";
-import { CORPUS_FOLDER } from "../../shared/corpus.ts";
+import { DEMO_CORPUS_FOLDER_ID } from "../../shared/corpus.ts";
 import { createCorpusR2Rollout } from "../../worker/corpus-r2-rollout.ts";
 
 test("one additional pilot upload uses R2 while the two published ZIPs determine readiness", async (t) => {
@@ -53,7 +53,7 @@ test("one additional pilot upload uses R2 while the two published ZIPs determine
   const digests = entries.map(({ filename }) => sha(filename));
   const manifest = {
     schema_version: 3,
-    folder: { id: CORPUS_FOLDER, path: "/Lettre Maria" },
+    folder: { id: DEMO_CORPUS_FOLDER_ID, path: "/Corpus" },
     complete: true,
     files,
   };

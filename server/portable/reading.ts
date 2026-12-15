@@ -84,6 +84,7 @@ function parseRange(value: string, size: number) {
 export function portableReading(
   db: SqlDatabase,
   corpus: ReturnType<typeof portableCorpus>,
+  linkRoots: readonly string[] = [],
 ) {
   async function snapshot(id?: string | null) {
     const key = id || (await setting(db, "published"));
@@ -146,6 +147,7 @@ export function portableReading(
       : undefined;
     return {
       enabled: true,
+      mode: "ingest",
       snapshot: key || null,
       total: Number(counts?.total || 0),
       cursor: Number(counts?.total || 0),
@@ -160,9 +162,6 @@ export function portableReading(
       snapshotCurrent: Boolean(key),
       limits: {
         fileBytes: PORTABLE_INDEX_LIMIT,
-        textBytes: 384 * 1024 * 1024,
-        dailyReads: 100000,
-        dailyWrites: 20000,
       },
     };
   }
@@ -315,18 +314,27 @@ export function portableReading(
     };
   }
   function snapshotBlobs(entries: PortableEntry[]): CorpusBlobs {
-    const keys = new Map(
-      entries.map((entry) => [blobKey(entry.content_hash!), entry]),
-    );
+    const copies = new Map<string, { key: string; size: number }[]>();
+    for (const entry of entries) {
+      if (!entry.content_hash || !entry.storage_key) continue;
+      const key = blobKey(entry.content_hash);
+      const original = {
+        key: entry.storage_key,
+        size: Number(entry.byte_count),
+      };
+      const alternatives = copies.get(key);
+      if (alternatives) alternatives.push(original);
+      else copies.set(key, [original]);
+    }
     return {
       async get(key, range) {
-        const row = keys.get(key);
-        const body = row?.storage_key
-          ? await corpus.storage.open(row.storage_key, range)
-          : null;
-        return body
-          ? { body, size: range?.length ?? Number(row!.byte_count) }
-          : null;
+        const alternatives = copies.get(key) || [];
+        for (let index = alternatives.length - 1; index >= 0; index--) {
+          const original = alternatives[index];
+          const body = await corpus.storage.open(original.key, range);
+          if (body) return { body, size: range?.length ?? original.size };
+        }
+        return null;
       },
     };
   }
@@ -358,6 +366,7 @@ export function portableReading(
     const access = {
       blobs: snapshotBlobs(entries),
       corpus: {
+        linkRoots: () => linkRoots,
         find(path: string) {
           const result = entries.find((entry) => entry.path === path);
           return result ? portableFile(result) : null;
@@ -396,6 +405,7 @@ export function portableReading(
     const seen = new Set<number>();
     return {
       ...file,
+      ...(linkRoots.length ? { linkRoots } : {}),
       path: member || path,
       bytes: item?.bytes ?? file.bytes,
       mime: corpusMime(member || path),
@@ -598,7 +608,7 @@ export function portableReading(
       ]);
     const targets = new Map<string, [string, string]>();
     const resolved = references.flatMap(({ href }) => {
-      const ref = resolveDocumentLink(path, href);
+      const ref = resolveDocumentLink(path, href, linkRoots);
       if (!ref) return [];
       const snapshot = ref.snapshot || run.id;
       const targetHash = sha(ref.path);
@@ -650,7 +660,7 @@ export function portableReading(
       ...new Set(
         backlinks
           .filter((entry) => {
-            const ref = resolveDocumentLink(entry.path, entry.href);
+            const ref = resolveDocumentLink(entry.path, entry.href, linkRoots);
             return (
               ref?.path === path && (!ref.snapshot || ref.snapshot === run.id)
             );

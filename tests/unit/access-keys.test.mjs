@@ -2,21 +2,12 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { configuredAccessKeys } from "../../shared/access-keys.ts";
 
-test("portable access keys use the generic names with a fallback for existing installations", () => {
-  const legacy = {
-    MARIA_ADMIN_TOKEN: "old-admin",
-    MARIA_VIEWER_TOKEN: "old-reader",
-  };
-  assert.deepEqual(configuredAccessKeys(legacy), {
-    adminToken: "old-admin",
-    readerToken: "old-reader",
-  });
+test("portable access keys use the installation variables", () => {
   assert.deepEqual(
     configuredAccessKeys({
-      ...legacy,
-      CAHIER_ADMIN_TOKEN: "new-admin",
-      CAHIER_VIEWER_TOKEN: "",
+      CAHIER_ADMIN_TOKEN: "admin",
+      CAHIER_VIEWER_TOKEN: "reader",
     }),
-    { adminToken: "new-admin", readerToken: "old-reader" },
+    { adminToken: "admin", readerToken: "reader" },
   );
 });

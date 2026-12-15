@@ -105,8 +105,8 @@ async function collectedCorpus(t, bytes, assemblyTimeout) {
       CAHIER_INGEST_TOKEN: token,
       CORPUS_SOURCE: "directory",
       CORPUS_SOURCE_ID: "portable-worker-fixture",
-      MARIA_ADMIN_TOKEN: admin,
-      MARIA_VIEWER_TOKEN: reader,
+      CAHIER_ADMIN_TOKEN: admin,
+      CAHIER_VIEWER_TOKEN: reader,
       PUBLIC_APP_ORIGIN: origin,
     },
   });

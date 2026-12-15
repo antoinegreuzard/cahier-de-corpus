@@ -13,15 +13,18 @@ export function deploymentTargets(environment = process.env) {
   return {
     get account() {
       return requireMatch(
-        "MARIA_PREVIEW_CLOUDFLARE_ACCOUNT_ID",
+        "CAHIER_PREVIEW_CLOUDFLARE_ACCOUNT_ID",
         /^[a-f0-9]{32}$/,
       );
     },
     get workersSubdomain() {
-      return requireMatch("MARIA_PREVIEW_WORKERS_SUBDOMAIN", /^[a-z0-9-]+$/);
+      return requireMatch("CAHIER_PREVIEW_WORKERS_SUBDOMAIN", /^[a-z0-9-]+$/);
     },
     get teamSlug() {
-      return requireMatch("MARIA_PREVIEW_VERCEL_TEAM_SLUG", /^[a-z0-9-]+$/);
+      return requireMatch("CAHIER_PREVIEW_VERCEL_TEAM_SLUG", /^[a-z0-9-]+$/);
+    },
+    get previewProjectSlug() {
+      return environment.CAHIER_PREVIEW_VERCEL_PROJECT_SLUG || undefined;
     },
     get project() {
       return requireMatch("VERCEL_PROJECT_ID", /^prj_[A-Za-z0-9]+$/);
@@ -45,10 +48,10 @@ export function previewProject(
   environment: NodeJS.ProcessEnv = process.env,
   production?: string,
 ) {
-  const project = environment.MARIA_PREVIEW_VERCEL_PROJECT_ID;
+  const project = environment.CAHIER_PREVIEW_VERCEL_PROJECT_ID;
   assert.ok(
     project && /^prj_[A-Za-z0-9]+$/.test(project),
-    "Configurer MARIA_PREVIEW_VERCEL_PROJECT_ID pour un projet d’aperçu dédié.",
+    "Configurer CAHIER_PREVIEW_VERCEL_PROJECT_ID pour un projet d’aperçu dédié.",
   );
   assert.notEqual(
     project,
@@ -81,7 +84,7 @@ export function validatePR(pr: PreviewPR) {
 export function availablePreview(names: string[], number: number) {
   const name = previewName(String(number));
   const active = new Set(
-    names.filter((n) => /^lettre-maria-pr-[1-9][0-9]*$/.test(n)),
+    names.filter((n) => /^cahier-de-corpus-pr-[1-9][0-9]*$/.test(n)),
   );
   return active.has(name) || active.size < PREVIEW_MAX;
 }
@@ -145,8 +148,9 @@ export function workerUpload(
   origin: string,
   keys: { admin: string; reader: string },
   botId: PreviewBotId = { enabled: false, preserveSecret: false },
+  projectSlug?: string,
 ) {
-  previewOrigin(origin);
+  previewOrigin(origin, undefined, projectSlug);
   assert.ok(!botId.enabled || botId.preserveSecret, "Secret BotID requis.");
   assert.ok(
     keys.admin.length >= 32 &&
@@ -157,18 +161,21 @@ export function workerUpload(
     {
       type: "durable_object_namespace",
       name: "ARCHIVE",
-      class_name: "MariaArchive",
+      class_name: "CahierArchive",
     },
     ...Object.entries({
       APP_ENV: "preview",
       SECURE_COOKIES: "true",
       PUBLIC_APP_ORIGIN: origin,
-      MARIA_BOTID_REQUIRED: String(botId.enabled),
+      CAHIER_BOTID_REQUIRED: String(botId.enabled),
+      ...(projectSlug
+        ? { CAHIER_PREVIEW_VERCEL_PROJECT_SLUG: projectSlug }
+        : {}),
     }).map(([name, text]) => ({ type: "plain_text", name, text })),
-    { type: "secret_text", name: "MARIA_ADMIN_TOKEN", text: keys.admin },
-    { type: "secret_text", name: "MARIA_VIEWER_TOKEN", text: keys.reader },
+    { type: "secret_text", name: "CAHIER_ADMIN_TOKEN", text: keys.admin },
+    { type: "secret_text", name: "CAHIER_VIEWER_TOKEN", text: keys.reader },
     ...(botId.preserveSecret
-      ? [{ type: "inherit", name: "MARIA_BOTID_SECRET" }]
+      ? [{ type: "inherit", name: "CAHIER_BOTID_SECRET" }]
       : []),
   ];
   const form = new FormData();
@@ -185,7 +192,7 @@ export function workerUpload(
           ],
           bindings,
           exports: {
-            MariaArchive: { type: "durable-object", storage: "sqlite" },
+            CahierArchive: { type: "durable-object", storage: "sqlite" },
           },
           observability: { enabled: false },
         }),
@@ -206,7 +213,7 @@ export async function previewKeys(
   projectId = previewProject(),
 ) {
   previewProject(
-    { MARIA_PREVIEW_VERCEL_PROJECT_ID: projectId },
+    { CAHIER_PREVIEW_VERCEL_PROJECT_ID: projectId },
     targets.project,
   );
   // Test-only keys are encrypted in the project's branch-scoped Preview settings.
@@ -216,7 +223,7 @@ export async function previewKeys(
     `/v10/projects/${projectId}/env?gitBranch=${encodeURIComponent(pr.head.ref)}`,
   );
   for (const role of ["admin", "reader"]) {
-    const key = `MARIA_PREVIEW_PR_${pr.number}_${role.toUpperCase()}_KEY`;
+    const key = `CAHIER_PREVIEW_PR_${pr.number}_${role.toUpperCase()}_KEY`;
     const env = existing.envs.find(
       (e: { key: string; gitBranch?: string }) =>
         e.key === key && e.gitBranch === pr.head.ref,
@@ -253,7 +260,7 @@ export async function createPreview(
   workerExists = false,
 ) {
   previewProject(
-    { MARIA_PREVIEW_VERCEL_PROJECT_ID: projectId },
+    { CAHIER_PREVIEW_VERCEL_PROJECT_ID: projectId },
     targets.project,
   );
   validatePR(pr);
@@ -264,6 +271,8 @@ export async function createPreview(
   assert.equal(project.id, projectId);
   assert.equal(project.link?.type, "github");
   assert.equal(String(project.link?.repoId), String(targets.repoId));
+  const projectSlug = targets.previewProjectSlug;
+  if (projectSlug) assert.equal(project.name, projectSlug);
   const botId = await previewBotId(vercel, cf, pr, projectId, workerExists);
   if (botId.enabled)
     assert.equal(
@@ -279,12 +288,12 @@ export async function createPreview(
     assert.equal(deployment.projectId, projectId);
     assert.ok(deployment.target === null || deployment.target === "preview");
     assert.equal(deployment.meta?.githubCommitSha, pr.head.sha);
-    assert.equal(deployment.meta?.mariaPreviewPr, String(pr.number));
+    assert.equal(deployment.meta?.cahierPreviewPr, String(pr.number));
   }
   // A previous build may have inlined a different client-side flag.
   if (
     !deployment ||
-    deployment.meta?.mariaPreviewBotId !== String(botId.enabled)
+    deployment.meta?.cahierPreviewBotId !== String(botId.enabled)
   )
     deployment = await vercel("/v13/deployments", "POST", {
       name: project.name,
@@ -304,9 +313,9 @@ export async function createPreview(
       },
       meta: {
         githubCommitSha: pr.head.sha,
-        mariaPreviewPr: String(pr.number),
-        mariaPreviewWorker: name,
-        mariaPreviewBotId: String(botId.enabled),
+        cahierPreviewPr: String(pr.number),
+        cahierPreviewWorker: name,
+        cahierPreviewBotId: String(botId.enabled),
       },
       projectSettings: {
         framework: "nextjs",
@@ -316,13 +325,13 @@ export async function createPreview(
         outputDirectory: null,
       },
       env: {
-        MARIA_BACKEND_URL: backend,
-        MARIA_BOTID_ENABLED: String(botId.enabled),
+        CAHIER_BACKEND_URL: backend,
+        CAHIER_BOTID_ENABLED: String(botId.enabled),
       },
       build: {
         env: {
-          MARIA_BACKEND_URL: backend,
-          MARIA_BOTID_ENABLED: String(botId.enabled),
+          CAHIER_BACKEND_URL: backend,
+          CAHIER_BOTID_ENABLED: String(botId.enabled),
         },
       },
     });
@@ -333,8 +342,8 @@ export async function createPreview(
     assert.equal(deployment.projectId, projectId);
     assert.ok(deployment.target === null || deployment.target === "preview");
     assert.equal(deployment.meta?.githubCommitSha, pr.head.sha);
-    assert.equal(deployment.meta?.mariaPreviewPr, String(pr.number));
-    assert.equal(deployment.meta?.mariaPreviewBotId, String(botId.enabled));
+    assert.equal(deployment.meta?.cahierPreviewPr, String(pr.number));
+    assert.equal(deployment.meta?.cahierPreviewBotId, String(botId.enabled));
     if (deployment.readyState === "READY") break;
     assert.ok(
       !["ERROR", "CANCELED"].includes(deployment.readyState),
@@ -348,7 +357,11 @@ export async function createPreview(
     "READY",
     `Vérifier ${id} avant une nouvelle création.`,
   );
-  const origin = previewOrigin(`https://${deployment.url}`, targets.teamSlug);
+  const origin = previewOrigin(
+    `https://${deployment.url}`,
+    targets.teamSlug,
+    projectSlug,
+  );
   assert.deepEqual(
     await previewBotId(vercel, cf, pr, projectId, workerExists),
     botId,
@@ -357,7 +370,7 @@ export async function createPreview(
   await cf(
     `/workers/scripts/${name}`,
     "PUT",
-    workerUpload(code, origin, keys, botId),
+    workerUpload(code, origin, keys, botId, projectSlug),
   );
   await cf(`/workers/scripts/${name}/subdomain`, "POST", {
     enabled: true,
@@ -377,7 +390,7 @@ export async function deletePreview(
   branch?: string,
 ) {
   previewProject(
-    { MARIA_PREVIEW_VERCEL_PROJECT_ID: projectId },
+    { CAHIER_PREVIEW_VERCEL_PROJECT_ID: projectId },
     targets.project,
   );
   const name = previewName(String(number));
@@ -413,7 +426,7 @@ export async function deletePreview(
               { type: "plain_text", name: "APP_ENV", text: "preview" },
             ],
             exports: {
-              MariaArchive: { type: "durable-object", state: "deleted" },
+              CahierArchive: { type: "durable-object", state: "deleted" },
             },
           }),
         ],
@@ -433,8 +446,8 @@ export async function deletePreview(
   }
   for (const d of deployments)
     if (
-      d.meta?.mariaPreviewPr === String(number) &&
-      d.meta?.mariaPreviewWorker === name
+      d.meta?.cahierPreviewPr === String(number) &&
+      d.meta?.cahierPreviewWorker === name
     ) {
       assert.match(d.uid, /^dpl_[A-Za-z0-9]+$/);
       await vercel(`/v13/deployments/${d.uid}`, "DELETE");
@@ -442,15 +455,15 @@ export async function deletePreview(
   const envs = await vercel(`/v10/projects/${projectId}/env`);
   for (const e of envs.envs)
     if (
-      new RegExp(`^MARIA_PREVIEW_PR_${number}_(ADMIN|READER)_KEY$`).test(
+      new RegExp(`^CAHIER_PREVIEW_PR_${number}_(ADMIN|READER)_KEY$`).test(
         e.key,
       ) ||
       (branch &&
         e.gitBranch === branch &&
         [
-          "MARIA_BOTID_ENABLED",
-          "MARIA_BOTID_SECRET",
-          "MARIA_BACKEND_URL",
+          "CAHIER_BOTID_ENABLED",
+          "CAHIER_BOTID_SECRET",
+          "CAHIER_BACKEND_URL",
         ].includes(e.key) &&
         e.target.length === 1 &&
         e.target[0] === "preview" &&

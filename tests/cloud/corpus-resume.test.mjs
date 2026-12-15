@@ -1,7 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { createCloud, inspectArchive } from "../helpers/cloud.mjs";
-import { CORPUS_FOLDER } from "../../shared/corpus.ts";
+import { DEMO_CORPUS_FOLDER_ID } from "../../shared/corpus.ts";
 import { sha } from "../../server/corpus.ts";
 
 test("6776-file resume reuses 6770 originals, batches metadata and writes only changed versions", async (t) => {
@@ -16,11 +16,12 @@ test("6776-file resume reuses 6770 originals, batches metadata and writes only c
   }));
   let manifest = {
     schema_version: 3,
-    folder: { id: CORPUS_FOLDER, path: "/Lettre Maria" },
+    folder: { id: DEMO_CORPUS_FOLDER_ID, path: "/Corpus" },
     complete: true,
     files,
   };
   const { mf, admin } = createCloud({
+    oauth: { CAHIER_CORPUS_FOLDER_ID: manifest.folder.id },
     outboundService: async (req) =>
       req.url.endsWith("/manifest")
         ? Response.json(manifest)
@@ -28,7 +29,7 @@ test("6776-file resume reuses 6770 originals, batches metadata and writes only c
   });
   t.after(() => mf.dispose());
   const ns = await mf.getDurableObjectNamespace("ARCHIVE");
-  const stub = ns.get(ns.idFromName("lettre-maria"));
+  const stub = ns.get(ns.idFromName("cahier-de-corpus"));
   const url = "https://files.example.test/manifest";
   const first = await stub.corpusOperation("begin", { url });
   assert.ok(first.run, first.error);

@@ -70,7 +70,7 @@ test("private R2 adapter verifies bytes, deduplicates, reads ranges and only cle
     platform: "node",
     external: ["cloudflare:workers"],
   });
-  const directory = await mkdtemp(join(tmpdir(), "maria-r2-test-"));
+  const directory = await mkdtemp(join(tmpdir(), "cahier-r2-test-"));
   const options = convertV4MiniflareOptions({
     modules: true,
     script: outputFiles[0].text,
@@ -94,7 +94,7 @@ test("private R2 adapter verifies bytes, deduplicates, reads ranges and only cle
     );
   const objects = async () =>
     (await (await mf.getR2Bucket("BUCKET")).list()).objects;
-  const original = "lettre maria";
+  const original = "cahier-de-corpus";
   const key = hash(original);
   const fixture = { bytes: original.length };
   assert.deepEqual(await (await call(key, fixture, original)).json(), {

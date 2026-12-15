@@ -151,7 +151,7 @@ for (const [provider, reader] of [
     assert.equal(html.includes("test-access-token"), false);
     const session = callback.headers
       .getSetCookie()
-      .find((value) => value.startsWith("maria_session="));
+      .find((value) => value.startsWith("cahier_session="));
     assert.match(session, /HttpOnly.*Secure.*SameSite=Strict/);
     const access = await (
       await get("/api/access", session.split(";")[0])
@@ -180,7 +180,7 @@ for (const [provider, reader] of [
       assert.equal(
         rejected.headers
           .getSetCookie()
-          .some((value) => value.startsWith("maria_session=")),
+          .some((value) => value.startsWith("cahier_session=")),
         false,
       );
     }

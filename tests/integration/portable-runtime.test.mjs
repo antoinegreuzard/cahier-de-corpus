@@ -252,6 +252,13 @@ for (const [engine, url] of databases) {
       });
       assert.equal(requested.status, 202);
       await finish(runtime);
+      const index = await read(runtime, "/api/search-index", {
+        headers: { cookie: viewer },
+      });
+      assert.equal(index.status, 200);
+      const indexStatus = await index.json();
+      assert.equal(indexStatus.mode, "ingest");
+      assert.deepEqual(Object.keys(indexStatus.limits), ["fileBytes"]);
       const result = await read(runtime, "/api/corpus?scope=content&q=ete", {
         headers: { cookie: viewer },
       });

@@ -1,5 +1,6 @@
 import { createHash, randomUUID } from "node:crypto";
 import { fileFormat, fold } from "../../shared/search.ts";
+import { FILE_IMPORT_ORIGIN } from "../../shared/branding.ts";
 import type {
   DocumentDetail,
   DocumentSummary,
@@ -93,7 +94,14 @@ async function* base64(reader: ReadableStreamDefaultReader<Uint8Array>) {
   }
 }
 
-export function createPortableNotes(db: SqlDatabase, blobs: PortableBlobStore) {
+export function createPortableNotes(
+  db: SqlDatabase,
+  blobs: PortableBlobStore,
+  previousImportOrigin?: string,
+) {
+  const previousOrigin = previousImportOrigin?.trim().slice(0, 200);
+  const displayOrigin = (origin: string) =>
+    previousOrigin && origin === previousOrigin ? FILE_IMPORT_ORIGIN : origin;
   const searchBlob =
     db.dialect === "postgres"
       ? "BYTEA"
@@ -256,7 +264,9 @@ export function createPortableNotes(db: SqlDatabase, blobs: PortableBlobStore) {
   ): Promise<ImportResult> {
     if (!Array.isArray(records) || !records.length || records.length > 1000)
       throw new Error("Importer entre 1 et 1 000 documents.");
-    const validated = records.map(validateRecord);
+    const validated = records.map((record) =>
+      validateRecord(record, previousOrigin),
+    );
     if (
       validated.reduce((size, record) => size + record.blob.length, 0) >
       100 * 1024 * 1024
@@ -312,8 +322,11 @@ export function createPortableNotes(db: SqlDatabase, blobs: PortableBlobStore) {
             !unchanged &&
             (
               await transaction.query(
-                "SELECT 1 FROM cahier_note_versions WHERE document_id=? AND hash IN (?,?) LIMIT 1",
-                [id, record.hash, record.equivalentHash()],
+                `SELECT 1 FROM cahier_note_versions WHERE document_id=? AND hash IN (${record
+                  .hashesForComparison()
+                  .map(() => "?")
+                  .join(",")}) LIMIT 1`,
+                [id, ...record.hashesForComparison()],
               )
             ).length > 0;
           if (unchanged || archived) {
@@ -436,6 +449,7 @@ export function createPortableNotes(db: SqlDatabase, blobs: PortableBlobStore) {
           ...summary
         }) => ({
           ...summary,
+          origin: displayOrigin(summary.origin),
           id: document_id,
           revision_id: Number(id),
           version: Number(summary.version),
@@ -456,6 +470,7 @@ export function createPortableNotes(db: SqlDatabase, blobs: PortableBlobStore) {
   async function document(
     id: string,
     version?: number | null,
+    metadataOnly = false,
   ): Promise<DocumentDetail | null> {
     const row = (
       await db.query<NoteVersion>(
@@ -476,10 +491,11 @@ export function createPortableNotes(db: SqlDatabase, blobs: PortableBlobStore) {
     );
     return {
       ...revision,
+      origin: displayOrigin(revision.origin),
       id: Number(row.id),
       version: Number(row.version),
       bytes: Number(row.bytes),
-      body: await readText(row),
+      body: metadataOnly ? "" : await readText(row),
       versions: versions.map((item) => ({
         ...item,
         version: Number(item.version),

@@ -3,8 +3,8 @@ import { randomBytes } from "node:crypto";
 import { readFileSync } from "node:fs";
 
 const workerName = "cahier-de-corpus";
-const archiveClass = "MariaArchive";
-const archiveName = "lettre-maria";
+const archiveClass = "CahierArchive";
+const archiveName = "cahier-de-corpus";
 
 /** @param {Miniflare} mf */
 export function inspectArchive(mf) {
@@ -13,17 +13,19 @@ export function inspectArchive(mf) {
   });
 }
 
-/** @param {{port?: number, persistence?: string, admin?: string, reader?: string, oauth?: Record<string, string>, probe?: boolean, coverage?: boolean, r2?: boolean, outboundService?: (request: Request) => Promise<Response>}} [options] */
+/** @param {{port?: number, persistence?: string, archiveObject?: string, archiveNamespace?: string, admin?: string, reader?: string, oauth?: Record<string, string>, probe?: boolean, coverage?: boolean, r2?: boolean, outboundService?: (request: Request) => Promise<Response>}} [options] */
 export function createCloud({
   port,
   persistence,
+  archiveObject = archiveName,
+  archiveNamespace = `${archiveObject}-${archiveClass}`,
   admin = randomBytes(32).toString("hex"),
   reader = randomBytes(32).toString("hex"),
   oauth = {},
   outboundService,
   probe = false,
   r2 = false,
-  coverage = process.env.MARIA_WORKER_COVERAGE === "true",
+  coverage = process.env.CAHIER_WORKER_COVERAGE === "true",
 } = {}) {
   const bundle = coverage
     ? ".local/coverage-worker/index.js"
@@ -47,8 +49,9 @@ export function createCloud({
     kvNamespaces: ["OAUTH_KV"],
     ...(r2 ? { r2Buckets: ["CORPUS_R2"] } : {}),
     bindings: {
-      MARIA_ADMIN_TOKEN: admin,
-      MARIA_VIEWER_TOKEN: reader,
+      CAHIER_ADMIN_TOKEN: admin,
+      CAHIER_VIEWER_TOKEN: reader,
+      CAHIER_ARCHIVE_OBJECT_NAME: archiveObject,
       SECURE_COOKIES: "false",
       PUBLIC_APP_ORIGIN: "https://cahier.example.test",
       ...oauth,
@@ -58,9 +61,7 @@ export function createCloud({
         className: archiveClass,
         useSQLite: true,
         // Keep the Durable Object id and on-disk database from dev:corpus.
-        ...(persistence
-          ? { unsafeUniqueKey: `${archiveName}-${archiveClass}` }
-          : {}),
+        ...(persistence ? { unsafeUniqueKey: archiveNamespace } : {}),
       },
     },
     assets: {

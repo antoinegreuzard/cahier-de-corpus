@@ -9,7 +9,10 @@ import {
   safeCorpusPath,
 } from "../../server/corpus.ts";
 import { createApp } from "../../server/app.ts";
-import { CORPUS_FOLDER, resolveCorpusLink } from "../../shared/corpus.ts";
+import {
+  DEMO_CORPUS_FOLDER_ID,
+  resolveCorpusLink,
+} from "../../shared/corpus.ts";
 import { blobKey } from "../../server/corpus-blobs.ts";
 import { readCorpusPack } from "../../server/corpus-pack.ts";
 import { zipEntries } from "../helpers/library-bundle.mjs";
@@ -27,7 +30,7 @@ const meta = (id, path, bytes, extra = {}) => ({
 });
 const manifest = (files) => ({
   schema_version: 3,
-  folder: { id: CORPUS_FOLDER, path: "/Lettre Maria" },
+  folder: { id: DEMO_CORPUS_FOLDER_ID, path: "/Corpus" },
   complete: true,
   files,
 });
@@ -288,14 +291,18 @@ test("manifest rejects incomplete, duplicate, escaped and outside paths; absent 
     path: "a/b.md",
     fragment: "ici",
   });
-  assert.deepEqual(resolveCorpusLink("a/b.md", "/Lettre Maria/Sources/a.pdf"), {
-    path: "Sources/a.pdf",
-    fragment: "",
-  });
+  assert.deepEqual(
+    resolveCorpusLink("a/b.md", "/Corpus/Sources/a.pdf", ["/Corpus"]),
+    {
+      path: "Sources/a.pdf",
+      fragment: "",
+    },
+  );
   assert.deepEqual(
     resolveCorpusLink(
       "a/b.md",
-      "/Lettre%20Maria/Sources/%C3%A9preuve.md#r%C3%A9sum%C3%A9",
+      "/Fonds%20ancien/Sources/%C3%A9preuve.md#r%C3%A9sum%C3%A9",
+      ["/Corpus", "/Fonds ancien"],
     ),
     { path: "Sources/épreuve.md", fragment: "résumé" },
   );
@@ -303,10 +310,46 @@ test("manifest rejects incomplete, duplicate, escaped and outside paths; absent 
     path: "Sources/",
     fragment: "",
   });
-  assert.deepEqual(resolveCorpusLink("a/b.md", "/Lettre%20Maria"), {
-    path: "",
-    fragment: "",
+  assert.deepEqual(
+    resolveCorpusLink("a/b.md", "/Fonds%20ancien", ["/Fonds ancien"]),
+    {
+      path: "",
+      fragment: "",
+    },
+  );
+});
+
+test("corpus transfer validates the installed source folder and remembers its link root", (t) => {
+  const { store, corpus } = setup(t);
+  const m = manifest([meta("a", "a.txt", 1)]);
+  m.folder = { id: "f".repeat(32), path: "/Fonds de test/Articles" };
+  assert.throws(
+    () => parseCorpusManifest(m, "e".repeat(32)),
+    /INVALID_CORPUS_MANIFEST/,
+  );
+  assert.throws(
+    () => parseCorpusManifest(m, m.folder.id, "/Autre"),
+    /INVALID_CORPUS_MANIFEST/,
+  );
+  assert.doesNotThrow(() => parseCorpusManifest(m, m.folder.id, m.folder.path));
+  const installed = createCorpus(store, m.folder.id, {
+    folderPath: m.folder.path,
+    linkRoots: ["/Fonds ancien"],
   });
+  assert.deepEqual(installed.linkRoots(), ["/Fonds ancien", m.folder.path]);
+  corpus.begin(m);
+  assert.deepEqual(createCorpus(store).linkRoots(), [m.folder.path]);
+  assert.deepEqual(
+    resolveCorpusLink(
+      "a.txt",
+      "/Fonds%20de%20test/Articles/a.txt",
+      corpus.linkRoots(),
+    ),
+    {
+      path: "a.txt",
+      fragment: "",
+    },
+  );
 });
 
 test("removed files remain historical, reappear with a new version, and known revisions cannot change bytes", (t) => {
@@ -468,9 +511,9 @@ test("authenticated browsing: HTML isolation, links, ZIP member provenance, down
   );
   const body = await html.text();
   assert.match(body, /data:image\/png;base64/);
-  assert.match(body, /data-maria-path="Sources\/protocole.json"/);
+  assert.match(body, /data-cahier-path="Sources\/protocole.json"/);
   assert.doesNotMatch(body, /<base|<iframe|<form|http-equiv/);
-  assert.match(body, /data-maria-path/);
+  assert.match(body, /data-cahier-path/);
   for (const [path, member] of [
     ["Sources/atlas.html", ""],
     ["Sources/source.zip", "atlas.html"],

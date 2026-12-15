@@ -2,8 +2,8 @@ const route =
   /^\/(?:$|\?|documents(?:[/?#]|$)|corpus(?:[?#]|$)|historique(?:[?#]|$)|journal(?:[?#]|$)|administration(?:[?#]|$))/;
 const internalOrigin = "https://cahier.invalid";
 const configuredOrigins = [
-  process.env.NEXT_PUBLIC_MARIA_APP_ORIGIN,
-  ...(process.env.NEXT_PUBLIC_MARIA_LINK_ORIGINS || "").split(","),
+  process.env.NEXT_PUBLIC_CAHIER_APP_ORIGIN,
+  ...(process.env.NEXT_PUBLIC_CAHIER_LINK_ORIGINS || "").split(","),
 ].map((origin) => origin?.trim());
 /** Only recognized application links may navigate out of a sandboxed atlas. */
 export function applicationHref(

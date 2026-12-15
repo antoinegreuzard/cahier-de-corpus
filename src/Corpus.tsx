@@ -44,6 +44,7 @@ type Catalog = {
 type Info = CorpusEntry & {
   snapshot: string;
   mime: string;
+  linkRoots?: readonly string[];
   archivePath?: string;
   neighbors?: { previous: string | null; next: string | null };
   history: { snapshot: string; path: string; version: number }[];
@@ -222,7 +223,7 @@ function CorpusReader({
     const receive = (e: MessageEvent) => {
       if (e.source !== frame.current?.contentWindow) return;
       if (
-        e.data?.type === "maria-app-link" &&
+        e.data?.type === "cahier-app-link" &&
         typeof e.data.href === "string"
       ) {
         const href = applicationHref(e.data.href);
@@ -230,7 +231,7 @@ function CorpusReader({
         return;
       }
       if (
-        e.data?.type !== "maria-corpus-link" ||
+        e.data?.type !== "cahier-corpus-link" ||
         typeof e.data.path !== "string"
       )
         return;
@@ -282,7 +283,7 @@ function CorpusReader({
             <p className="corpus-path">
               Pièce extraite de{" "}
               <AppLink href={corpusUrl(path, snap)}>{path}</AppLink>. Ce n’est
-              pas un fichier individuel de la Bibliothèque.
+              pas un fichier source distinct.
             </p>
           )}
           <p>
@@ -384,6 +385,7 @@ function CorpusReader({
                 markdown={/\.md$|\.markdown$/i.test(member || path)}
                 fragment={fragment}
                 highlight={highlight}
+                linkRoots={data.linkRoots}
               />
             </div>
           ) : (
@@ -419,6 +421,7 @@ function CorpusText({
   fragment,
   member,
   highlight,
+  linkRoots,
 }: {
   path: string;
   snapshot: string;
@@ -426,6 +429,7 @@ function CorpusText({
   fragment: string;
   member: string;
   highlight: string;
+  linkRoots?: readonly string[];
 }) {
   const { data, error } = useCorpus<{ body: string }>(
     url(path, snapshot, "text", member),
@@ -460,7 +464,11 @@ function CorpusText({
             a: ({ href, children }) => {
               const app = applicationHref(href || "");
               if (app) return <AppLink href={app}>{children}</AppLink>;
-              const ref = resolveCorpusLink(member || path, href || "");
+              const ref = resolveCorpusLink(
+                member || path,
+                href || "",
+                linkRoots,
+              );
               return (
                 <AppLink
                   href={
@@ -483,6 +491,7 @@ function CorpusText({
               const ref = resolveCorpusLink(
                 member || path,
                 typeof src === "string" ? src : "",
+                linkRoots,
               );
               return ref ? (
                 <img

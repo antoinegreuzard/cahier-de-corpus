@@ -5,7 +5,7 @@ import { createCorpus, CorpusError, sha } from "../../server/corpus.ts";
 import { TransferError } from "../../server/library-transfer.ts";
 import { librarySyncStatus } from "../../server/sync-status.ts";
 import { transferFailure } from "../../server/transfer-failure.ts";
-import { CORPUS_FOLDER } from "../../shared/corpus.ts";
+import { DEMO_CORPUS_FOLDER_ID } from "../../shared/corpus.ts";
 
 test("Work status reports validated receipts and unfinished transfers independently of the local folder connector", (t) => {
   const store = openStore();
@@ -18,7 +18,8 @@ test("Work status reports validated receipts and unfinished transfers independen
   });
   assert.equal(librarySyncStatus(store, undefined, true).method, "folder");
   store.setSetting("libraryLastSync", "2026-10-24T16:16:44.127Z");
-  assert.equal(librarySyncStatus(store).method, "work");
+  assert.equal(librarySyncStatus(store).method, "manual");
+  assert.equal(librarySyncStatus(store, undefined, false, true).method, "work");
   const corpus = createCorpus(store);
   const f = {
     libraryId: "libfile_a",
@@ -31,7 +32,7 @@ test("Work status reports validated receipts and unfinished transfers independen
   };
   const m = {
     schema_version: 3,
-    folder: { id: CORPUS_FOLDER, path: "/Lettre Maria" },
+    folder: { id: DEMO_CORPUS_FOLDER_ID, path: "/Corpus" },
     complete: true,
     files: [f],
   };
@@ -44,7 +45,7 @@ test("Work status reports validated receipts and unfinished transfers independen
   corpus.received(id, f.libraryId, f, sha("a"));
   const at = "2026-10-25T06:52:51.749Z";
   corpus.commit(id, m, new Date(at));
-  assert.deepEqual(librarySyncStatus(store, corpus), {
+  assert.deepEqual(librarySyncStatus(store, corpus, false, true), {
     method: "work",
     lastCompletedAt: at,
     active: null,

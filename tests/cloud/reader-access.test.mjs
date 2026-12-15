@@ -7,7 +7,7 @@ import { createCloud } from "../helpers/cloud.mjs";
 import { managedKeysContract } from "../helpers/reader-access.mjs";
 
 test("Cloudflare isolates and revokes reader keys; grants and sessions persist after Worker reconstruction", async (t) => {
-  const persistence = await mkdtemp(join(tmpdir(), "maria-reader-access-"));
+  const persistence = await mkdtemp(join(tmpdir(), "cahier-reader-access-"));
   let cloud = createCloud({ persistence });
   const { admin, reader } = cloud;
   t.after(async () => {

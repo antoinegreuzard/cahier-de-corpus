@@ -18,8 +18,8 @@ export async function nextServer(t, port, backend, origin = "") {
     {
       env: {
         ...env,
-        MARIA_BACKEND_URL: backend,
-        MARIA_LOCAL_BACKEND: "true",
+        CAHIER_BACKEND_URL: backend,
+        CAHIER_LOCAL_BACKEND: "true",
         PUBLIC_APP_ORIGIN: origin,
         NEXT_TELEMETRY_DISABLED: "1",
       },

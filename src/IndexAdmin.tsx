@@ -6,6 +6,10 @@ import { indexPresentation } from "./index-presentation.ts";
 import type { IndexStatus } from "../shared/search.ts";
 import { CoverageDetails } from "./CoverageDetails.tsx";
 const number = (value: number) => value.toLocaleString("fr-FR");
+const volume = (bytes: number) =>
+  bytes < 1024 ** 2
+    ? `${number(bytes)} ${bytes === 1 ? "octet" : "octets"}`
+    : `${number(bytes / 1024 ** 2)} Mio`;
 export function IndexAdmin() {
   const [refresh, setRefresh] = useState(0),
     [busy, setBusy] = useState(false),
@@ -33,6 +37,8 @@ export function IndexAdmin() {
     }
   }
   const presentation = data ? indexPresentation(data) : null;
+  const { textBytes, dailyReads, dailyWrites } = data?.limits ?? {};
+  const dailyLimits = dailyReads !== undefined || dailyWrites !== undefined;
   const automatic =
     data?.enabled && (!data.paused || data.paused === "daily-budget");
   const percent = data?.complete
@@ -84,67 +90,74 @@ export function IndexAdmin() {
             </p>
           )}
           <CoverageDetails status={data} />
-          <div className="maintenance-actions">
-            <button
-              className="button"
-              disabled={busy}
-              onClick={() => change(automatic ? "pause" : "enable")}
-            >
-              {automatic ? (
-                <Pause size={15} aria-hidden="true" />
-              ) : data.paused ? (
-                <RotateCw size={15} aria-hidden="true" />
-              ) : (
-                <Play size={15} aria-hidden="true" />
-              )}
-              {busy
-                ? "Mise à jour…"
-                : automatic
-                  ? data.paused
-                    ? "Suspendre la reprise"
-                    : "Mettre en pause"
-                  : data.indexed
-                    ? "Reprendre l’indexation"
-                    : "Activer l’indexation"}
-            </button>
-          </div>
+          {data.mode !== "ingest" && (
+            <div className="maintenance-actions">
+              <button
+                className="button"
+                disabled={busy}
+                onClick={() => change(automatic ? "pause" : "enable")}
+              >
+                {automatic ? (
+                  <Pause size={15} aria-hidden="true" />
+                ) : data.paused ? (
+                  <RotateCw size={15} aria-hidden="true" />
+                ) : (
+                  <Play size={15} aria-hidden="true" />
+                )}
+                {busy
+                  ? "Mise à jour…"
+                  : automatic
+                    ? data.paused
+                      ? "Suspendre la reprise"
+                      : "Mettre en pause"
+                    : data.indexed
+                      ? "Reprendre l’indexation"
+                      : "Activer l’indexation"}
+              </button>
+            </div>
+          )}
           {message && (
             <p className="notice error" role="alert">
               {message}
             </p>
           )}
-          <details className="index-budget">
-            <summary>
-              Budgets de l’index <ChevronDown size={16} aria-hidden="true" />
-            </summary>
-            <dl>
-              <div>
-                <dt>Texte indexé</dt>
-                <dd>
-                  {(data.bytes / 1024 / 1024).toLocaleString("fr-FR", {
-                    maximumFractionDigits: 1,
-                  })}{" "}
-                  / {number(data.limits.textBytes / 1024 / 1024)} Mio
-                </dd>
-              </div>
-              <div>
-                <dt>Lectures aujourd’hui</dt>
-                <dd>
-                  {number(data.reads)} / {number(data.limits.dailyReads)}
-                </dd>
-              </div>
-              <div>
-                <dt>Écritures aujourd’hui</dt>
-                <dd>
-                  {number(data.writes)} / {number(data.limits.dailyWrites)}
-                </dd>
-              </div>
-            </dl>
-            <p>
-              Les budgets se renouvellent à minuit UTC. La consultation des
-              originaux reste disponible.
-            </p>
-          </details>
+          {(textBytes !== undefined || dailyLimits) && (
+            <details className="index-budget">
+              <summary>
+                Limites de l’indexation{" "}
+                <ChevronDown size={16} aria-hidden="true" />
+              </summary>
+              <dl>
+                {textBytes !== undefined && (
+                  <div>
+                    <dt>Texte indexé</dt>
+                    <dd>
+                      {volume(data.bytes)} / {volume(textBytes)}
+                    </dd>
+                  </div>
+                )}
+                {dailyReads !== undefined && (
+                  <div>
+                    <dt>Lectures aujourd’hui</dt>
+                    <dd>
+                      {number(data.reads)} / {number(dailyReads)}
+                    </dd>
+                  </div>
+                )}
+                {dailyWrites !== undefined && (
+                  <div>
+                    <dt>Écritures aujourd’hui</dt>
+                    <dd>
+                      {number(data.writes)} / {number(dailyWrites)}
+                    </dd>
+                  </div>
+                )}
+              </dl>
+              {dailyLimits && (
+                <p>Les compteurs journaliers repartent à zéro à minuit UTC.</p>
+              )}
+            </details>
+          )}
         </>
       ) : (
         <p role="status">

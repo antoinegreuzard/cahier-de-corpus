@@ -173,7 +173,7 @@ export function mountAccountLogin(
       binding: hash(binding),
       expires: Date.now() + 600000,
     });
-    res.cookie("maria_oauth", binding, {
+    res.cookie("cahier_oauth", binding, {
       httpOnly: true,
       secure: true,
       sameSite: "lax",
@@ -201,7 +201,7 @@ export function mountAccountLogin(
 
   app.get("/api/auth/:provider/callback", async (req, res) => {
     if (!allowCallback(clientAddress(req))) return tooManyAttempts(res);
-    res.clearCookie("maria_oauth", {
+    res.clearCookie("cahier_oauth", {
       httpOnly: true,
       secure: true,
       sameSite: "lax",
@@ -214,7 +214,7 @@ export function mountAccountLogin(
       const provider = name as Provider;
       const url = new URL(req.originalUrl, origin),
         state = url.searchParams.get("state");
-      const binding = requestCookie(req, "maria_oauth");
+      const binding = requestCookie(req, "cahier_oauth");
       if (!state || state.length > 1024 || !binding)
         throw new Error("Session OAuth absente.");
       const capsule = state.startsWith("v1.");
@@ -284,7 +284,7 @@ export function mountAccountLogin(
         const headers = {
           authorization: `Bearer ${tokens.access_token}`,
           accept: "application/vnd.github+json",
-          "user-agent": "LettreMaria-AccountLogin/1.0",
+          "user-agent": "CahierDeCorpus-AccountLogin/1.0",
           "x-github-api-version": "2022-11-28",
         };
         const userResponse = await safeFetch("https://api.github.com/user", {

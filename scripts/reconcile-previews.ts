@@ -64,7 +64,7 @@ const github = client(
 );
 const cf = client(
   "https://api.cloudflare.com",
-  required("MARIA_PREVIEW_CLOUDFLARE_API_TOKEN"),
+  required("CAHIER_PREVIEW_CLOUDFLARE_API_TOKEN"),
   `/client/v4/accounts/${targets.account}`,
 );
 const vercel = client("https://api.vercel.com", vercelToken, "", true);
@@ -94,12 +94,14 @@ do {
 } while (until);
 const ownedIds = new Set(
   [
-    ...workers.map((w) => /^lettre-maria-pr-([1-9][0-9]*)$/.exec(w.id)?.[1]),
-    ...deployments.map((d) => d.meta?.mariaPreviewPr),
+    ...workers.map(
+      (w) => /^cahier-de-corpus-pr-([1-9][0-9]*)$/.exec(w.id)?.[1],
+    ),
+    ...deployments.map((d) => d.meta?.cahierPreviewPr),
     ...(await vercel(`/v10/projects/${projectId}/env`)).envs.map(
       (e: { key: string; target: string[] }) =>
         e.target.length === 1 && e.target[0] === "preview"
-          ? /^MARIA_PREVIEW_PR_([1-9][0-9]*)_(ADMIN|READER)_KEY$/.exec(
+          ? /^CAHIER_PREVIEW_PR_([1-9][0-9]*)_(ADMIN|READER)_KEY$/.exec(
               e.key,
             )?.[1]
           : undefined,
@@ -141,7 +143,7 @@ for (const pr of open.sort((a, b) => a.number - b.number)) {
   const old = deployments.find(
     (d) =>
       d.state === "READY" &&
-      d.meta?.mariaPreviewPr === String(pr.number) &&
+      d.meta?.cahierPreviewPr === String(pr.number) &&
       d.meta?.githubCommitSha === pr.head.sha,
   );
   if (old && workers.some((w) => w.id === previewName(String(pr.number)))) {
@@ -256,7 +258,11 @@ for (const pr of open.sort((a, b) => a.number - b.number)) {
   });
   await github(`/deployments/${record.id}/statuses`, "POST", {
     state: "success",
-    environment_url: previewOrigin(deployment.origin, targets.teamSlug),
+    environment_url: previewOrigin(
+      deployment.origin,
+      targets.teamSlug,
+      targets.previewProjectSlug,
+    ),
     auto_inactive: true,
     description: "Sessions, données privées et téléchargements vérifiés",
   });

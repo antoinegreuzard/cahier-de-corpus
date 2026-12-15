@@ -5,7 +5,7 @@ import { openStore } from "../../server/store.ts";
 import { createCorpus, sha } from "../../server/corpus.ts";
 import { publicationCatalog } from "../../server/publication-catalog.ts";
 import { createApp } from "../../server/app.ts";
-import { CORPUS_FOLDER } from "../../shared/corpus.ts";
+import { DEMO_CORPUS_FOLDER_ID } from "../../shared/corpus.ts";
 import { tick } from "../../server/schedule.ts";
 
 function setup(t) {
@@ -18,7 +18,7 @@ function setup(t) {
     const now = new Date((clock += 1000));
     const m = {
       schema_version: 3,
-      folder: { id: CORPUS_FOLDER, path: "/Lettre Maria" },
+      folder: { id: DEMO_CORPUS_FOLDER_ID, path: "/Corpus" },
       complete: true,
       files: files.map(([id, path, body]) => ({
         libraryId: `libfile_${id}`,

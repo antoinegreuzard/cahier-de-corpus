@@ -12,4 +12,4 @@ export const SITE_DESCRIPTION =
 
 export const FILE_IMPORT_ORIGIN = "Import de fichiers";
 // Previously stored document fingerprints include this exact provenance.
-export const LEGACY_LIBRARY_IMPORT_ORIGIN = "Librairie · Lettre Maria";
+export const LEGACY_LIBRARY_IMPORT_ORIGIN = "Librairie";
