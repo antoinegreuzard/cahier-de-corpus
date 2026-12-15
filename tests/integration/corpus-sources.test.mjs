@@ -216,7 +216,7 @@ test("Google signs a scoped service-account assertion without trusting a supplie
   );
 });
 
-test("OneDrive follows Graph pages and does not send authorization to the temporary download host", async () => {
+test("OneDrive follows Graph pages and refreshes an expired download link without forwarding authorization", async () => {
   const graphUrl = "https://graph.microsoft.com/v1.0/drives/drive/items";
   const root = { id: "folder", name: "Dossier", folder: {} };
   const note = {
@@ -228,7 +228,9 @@ test("OneDrive follows Graph pages and does not send authorization to the tempor
     eTag: "metadata-1",
     lastModifiedDateTime: modifiedAt,
   };
-  const download = "https://demo.files.1drv.com/signed";
+  const downloadHost = "https://demo.files.1drv.com";
+  let downloadLinks = 0;
+  const downloads = [];
   let nextLink = `${graphUrl}/folder/children?$skiptoken=abcdefgh`;
   const corpus = oneDriveSource({
     driveId: "drive",
@@ -236,9 +238,13 @@ test("OneDrive follows Graph pages and does not send authorization to the tempor
     accessToken: async () => "fake-token",
     fetcher: async (target, options) => {
       const url = new URL(target);
-      if (url.href === download) {
+      if (url.origin === downloadHost) {
         assert.equal(options.headers, undefined);
         assert.equal(options.redirect, "manual");
+        downloads.push(url.pathname);
+        if (url.pathname === "/signed/1")
+          return new Response(null, { status: 403 });
+        assert.equal(url.pathname, "/signed/2");
         return new Response("example");
       }
       assert.equal(url.origin, "https://graph.microsoft.com");
@@ -253,12 +259,14 @@ test("OneDrive follows Graph pages and does not send authorization to the tempor
       if (url.pathname.endsWith("/folder")) return Response.json(root);
       if (url.pathname.endsWith("/note")) return Response.json(note);
       assert.equal(url.pathname, "/v1.0/drives/drive/items/note/content");
-      return Response.redirect(download);
+      return Response.redirect(`${downloadHost}/signed/${++downloadLinks}`);
     },
   });
   const [entry] = await corpus.inventory();
   assert.equal(entry.revision, "revision-1");
+  await assert.rejects(() => corpus.open(entry), /CORPUS_SOURCE_AUTH_FAILED/);
   assert.equal(await text(await corpus.open(entry)), "example");
+  assert.deepEqual(downloads, ["/signed/1", "/signed/2"]);
   nextLink = "https://elsewhere.example/path";
   await assert.rejects(
     () => corpus.inventory(),
@@ -266,7 +274,50 @@ test("OneDrive follows Graph pages and does not send authorization to the tempor
   );
 });
 
-test("OneDrive refresh stores rotated credentials privately and reuses an access token", async (t) => {
+test("OneDrive resumes a rate-limited inventory from the first Graph page", async () => {
+  const graphUrl = "https://graph.microsoft.com/v1.0/drives/drive/items";
+  const childrenUrl = `${graphUrl}/folder/children`;
+  const cursors = [];
+  let rateLimited = true;
+  const file = (id) => ({
+    id,
+    name: `${id}.txt`,
+    file: { mimeType: "text/plain" },
+    size: 7,
+  });
+  const corpus = oneDriveSource({
+    driveId: "drive",
+    folderId: "folder",
+    accessToken: async () => "fake-token",
+    fetcher: async (target) => {
+      const url = new URL(target);
+      if (`${url.origin}${url.pathname}` === `${graphUrl}/folder`)
+        return Response.json({ id: "folder", name: "Dossier", folder: {} });
+      assert.equal(`${url.origin}${url.pathname}`, childrenUrl);
+      const cursor = url.searchParams.get("$skiptoken");
+      cursors.push(cursor);
+      if (cursor === "before-retry") return new Response(null, { status: 429 });
+      if (cursor === "after-retry")
+        return Response.json({ value: [file("second")] });
+      assert.equal(cursor, null);
+      const nextCursor = rateLimited ? "before-retry" : "after-retry";
+      return Response.json({
+        value: [file(rateLimited ? "removed" : "first")],
+        "@odata.nextLink": `${childrenUrl}?$skiptoken=${nextCursor}`,
+      });
+    },
+  });
+  await assert.rejects(() => corpus.inventory(), /CORPUS_SOURCE_RATE_LIMITED/);
+  assert.deepEqual(cursors, [null, "before-retry"]);
+  rateLimited = false;
+  assert.deepEqual(
+    (await corpus.inventory()).map(({ path }) => path),
+    ["first.txt", "second.txt"],
+  );
+  assert.deepEqual(cursors, [null, "before-retry", null, "after-retry"]);
+});
+
+test("OneDrive retries a failed refresh, stores rotated credentials privately and reuses the access token", async (t) => {
   const directory = await temporaryDirectory(t);
   const clientSecretFile = join(directory, "secret");
   const refreshTokenFile = join(directory, "token");
@@ -284,6 +335,7 @@ test("OneDrive refresh stores rotated credentials privately and reuses an access
       );
       assert.equal(options.body.get("refresh_token"), "first-refresh-token");
       requests++;
+      if (requests === 1) return new Response(null, { status: 503 });
       return Response.json({
         access_token: "fixture-access-token",
         refresh_token: "rotated-refresh-token",
@@ -291,11 +343,14 @@ test("OneDrive refresh stores rotated credentials privately and reuses an access
       });
     },
   });
+  await assert.rejects(() => token(), /CORPUS_SOURCE_UNAVAILABLE/);
+  assert.equal(await readFile(refreshTokenFile, "utf8"), "first-refresh-token");
   assert.deepEqual(await Promise.all([token(), token()]), [
     "fixture-access-token",
     "fixture-access-token",
   ]);
-  assert.equal(requests, 1);
+  assert.equal(await token(), "fixture-access-token");
+  assert.equal(requests, 2);
   assert.equal(
     await readFile(refreshTokenFile, "utf8"),
     "rotated-refresh-token",
@@ -431,9 +486,11 @@ test("remote OneDrive rotates an encrypted refresh token and a separate runtime 
   );
 });
 
-test("S3 inventories a prefix across pages and downloads only an unchanged object", async () => {
-  let changed = false;
-  const revision = '"opaque-etag"';
+test("S3 cancels a mismatched download and recovers after listing the new revision", async () => {
+  let version = 0;
+  let mismatchedLength = false;
+  let cancelled = 0;
+  const contents = ["notes", "notes révisées"];
   const corpus = s3Source({
     region: "eu-west-3",
     bucket: "fictitious-corpus",
@@ -441,6 +498,9 @@ test("S3 inventories a prefix across pages and downloads only an unchanged objec
     client: {
       async send(command) {
         assert.equal(command.input.Bucket, "fictitious-corpus");
+        const revision = `"opaque-etag-${version}"`;
+        const content = contents[version];
+        const bytes = Buffer.byteLength(content);
         if (command.constructor.name === "ListObjectsV2Command") {
           assert.equal(command.input.Prefix, "research/");
           return command.input.ContinuationToken
@@ -450,7 +510,7 @@ test("S3 inventories a prefix across pages and downloads only an unchanged objec
                   {
                     Key: "research/notes.txt",
                     ETag: revision,
-                    Size: 5,
+                    Size: bytes,
                     LastModified: new Date(modifiedAt),
                   },
                 ],
@@ -462,11 +522,22 @@ test("S3 inventories a prefix across pages and downloads only an unchanged objec
               };
         }
         assert.equal(command.input.Key, "research/notes.txt");
-        assert.equal(command.input.IfMatch, revision);
-        if (changed) throw { $metadata: { httpStatusCode: 412 } };
+        if (command.input.IfMatch !== revision)
+          throw Object.assign(new Error("Fixture object replaced"), {
+            $metadata: { httpStatusCode: 412 },
+          });
         return {
-          Body: { transformToWebStream: () => new Response("notes").body },
-          ContentLength: 5,
+          Body: {
+            transformToWebStream: () =>
+              mismatchedLength
+                ? new ReadableStream({
+                    cancel() {
+                      cancelled++;
+                    },
+                  })
+                : new Response(content).body,
+          },
+          ContentLength: mismatchedLength ? bytes + 1 : bytes,
           LastModified: new Date(modifiedAt),
           ETag: revision,
         };
@@ -475,7 +546,75 @@ test("S3 inventories a prefix across pages and downloads only an unchanged objec
   });
   const [entry] = await corpus.inventory();
   assert.equal(entry.path, "notes.txt");
-  assert.equal(await text(await corpus.open(entry)), "notes");
-  changed = true;
-  await assert.rejects(() => corpus.open(entry), /CORPUS_SOURCE_CHANGED/);
+  assert.equal(await text(await corpus.open(entry)), contents[0]);
+
+  mismatchedLength = true;
+  await assert.rejects(() => corpus.open(entry), {
+    message: "CORPUS_SOURCE_CHANGED",
+  });
+  assert.equal(cancelled, 1);
+
+  mismatchedLength = false;
+  version++;
+  await assert.rejects(() => corpus.open(entry), {
+    message: "CORPUS_SOURCE_CHANGED",
+  });
+  const [updated] = await corpus.inventory();
+  assert.equal(updated.path, entry.path);
+  assert.notEqual(updated.revision, entry.revision);
+  assert.equal(await text(await corpus.open(updated)), contents[1]);
+});
+
+test("S3 restarts a complete inventory after a failed or incomplete page", async () => {
+  let failure;
+  const cursors = [];
+  const object = (name) => ({
+    Key: `research/${name}.txt`,
+    ETag: `"${name}"`,
+    Size: 8,
+  });
+  const corpus = s3Source({
+    region: "eu-west-3",
+    bucket: "fictitious-corpus",
+    prefix: "research/",
+    client: {
+      async send(command) {
+        assert.equal(command.constructor.name, "ListObjectsV2Command");
+        const cursor = command.input.ContinuationToken;
+        cursors.push(cursor);
+        if (cursor === undefined)
+          return {
+            IsTruncated: true,
+            Contents: [object(failure === undefined ? "first" : "removed")],
+            NextContinuationToken: "page-2",
+          };
+        assert.equal(cursor, "page-2");
+        if (typeof failure === "number")
+          throw Object.assign(new Error("Fixture page unavailable"), {
+            $metadata: { httpStatusCode: failure },
+          });
+        return {
+          IsTruncated: failure === "missing-cursor",
+          Contents: [object("second")],
+        };
+      },
+    },
+  });
+
+  for (const [mode, code] of [
+    [429, "CORPUS_SOURCE_RATE_LIMITED"],
+    [503, "CORPUS_SOURCE_UNAVAILABLE"],
+    ["missing-cursor", "CORPUS_SOURCE_INCOMPLETE_INVENTORY"],
+  ]) {
+    failure = mode;
+    await assert.rejects(() => corpus.inventory(), { message: code });
+    assert.deepEqual(cursors.splice(0), [undefined, "page-2"]);
+  }
+
+  failure = undefined;
+  assert.deepEqual(
+    (await corpus.inventory()).map(({ path }) => path),
+    ["first.txt", "second.txt"],
+  );
+  assert.deepEqual(cursors, [undefined, "page-2"]);
 });

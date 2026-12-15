@@ -21,6 +21,8 @@ const origin = "https://corpus.example.test";
 const admin = "fixture-native-worker-admin-token-321";
 const reader = "fixture-native-worker-reader-token-321";
 const token = "fixture-native-worker-ingest-token-321";
+const coverage = process.env.CAHIER_WORKER_COVERAGE === "true";
+const workerName = "cahier-native-worker-fixture";
 const nativeEntry = `export { default, CahierCorpus } from "./worker/portable.ts";`;
 let nativeBundle;
 
@@ -32,13 +34,15 @@ async function bundle(contents) {
       join(directory, "entry.ts"),
       contents.replaceAll(
         '"./worker/portable.ts"',
-        JSON.stringify(resolve("worker/portable.ts")),
+        JSON.stringify(
+          resolve(coverage ? ".local/coverage-src" : ".", "worker/portable.ts"),
+        ),
       ),
     );
     await writeFile(
       config,
       JSON.stringify({
-        name: "cahier-native-worker-fixture",
+        name: workerName,
         main: "entry.ts",
         compatibility_date: "2026-10-24",
         compatibility_flags: ["nodejs_compat", "global_fetch_strictly_public"],
@@ -68,7 +72,16 @@ async function bundle(contents) {
         },
       },
     );
-    return await readFile(join(directory, "bundle", "entry.js"), "utf8");
+    const script = await readFile(
+      join(directory, "bundle", "entry.js"),
+      "utf8",
+    );
+    assert.equal(
+      script.includes("__coverage__"),
+      coverage,
+      "Instrumentation inattendue du Worker portable de test.",
+    );
+    return script;
   } finally {
     await rm(directory, { recursive: true, force: true });
   }
@@ -81,16 +94,28 @@ async function worker(t, contents, options = {}) {
       : await bundle(contents);
   const runtime = new Miniflare(
     convertV4MiniflareOptions({
+      name: workerName,
       modules: true,
       script,
       compatibilityDate: "2026-10-24",
       compatibilityFlags: ["nodejs_compat", "global_fetch_strictly_public"],
       cf: false,
       r2Buckets: ["CAHIER_ORIGINALS"],
+      ...(coverage ? { inspectorPort: 0, inspectorHost: "127.0.0.1" } : {}),
       ...options,
     }),
   );
-  t.after(() => runtime.dispose());
+  t.after(async () => {
+    try {
+      if (coverage) {
+        const { collectWorker } =
+          await import("../../scripts/test-coverage/worker.mjs");
+        await collectWorker(runtime, workerName);
+      }
+    } finally {
+      await runtime.dispose();
+    }
+  });
   return runtime;
 }
 

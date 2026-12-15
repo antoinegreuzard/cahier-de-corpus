@@ -8,6 +8,8 @@ import { gzipSync } from "node:zlib";
 import { zipEntries } from "../helpers/library-bundle.mjs";
 import { hostedSourceFixtures } from "../helpers/portable-source-fixtures.mjs";
 import { configuredCorpusSource } from "../../server/corpus-sources/index.ts";
+import { oneDriveSource } from "../../server/corpus-sources/onedrive.ts";
+import { s3Source } from "../../server/corpus-sources/s3.ts";
 import { CorpusSourceError } from "../../server/corpus-sources/source.ts";
 import { openPortableDatabase } from "../../server/portable-db/index.ts";
 import { openLocalSqlite } from "../../server/portable-db/sqlite.ts";
@@ -1069,6 +1071,159 @@ test("the portable job retains its lease across a transient provider failure", a
     1,
   );
 });
+
+for (const kind of ["onedrive", "s3"]) {
+  test(`portable ${kind} preserves the published original through an interrupted download and retries`, async (t) => {
+    const root = await mkdtemp(join(tmpdir(), `cahier-recovery-${kind}-`));
+    const db = openLocalSqlite(join(root, "runtime.sqlite"));
+    t.after(async () => {
+      try {
+        await db.close();
+      } finally {
+        await rm(root, { force: true, recursive: true });
+      }
+    });
+
+    const path = "notes.md";
+    const initial = Buffer.from("Première version.");
+    const updated = Buffer.from("Nouvelle version complète.");
+    let current = initial;
+    let revision = '"v1"';
+    let downloads = 0;
+    function open() {
+      if (++downloads !== 2) return new Response(current).body;
+      let interrupted = false;
+      return new ReadableStream(
+        {
+          pull(controller) {
+            if (interrupted)
+              controller.error(new Error("download interrupted"));
+            else controller.enqueue(current.subarray(0, 4));
+            interrupted = true;
+          },
+        },
+        { highWaterMark: 0 },
+      );
+    }
+
+    const source =
+      kind === "onedrive"
+        ? oneDriveSource({
+            driveId: "drive",
+            folderId: "root",
+            accessToken: async () => "fixture-token",
+            fetcher: async (url) => {
+              const entry = {
+                id: "file",
+                name: path,
+                size: current.length,
+                eTag: revision,
+                file: { mimeType: "text/markdown" },
+              };
+              switch (url.pathname.split("/items/")[1]) {
+                case "root":
+                  return Response.json({
+                    id: "root",
+                    name: "Notes",
+                    folder: {},
+                  });
+                case "root/children":
+                  return Response.json({ value: [entry] });
+                case "file":
+                  return Response.json(entry);
+                case "file/content":
+                  return new Response(open());
+                default:
+                  assert.fail(`Unexpected Graph request ${url.pathname}`);
+              }
+            },
+          })
+        : s3Source({
+            region: "eu-west-3",
+            bucket: "fixture-bucket",
+            client: {
+              async send({ input }) {
+                if (!input.Key)
+                  return {
+                    IsTruncated: false,
+                    Contents: [
+                      { Key: path, Size: current.length, ETag: revision },
+                    ],
+                  };
+                assert.equal(input.Key, path);
+                assert.equal(input.IfMatch, revision);
+                return {
+                  ContentLength: current.length,
+                  ETag: revision,
+                  Body: { transformToWebStream: open },
+                };
+              },
+            },
+          });
+    let now = at;
+    const runtime = await createPortableRuntime({
+      db,
+      source,
+      blobs: privateFileBlobs(join(root, "blobs")),
+      publicOrigin: origin,
+      clock: () => now,
+      adminToken,
+      readerToken,
+    });
+    const cookie = await login(runtime, adminToken);
+    async function queue() {
+      assert.equal(
+        (
+          await read(runtime, "/api/admin/corpus-sync", {
+            method: "POST",
+            headers: { cookie, origin },
+          })
+        ).status,
+        202,
+      );
+    }
+    async function original(expected) {
+      const listing = await read(runtime, "/api/corpus", {
+        headers: { cookie },
+      });
+      assert.equal(listing.status, 200);
+      const { files, snapshot } = await listing.json();
+      assert.deepEqual(
+        files.map((file) => file.path),
+        [path],
+      );
+      assert.ok(snapshot);
+      const download = await read(
+        runtime,
+        `/api/corpus/file?path=${path}&mode=download&snapshot=${snapshot}`,
+        { headers: { cookie } },
+      );
+      assert.equal(download.status, 200);
+      assert.deepEqual(Buffer.from(await download.arrayBuffer()), expected);
+      return snapshot;
+    }
+
+    await queue();
+    await finish(runtime, now);
+    const published = await original(initial);
+    current = updated;
+    revision = '"v2"';
+    await queue();
+    assert.equal(await runtime.tick(now), true);
+    assert.equal(await runtime.tick(now), false);
+    assert.equal(await original(initial), published);
+    const retryAt = new Date(now.getTime() + 10_000);
+    await finish(runtime, now);
+    assert.equal(await runtime.pendingAt(), retryAt.toISOString());
+    assert.equal(downloads, 2);
+
+    now = retryAt;
+    await finish(runtime, now);
+    assert.notEqual(await original(updated), published);
+    assert.equal(downloads, 3);
+    assert.equal(await runtime.pendingAt(), null);
+  });
+}
 
 for (const [engine, url] of databases) {
   test(

@@ -106,6 +106,13 @@ for (const file of snapshots)
     ),
   );
 const mapped = await createSourceMapStore().transformCoverage(worker);
+for (const name of ["worker/index.ts", "worker/portable.ts"]) {
+  const file = mapped.files().find((f) => canonicalPath(f) === name);
+  assert.ok(
+    file && mapped.fileCoverageFor(file).toSummary().functions.covered > 0,
+    `Source non mesurée : ${name}`,
+  );
+}
 const workerReport = MCR({
   name: `${SITE_NAME} — Worker Cloudflare`,
   outputDir: path.join(coverageDir, "worker"),
@@ -177,7 +184,7 @@ const markdown = [
       `| ${labels[key]} | ${s.files} | ${s.lines.pct} % | ${s.branches.pct} % | ${s.functions.pct} % |`,
   ),
   "",
-  "Les fichiers jamais exécutés sont inclus. Mesure V8 pour Node/Next/Chromium, Istanbul pour les cinq modules Worker. Les rapports détaillés HTML et LCOV sont dans l’artefact de couverture. Types seuls, styles, générateurs Python, dépendances, tests et instrumentation ne constituent pas du code applicatif JavaScript exécuté.",
+  "Les fichiers jamais exécutés sont inclus. Mesure V8 pour Node/Next/Chromium, Istanbul pour les Workers Cloudflare historique et portable. Les rapports détaillés HTML et LCOV sont dans l’artefact de couverture. Types seuls, styles, générateurs Python, dépendances, tests et instrumentation ne constituent pas du code applicatif JavaScript exécuté.",
   "",
 ].join("\n");
 const published = path.join(coverageDir, "report");
