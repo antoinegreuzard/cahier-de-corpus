@@ -212,6 +212,46 @@ test("OAuth cookies remain secure and callback limits apply per client before pr
   assert.match(cleared, /Path=\/api\/auth.*HttpOnly.*Secure.*SameSite=Lax/);
 });
 
+test("OAuth starts use a separate per-client quota and leave expiry cleanup to authenticated callbacks", async (t) => {
+  let client = "192.0.2.1";
+  let now = Date.now();
+  t.mock.method(Date, "now", () => now);
+  const f = await fixture(t, { app: { clientAddress: () => client } });
+  const db = f.store.db;
+  db.prepare(
+    "INSERT INTO oauth_states VALUES (?, 'github', 'v', 'n', 'b', ?)",
+  ).run("expired-legacy", now - 1);
+  db.prepare("INSERT INTO oauth_consumed_states VALUES (?, ?)").run(
+    "expired-consumed",
+    now - 1,
+  );
+  const legacy = db.prepare("SELECT state FROM oauth_states WHERE state = ?");
+  const consumed = db.prepare(
+    "SELECT state FROM oauth_consumed_states WHERE state = ?",
+  );
+
+  const login = await f.start();
+  for (let attempt = 1; attempt < 30; attempt++)
+    assert.equal((await f.get("/api/auth/github/start")).status, 302);
+  const blocked = await f.get("/api/auth/google/start");
+  assert.equal(blocked.status, 429);
+  assert.equal(blocked.headers.get("retry-after"), "60");
+  assert.equal(blocked.headers.get("set-cookie"), null);
+  assert.ok(legacy.get("expired-legacy"));
+  assert.ok(consumed.get("expired-consumed"));
+  assert.equal(f.remote.calls.length, 0);
+
+  assert.equal((await f.callback(login)).status, 200);
+  assert.equal(legacy.get("expired-legacy"), undefined);
+  assert.equal(consumed.get("expired-consumed"), undefined);
+
+  client = "192.0.2.2";
+  assert.equal((await f.get("/api/auth/google/start")).status, 302);
+  client = "192.0.2.1";
+  now += 60_000;
+  assert.equal((await f.get("/api/auth/github/start")).status, 302);
+});
+
 test("OAuth refuses missing, mismatched, expired, denied and duplicate state before contacting providers", async (t) => {
   const f = await fixture(t);
   const login = await f.start();
@@ -305,7 +345,7 @@ for (const provider of ["github", "google"]) {
 
 test("anonymous starts and failed callbacks allocate no shared state; successful states stay single-use across restart", async (t) => {
   const f = await fixture(t);
-  for (let i = 0; i < 150; i++)
+  for (let i = 0; i < 12; i++)
     assert.equal((await f.get("/api/auth/github/start")).status, 302);
   assert.equal((await f.get("/api/auth/google/start")).status, 302);
   assert.equal(

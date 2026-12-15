@@ -214,6 +214,45 @@ test("session and admin request limits precede storage and parsing without block
   assert.equal((await sessionProbe()).status, 200);
 });
 
+test("admin key index work has its own request budget before parsing", async (t) => {
+  let client = "192.0.2.1";
+  const { request, post, token, headers } = await fixture(t, {
+    clientAddress: () => client,
+  });
+  let now = Date.now();
+  t.mock.method(Date, "now", () => now);
+  const path = "/api/admin/search-index";
+  const step = (h = headers) => post(path, { action: "step" }, h);
+
+  // This fixture has no corpus: reaching the handler returns 404.
+  for (let i = 0; i < 1_200; i++) {
+    const response = await step();
+    assert.equal(response.status, 404);
+    await response.body?.cancel();
+  }
+  const limited = await request(path, { method: "POST", headers, body: "{" });
+  assert.equal(limited.status, 429);
+  assert.equal(limited.headers.get("retry-after"), "60");
+  assert.equal((await request("/api/admin/status", { headers })).status, 200);
+  assert.equal(
+    (await post("/api/admin/import", { documents: [record] })).status,
+    200,
+  );
+
+  const json = { "content-type": "application/json" };
+  const login = await post("/api/session", { token }, json);
+  assert.equal(login.status, 200);
+  const cookie = login.headers.getSetCookie()[0].split(";")[0];
+  assert.equal((await step({ ...json, cookie })).status, 404);
+  assert.equal((await step(json)).status, 401);
+
+  client = "192.0.2.2";
+  assert.equal((await step()).status, 404);
+  client = "192.0.2.1";
+  now += 60_000;
+  assert.equal((await step()).status, 404);
+});
+
 test("a cookie-authenticated administrator can import all 1,000 records in one window", async (t) => {
   const { post, store, token, viewerToken } = await fixture(t);
   const now = Date.now();

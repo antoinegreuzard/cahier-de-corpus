@@ -100,6 +100,9 @@ export function createApp({
   const allowAdminRequest = requestLimit(120);
   // One browser manifest can send a request for each of its 1,000 records.
   const allowImportRequest = requestLimit(1_200);
+  // scripts/measure-reading-index.mjs advances in fast batches; the index still
+  // enforces a single active step and its daily read/write budgets.
+  const allowIndexRequest = requestLimit(1_200);
   const hasAdminKey = (req: Request) =>
     equal(req.get("authorization")?.replace(/^Bearer /, ""), token);
   let exporting = false;
@@ -121,7 +124,15 @@ export function createApp({
       path === "/api/admin/session" || path === "/api/session";
     if (sessionRequest && req.method === "DELETE") return next();
     // Batch maintenance already presents the admin key and needs no session lookup.
-    if (!sessionRequest && hasAdminKey(req)) return next();
+    if (!sessionRequest && hasAdminKey(req)) {
+      if (
+        req.method === "POST" &&
+        path === "/api/admin/search-index" &&
+        !allowIndexRequest(clientAddress(req))
+      )
+        return tooManyRequests(res);
+      return next();
+    }
     let allow = allowAdminRequest;
     if (sessionRequest)
       allow = req.method === "POST" ? allowSessionLogin : allowSessionProbe;
