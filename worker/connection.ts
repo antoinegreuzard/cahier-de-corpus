@@ -7,11 +7,17 @@ import {
   insufficientScope,
 } from "@cloudflare/workers-oauth-provider";
 import { backendOrigin } from "../shared/backend.ts";
+import { configuredSiteName } from "../shared/branding.ts";
 import { handleMcp } from "./mcp.ts";
 
 type WorkEnv = Env & { OAUTH_KV: KVNamespace; MARIA_BACKEND_URL: string };
 export const CHATGPT_CLIENT = "https://chatgpt.com/oauth/client.json";
 const AUTHORIZE_PATH = "/api/connect/authorize";
+const scopeLabels = new Map([
+  ["maria.sync", "Transfert des documents configurés"],
+  ["maria.corpus", "Transfert du corpus complet"],
+  ["offline_access", "Renouvellement de l’accès"],
+]);
 export type ConnectionIdentity = { userId: string; epoch: string };
 export function connectionEpoch(env: Env) {
   return createHash("sha256")
@@ -23,7 +29,12 @@ export function archive(env: Env) {
 }
 const escape = (value: string) =>
   value.replace(/[&<>"']/g, (c) => `&#${c.charCodeAt(0)};`);
-function page(body: string, headers = new Headers(), status = 200) {
+function connectionPage(
+  name: string,
+  body: string,
+  headers = new Headers(),
+  status = 200,
+) {
   headers.set("Content-Type", "text/html; charset=utf-8");
   headers.set("Cache-Control", "no-store");
   headers.set(
@@ -36,7 +47,7 @@ function page(body: string, headers = new Headers(), status = 200) {
   headers.set("X-Content-Type-Options", "nosniff");
   headers.set("X-Frame-Options", "DENY");
   return new Response(
-    `<!doctype html><html lang="fr"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Connexion Work · Lettre Maria</title><link rel="stylesheet" href="/connection.css"><main><p>LETTRE MARIA</p>${body}</main></html>`,
+    `<!doctype html><html lang="fr"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Connexion Work · ${escape(name)}</title><link rel="stylesheet" href="/connection.css"><main><p>${escape(name)}</p>${body}</main></html>`,
     { status, headers },
   );
 }
@@ -57,7 +68,11 @@ function authServer(env: WorkEnv, issuer: string, resource: string) {
 }
 export async function connectionRoute(
   request: Request,
-  bindings: Env & { OAUTH_KV?: KVNamespace; MARIA_BACKEND_URL?: string },
+  bindings: Env & {
+    OAUTH_KV?: KVNamespace;
+    MARIA_BACKEND_URL?: string;
+    NEXT_PUBLIC_CAHIER_NAME?: string;
+  },
   ctx: ExecutionContext,
 ): Promise<Response | null> {
   const url = new URL(request.url);
@@ -81,8 +96,11 @@ export async function connectionRoute(
     MARIA_BACKEND_URL: bindings.MARIA_BACKEND_URL,
   };
   const resourceUrl = `${issuer}/api/mcp`;
+  const name = configuredSiteName(bindings.NEXT_PUBLIC_CAHIER_NAME);
   const as = authServer(env, issuer, resourceUrl);
   if (url.pathname === AUTHORIZE_PATH) {
+    const page = (body: string, headers?: Headers, status?: number) =>
+      connectionPage(name, body, headers, status);
     const oauth = as.getOAuthApi(env);
     // Vercel forwards /api to the Worker. Use the configured application origin,
     // never a client-supplied Host/X-Forwarded-Host, for the advertised endpoint.
@@ -110,21 +128,24 @@ export async function connectionRoute(
           );
         if (!parsed.scope.includes("maria.sync"))
           return page(
-            "<h1>Autorisation maria.sync requise</h1>",
+            "<h1>Autorisation de transfert Work requise</h1>",
             undefined,
             400,
           );
         if (!identity)
           return page(
-            `<h1>Connecter Work à Lettre Maria</h1><p>Ouvrez le site et connectez-vous avec votre compte administrateur. Revenez ensuite ici pour reprendre.</p><p><a target="_blank" rel="noopener" href="${escape(env.PUBLIC_APP_ORIGIN)}">Ouvrir Lettre Maria</a></p><a href="${escape(canonical.url)}">Reprendre la connexion</a>`,
+            `<h1>Connecter Work à ${escape(name)}</h1><p>Ouvrez le site et connectez-vous avec votre compte administrateur. Revenez ensuite ici pour reprendre.</p><p><a target="_blank" rel="noopener" href="${escape(env.PUBLIC_APP_ORIGIN)}">Ouvrir ${escape(name)}</a></p><a href="${escape(canonical.url)}">Reprendre la connexion</a>`,
           );
         const details = await oauth.describeConsent(parsed);
         const consent = await oauth.beginConsent(parsed);
         const accessDescription = parsed.scope.includes("maria.corpus")
-          ? "Accès au dossier personnel Lettre Maria et à tous ses sous-dossiers : transférer les originaux, conserver leur historique et préparer une publication complète à 20 h Paris ou après la fin du transfert en cas de retard."
-          : "Accès administrateur limité aux quatre documents de Lettre Maria : consulter leur état, vérifier un export de la Bibliothèque et préparer les nouvelles versions pour la publication habituelle.";
+          ? "Accès au dossier de la Bibliothèque configuré et à tous ses sous-dossiers : transférer les originaux, conserver leur historique et préparer une publication complète à 20 h Paris ou après la fin du transfert en cas de retard."
+          : "Accès administrateur limité aux quatre documents configurés : consulter leur état, vérifier un export de la Bibliothèque et préparer les nouvelles versions pour la publication habituelle.";
+        const permissions = details.scope.map((scope) =>
+          escape(scopeLabels.get(scope) || scope),
+        );
         return page(
-          `<h1>Autoriser ${escape(details.clientName)} ?</h1><p>Application de <strong>${escape(details.clientDomain || "")}</strong>. Retour vers <strong>${escape(details.redirectHost)}</strong>.</p><p>${escape(accessDescription)}</p><p>Autorisations : ${details.scope.map(escape).join(", ")}. Un jeton de renouvellement inutilisé expire après 90 jours.</p><form method="post"><input type="hidden" name="handle" value="${escape(consent.handle)}"><button name="decision" value="approve">Autoriser</button><button name="decision" value="deny">Refuser</button></form>`,
+          `<h1>Autoriser ${escape(details.clientName)} ?</h1><p>Application de <strong>${escape(details.clientDomain || "")}</strong>. Retour vers <strong>${escape(details.redirectHost)}</strong>.</p><p>${escape(accessDescription)}</p><p>Autorisations demandées. ${permissions.join(", ")}. Un jeton de renouvellement inutilisé expire après 90 jours.</p><form method="post"><input type="hidden" name="handle" value="${escape(consent.handle)}"><button name="decision" value="approve">Autoriser</button><button name="decision" value="deny">Refuser</button></form>`,
           consent.headers,
         );
       }
@@ -165,7 +186,7 @@ export async function connectionRoute(
       const { redirectTo } = await oauth.completeAuthorization({
         request: approved.request,
         userId: identity.userId,
-        metadata: { label: "Work · Bibliothèque Lettre Maria" },
+        metadata: { label: `Work · ${name}` },
         scope: approved.request.scope,
         props: identity,
       });
@@ -196,7 +217,7 @@ export async function connectionRoute(
       resourceMetadata: {
         resource: resourceUrl,
         authorization_servers: [issuer],
-        resource_name: "Lettre Maria · Bibliothèque",
+        resource_name: `${name} · Bibliothèque`,
       },
       requiredScopes: ["maria.sync"],
       validateToken: (env) => async (resource, token) => {
@@ -218,7 +239,13 @@ export async function connectionRoute(
         fetch(request, env, context) {
           if (!context.auth.scope.includes("maria.sync"))
             return insufficientScope(context.auth, ["maria.sync"]);
-          return handleMcp(request, env, context.props, context.auth.scope);
+          return handleMcp(
+            request,
+            env,
+            context.props,
+            context.auth.scope,
+            name,
+          );
         },
       },
     });

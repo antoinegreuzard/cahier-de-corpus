@@ -12,6 +12,7 @@ import { pathToFileURL } from "node:url";
 import { MCR } from "monocart-coverage-reports";
 import coverageLibrary from "istanbul-lib-coverage";
 import sourceMapLibrary from "istanbul-lib-source-maps";
+import { SITE_NAME } from "../../shared/branding.ts";
 import {
   root,
   coverageDir,
@@ -106,7 +107,7 @@ for (const file of snapshots)
   );
 const mapped = await createSourceMapStore().transformCoverage(worker);
 const workerReport = MCR({
-  name: "Lettre Maria — Worker Cloudflare",
+  name: `${SITE_NAME} — Worker Cloudflare`,
   outputDir: path.join(coverageDir, "worker"),
   reports: ["html", "json", "lcovonly"],
   logging: "error",

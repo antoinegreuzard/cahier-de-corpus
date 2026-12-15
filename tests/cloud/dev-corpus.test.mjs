@@ -21,7 +21,7 @@ test("local corpus refuses remote backends before creating data and preserves de
   const parent = mkdtempSync(path.join(tmpdir(), "maria-dev-settings-"));
   t.after(() => rmSync(parent, { recursive: true, force: true }));
   const directory = path.join(parent, "dedicated");
-  const env = { MARIA_DEV_CORPUS_DIR: directory };
+  const env = { CAHIER_DEV_CORPUS_DIR: directory };
   for (const backend of [
     "https://example.workers.dev",
     "http://192.0.2.10:3001",
@@ -33,6 +33,14 @@ test("local corpus refuses remote backends before creating data and preserves de
       () => localCorpusSettings({ ...env, MARIA_BACKEND_URL: backend }),
       /backend distant|API locale/,
     );
+  assert.throws(
+    () =>
+      localCorpusSettings({
+        ...env,
+        CAHIER_BACKEND_URL: "https://archives.example.test",
+      }),
+    /backend distant/,
+  );
   assert.equal(existsSync(directory), false);
   const settings = localCorpusSettings({
     ...env,
@@ -44,6 +52,10 @@ test("local corpus refuses remote backends before creating data and preserves de
   assert.ok(settings.admin.length >= 32 && settings.reader.length >= 32);
   assert.equal(statSync(settings.keysPath).mode & 0o777, 0o600);
   assert.deepEqual(localCorpusSettings(env), settings);
+  assert.deepEqual(
+    localCorpusSettings({ MARIA_DEV_CORPUS_DIR: directory }),
+    settings,
+  );
   const unknown = path.join(parent, "unknown");
   mkdirSync(unknown);
   writeFileSync(path.join(unknown, "keep.txt"), "local data");

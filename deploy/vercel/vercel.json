@@ -1,0 +1,7 @@
+{
+  "$schema": "https://openapi.vercel.sh/vercel.json",
+  "framework": "nextjs",
+  "installCommand": "cd ../.. && npm ci",
+  "git": { "deploymentEnabled": false },
+  "crons": [{ "path": "/api/internal/corpus-cron", "schedule": "0 16 * * *" }]
+}

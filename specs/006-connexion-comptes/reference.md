@@ -24,10 +24,10 @@ En préproduction, la gestion des clés et des autorisations se teste avec les d
 
 1. Connectez-vous au compte GitHub qui possède l’adresse **vérifiée** `admin@example.org` ; vérifiez-la dans [Settings → Emails](https://github.com/settings/emails).
 2. Ouvrez [New OAuth App](https://github.com/settings/applications/new).
-3. Renseignez le nom **Lettre Maria**, la homepage `https://maria-demo.example.com` et **Authorization callback URL** :
+3. Renseignez le nom affiché de votre instance, **Cahier de corpus** par défaut. Utilisez son adresse pour la homepage, par exemple `https://corpus-demo.example.com`, et indiquez le rappel correspondant dans **Authorization callback URL**.
 
    ```text
-   https://maria-demo.example.com/api/auth/github/callback
+   https://corpus-demo.example.com/api/auth/github/callback
    ```
 
 4. Enregistrez l’application et générez son client secret. Saisissez l’identifiant et ce secret directement dans les paramètres du Worker décrits ci-dessous. Ne les envoyez pas dans un chat.
@@ -36,21 +36,21 @@ Seuls les scopes `read:user user:email` sont demandés, sans accès aux dépôts
 
 ## Google
 
-1. Dans [Google Auth Platform](https://console.cloud.google.com/auth/overview), choisissez ou créez un projet pour Lettre Maria.
+1. Dans Google Auth Platform, choisissez ou créez un projet pour votre instance de Cahier de corpus. [Google Auth Platform](https://console.cloud.google.com/auth/overview)
 2. Renseignez le nom et l’adresse d’assistance dans **Branding**. Configurez l’audience adaptée à votre compte ; pour une application externe en test, ajoutez `admin@example.org` comme utilisateur de test.
 3. Dans **Clients**, créez un client OAuth de type **Web application**. Ajoutez cette **Authorized redirect URI** exacte :
 
    ```text
-   https://maria-demo.example.com/api/auth/google/callback
+   https://corpus-demo.example.com/api/auth/google/callback
    ```
 
 4. Seuls `openid` et `email` sont utilisés. Aucun accès Gmail, Drive ou Library n’est demandé. Saisissez le client ID et le client secret côté Worker.
 
-Ce parcours utilise une redirection serveur ; il ne requiert pas de secret ni de SDK Google dans le navigateur. Pour une ouverture au-delà des utilisateurs de test, suivre les exigences affichées par Google ; Lettre Maria continue de refuser les adresses sans autorisation administrative ou lecteur.
+Ce parcours utilise une redirection serveur. Les secrets restent côté serveur. Pour ouvrir l’accès au-delà des utilisateurs de test, suivez les exigences affichées par Google. Cahier de corpus autorise uniquement les adresses approuvées pour l’administration ou la lecture.
 
 ## Paramètres Cloudflare
 
-Dans **Workers & Pages → lettre-maria → Settings → Variables and Secrets**, enregistrer les valeurs suivantes. Utiliser le type **Secret** pour les deux `CLIENT_SECRET`. Les identifiants clients et l’adresse autorisée peuvent être des variables texte ou des secrets. La configuration Wrangler contient `keep_vars: true` pour conserver les variables ajoutées dans le dashboard lors des déploiements suivants. Les valeurs restent côté Worker et ne doivent pas être préfixées par `VITE_`.
+Dans **Workers & Pages**, sélectionnez le Worker de votre instance puis ouvrez **Settings → Variables and Secrets**. Utiliser le type **Secret** pour les deux `CLIENT_SECRET`. Les identifiants clients et l’adresse autorisée peuvent être des variables texte ou des secrets. La configuration Wrangler contient `keep_vars: true` pour conserver les variables ajoutées dans le dashboard lors des déploiements suivants. Les valeurs restent côté Worker et ne doivent pas être préfixées par `VITE_`.
 
 | Nom                    | Valeur                                  |
 | ---------------------- | --------------------------------------- |
@@ -62,7 +62,7 @@ Dans **Workers & Pages → lettre-maria → Settings → Variables and Secrets**
 
 Vous pouvez commencer par GitHub seul : laisser alors les deux paramètres Google absents. Les paramètres d’un fournisseur doivent être enregistrés ensemble. Ne pas mettre en service une configuration partielle : elle est refusée au démarrage. Le dashboard peut créer une nouvelle version lors de l’enregistrement ; coordonner sa mise en service avec le déploiement approuvé du code.
 
-La configuration `PUBLIC_APP_ORIGIN` de l’instance doit correspondre à l’origine du site, par exemple `https://maria-demo.example.com`, sans slash final. Les callbacks passent par le relais `/api/*` de Vercel, afin que le cookie soit enregistré sur le domaine du site. Les sessions sont stockées dans SQLite sur Cloudflare. Les tentatives OAuth sont transportées dans un état chiffré et authentifié, lié au navigateur et valable dix minutes, sans allocation serveur lors des démarrages anonymes. La clé de chiffrement est dérivée avec séparation de domaine de la clé backend existante ; elle ne quitte jamais le backend. Seuls les états ayant abouti à une authentification autorisée laissent un marqueur à usage unique en SQLite jusqu’à expiration. Les anciens états restent acceptés pendant leur validité. Les parcours et sessions survivent au redémarrage du Worker.
+La configuration `PUBLIC_APP_ORIGIN` de l’instance doit correspondre à l’origine du site, par exemple `https://corpus-demo.example.com`, sans slash final. Les callbacks passent par le relais `/api/*` de Vercel, afin que le cookie soit enregistré sur le domaine du site. Les sessions sont stockées dans SQLite sur Cloudflare. Les tentatives OAuth sont transportées dans un état chiffré et authentifié, lié au navigateur et valable dix minutes, sans allocation serveur lors des démarrages anonymes. La clé de chiffrement est dérivée avec séparation de domaine de la clé backend existante ; elle ne quitte jamais le backend. Seuls les états ayant abouti à une authentification autorisée laissent un marqueur à usage unique en SQLite jusqu’à expiration. Les anciens états restent acceptés pendant leur validité. Les parcours et sessions survivent au redémarrage du Worker.
 
 Après validation du fournisseur, le callback sert une courte page HTML non mise en cache qui ouvre automatiquement le carnet. Cette étape termine la navigation provenant de Google ou GitHub avant le rendu serveur : le cookie `maria_session` conserve `HttpOnly`, `Secure` et `SameSite=Strict` et accompagne la première requête du carnet, sans rechargement manuel. La page ne contient ni code OAuth ni jeton, interdit les scripts et n’envoie aucun référent. Une redirection HTML immédiate fonctionne aussi sans JavaScript, avec un lien de secours.
 
@@ -78,7 +78,7 @@ Les autorisations utilisent la table SQLite `reader_grants`, et leurs sessions C
 
 Activer ou modifier la configuration OAuth invalide les sessions Cloudflare précédentes : se reconnecter une fois. Tant qu’OAuth n’est pas configuré, les sessions par clé existantes conservent leur validité habituelle.
 
-Le connecteur Work conserve son adresse MCP `https://maria-demo.exemple.workers.dev/api/mcp`, son émetteur et ses jetons. Sa page de consentement utilise l’origine publique du site. Le changement de sous-domaine ne nécessite pas de recréer le connecteur ni les tâches. Une nouvelle connexion au site est nécessaire, car les cookies de l’ancien domaine ne sont pas transférés. Ne pas utiliser des cookies de session ChatGPT comme secrets d’automatisation.
+Le connecteur Work conserve son adresse MCP sur le Worker de l’instance, son émetteur et ses jetons. Sa page de consentement utilise l’origine publique du site. Le changement de sous-domaine ne nécessite pas de recréer le connecteur ni les tâches. Une nouvelle connexion au site est nécessaire, car les cookies de l’ancien domaine ne sont pas transférés. Ne pas utiliser des cookies de session ChatGPT comme secrets d’automatisation.
 
 Références : [GitHub OAuth Apps](https://docs.github.com/en/apps/oauth-apps/building-oauth-apps/authorizing-oauth-apps), [Google OpenID Connect](https://developers.google.com/identity/openid-connect/openid-connect), [oauth4webapi](https://github.com/panva/oauth4webapi).
 

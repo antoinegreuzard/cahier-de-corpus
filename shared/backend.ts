@@ -34,6 +34,18 @@ export function backendOrigin(
 
 // The standard local API listens on loopback. Hosted builds require an explicit origin.
 export function configuredBackendOrigin(env = process.env): string {
+  if (env.CAHIER_BACKEND_URL) {
+    if (env.VERCEL_ENV === "preview")
+      return backendOrigin(env.CAHIER_BACKEND_URL, false, "preview");
+    const url = URL.parse(env.CAHIER_BACKEND_URL);
+    if (
+      !url ||
+      url.protocol !== "https:" ||
+      url.origin !== env.CAHIER_BACKEND_URL
+    )
+      throw new Error("CAHIER_BACKEND_URL doit être une origine HTTPS.");
+    return url.origin;
+  }
   const localDefault = !env.VERCEL && !env.MARIA_BACKEND_URL;
   const value = localDefault
     ? `http://127.0.0.1:${env.API_PORT || 3001}`

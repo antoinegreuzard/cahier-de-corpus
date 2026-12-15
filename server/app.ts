@@ -23,6 +23,7 @@ import {
 } from "../shared/page-data.ts";
 import { searchOptions } from "../shared/search.ts";
 import { ReaderAccess } from "./reader-access.ts";
+import type { CorpusSync } from "./source-sync.ts";
 interface AppOptions {
   store: Store;
   token: string;
@@ -35,9 +36,11 @@ interface AppOptions {
   botId?: { required: boolean; secret?: string };
   zipLimits?: { archiveBytes: number; totalBytes: number };
   publicOrigin?: string;
+  siteName?: string;
   accountLogin?: AccountLogin;
   oauthFetch?: typeof fetch;
   corpusAccess?: CorpusAccess;
+  corpusSync?: CorpusSync;
   writeBudget?: { used: () => number; limit: number };
   clientAddress?: (request: Request) => string;
 }
@@ -78,9 +81,11 @@ export function createApp({
   botId,
   zipLimits,
   publicOrigin,
+  siteName,
   accountLogin,
   oauthFetch,
   corpusAccess,
+  corpusSync,
   writeBudget,
   clientAddress = (req) => req.socket.remoteAddress || "unknown",
 }: AppOptions) {
@@ -195,6 +200,7 @@ export function createApp({
     db: store.db,
     config: accountLogin,
     publicOrigin,
+    siteName,
     request: oauthFetch,
     clientAddress,
     readers,
@@ -320,7 +326,11 @@ export function createApp({
       res.status(400).json({ error: errorMessage(error) });
     }
   });
-  const publications = publicationCatalog(store, !!corpusAccess);
+  const publications = publicationCatalog(
+    store,
+    !!corpusAccess,
+    corpusAccess?.corpus.visible,
+  );
   const catalogPage = (query: URLSearchParams) => {
     const offset = Number(query.get("offset") || 0),
       limit = Number(query.get("limit") || 24);
@@ -514,7 +524,7 @@ export function createApp({
       });
     exporting = true;
     try {
-      res.attachment("lettre-maria-archives.json").type("application/json");
+      res.attachment("cahier-de-corpus-archives.json").type("application/json");
       await pipeline(
         Readable.from(archiveExport(store, clock()), {
           objectMode: false,
@@ -592,9 +602,18 @@ export function createApp({
     librarySyncError: store.getSetting("librarySyncError"),
     corpusPending: corpusAccess?.corpus.pending() || null,
     corpusAvailable: !!corpusAccess,
+    ...(corpusSync ? { corpusSyncAvailable: true } : {}),
     ...(corpusAccess?.storage ? { corpusStorage: corpusAccess.storage() } : {}),
   });
   app.get("/api/admin/status", (_req, res) => res.json(adminStatus()));
+  if (corpusSync) {
+    app.get("/api/admin/corpus-sync", (_req, res) =>
+      res.json(corpusSync.status()),
+    );
+    app.post("/api/admin/corpus-sync", (_req, res) => {
+      res.status(202).json(corpusSync.queue());
+    });
+  }
   app.get("/api/admin/corpus-r2", (_req, res) => {
     if (!corpusAccess?.r2Status) return res.json({ phase: "disabled" });
     res.json(corpusAccess.r2Status());

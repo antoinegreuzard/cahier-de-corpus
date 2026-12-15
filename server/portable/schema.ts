@@ -1,0 +1,116 @@
+import type { SqlDatabase, SqlExecutor } from "../portable-db/database.ts";
+
+export type ManifestSource = {
+  id: string;
+  path: string;
+  revision: string | null;
+  modifiedAt: string | null;
+  mime: string | null;
+  bytes: number | null;
+};
+
+export type PortableRun = {
+  id: string;
+  base_id: string | null;
+  inventory_hash: string | null;
+  stage: "queued" | "staging" | "sealing" | "ready" | "published" | "failed";
+  created_at: string;
+  release_at: string | null;
+  published_at: string | null;
+  error_code: string | null;
+  claim_id: string | null;
+  claim_until: string | null;
+};
+
+export type PortableEntry = {
+  file_id: string;
+  path: string;
+  metadata: string;
+  fingerprint: string;
+  version_no: number;
+  content_hash: string | null;
+  storage_key: string | null;
+  byte_count: number | null;
+};
+
+export async function initializePortableSchema(db: SqlDatabase) {
+  const text = db.dialect === "mariadb" ? "LONGTEXT" : "TEXT";
+  const schemas = [
+    `CREATE TABLE IF NOT EXISTS cahier_config (
+      name VARCHAR(64) PRIMARY KEY, value ${text} NOT NULL)`,
+    `CREATE TABLE IF NOT EXISTS cahier_runs (
+      id VARCHAR(64) PRIMARY KEY, base_id VARCHAR(64), inventory_hash VARCHAR(64),
+      stage VARCHAR(16) NOT NULL, created_at VARCHAR(24) NOT NULL, release_at VARCHAR(24),
+      published_at VARCHAR(24), error_code VARCHAR(96), claim_id VARCHAR(64), claim_until VARCHAR(24))`,
+    `CREATE TABLE IF NOT EXISTS cahier_entries (
+      run_id VARCHAR(64) NOT NULL, file_id VARCHAR(80) NOT NULL, path_hash VARCHAR(64) NOT NULL,
+      path ${text} NOT NULL, metadata ${text} NOT NULL, fingerprint VARCHAR(64) NOT NULL,
+      version_no INTEGER NOT NULL, content_hash VARCHAR(64), storage_key VARCHAR(180), byte_count INTEGER,
+      PRIMARY KEY (run_id,file_id), UNIQUE (run_id,path_hash))`,
+    `CREATE TABLE IF NOT EXISTS cahier_search (
+      content_hash VARCHAR(64) PRIMARY KEY, body ${text} NOT NULL)`,
+    `CREATE TABLE IF NOT EXISTS cahier_terms (
+      term_hash VARCHAR(64) NOT NULL, content_hash VARCHAR(64) NOT NULL, PRIMARY KEY (term_hash,content_hash))`,
+    `CREATE TABLE IF NOT EXISTS cahier_links (
+      content_hash VARCHAR(64) NOT NULL, kind INTEGER NOT NULL, link_hash VARCHAR(64) NOT NULL,
+      href ${text} NOT NULL, PRIMARY KEY (content_hash,kind,link_hash))`,
+    `CREATE TABLE IF NOT EXISTS cahier_grants (
+      id VARCHAR(64) PRIMARY KEY, label VARCHAR(100) NOT NULL, key_hash VARCHAR(64) NOT NULL UNIQUE,
+      created_at VARCHAR(24) NOT NULL, last_used_at VARCHAR(24), revoked_at VARCHAR(24))`,
+    `CREATE TABLE IF NOT EXISTS cahier_sessions (
+      id VARCHAR(64) PRIMARY KEY, role VARCHAR(16) NOT NULL, expires_at VARCHAR(24) NOT NULL,
+      credential_epoch VARCHAR(64) NOT NULL, grant_id VARCHAR(64))`,
+    `CREATE TABLE IF NOT EXISTS cahier_parts (
+      run_id VARCHAR(64) NOT NULL, file_id VARCHAR(80) NOT NULL, part_no INTEGER NOT NULL,
+      content_hash VARCHAR(64) NOT NULL, storage_key VARCHAR(180) NOT NULL, byte_count INTEGER NOT NULL,
+      PRIMARY KEY (run_id,file_id,part_no))`,
+    `CREATE TABLE IF NOT EXISTS cahier_rate (
+      bucket VARCHAR(64) PRIMARY KEY, hits INTEGER NOT NULL, expires_at VARCHAR(24) NOT NULL)`,
+  ];
+  for (const statement of schemas) await db.execute(statement);
+  await db.execute(
+    "CREATE INDEX IF NOT EXISTS cahier_entries_history ON cahier_entries(file_id,version_no)",
+  );
+  for (const name of [
+    "active",
+    "head",
+    "published",
+    "source",
+    "lastDailySync",
+    "home",
+    "schemaVersion",
+    "oneDrive",
+    "retry",
+  ]) {
+    const statement =
+      db.dialect === "mariadb"
+        ? "INSERT IGNORE INTO cahier_config(name,value) VALUES (?,?)"
+        : "INSERT INTO cahier_config(name,value) VALUES (?,?) ON CONFLICT(name) DO NOTHING";
+    await db.execute(statement, [name, name === "schemaVersion" ? "1" : ""]);
+  }
+  if ((await setting(db, "schemaVersion")) !== "1")
+    throw new Error("CAHIER_SCHEMA_VERSION_UNSUPPORTED");
+}
+
+export async function setting(db: SqlExecutor, name: string) {
+  return (
+    (
+      await db.query<{ value: string }>(
+        "SELECT value FROM cahier_config WHERE name=?",
+        [name],
+      )
+    )[0]?.value || ""
+  );
+}
+
+export async function setSetting(db: SqlExecutor, name: string, value: string) {
+  await db.execute("UPDATE cahier_config SET value=? WHERE name=?", [
+    value,
+    name,
+  ]);
+}
+
+export async function lockedSetting(db: SqlExecutor, name: string) {
+  await db.execute("UPDATE cahier_config SET value=value WHERE name=?", [name]);
+  return setting(db, name);
+}

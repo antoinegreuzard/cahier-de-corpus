@@ -15,10 +15,10 @@ export function useSearchControls(query: string) {
     // Next keeps this page mounted while fetching the destination. Cancel at
     // navigation start, before the pending search can replace that destination.
     const cancel = () => clearTimeout(debounce.current);
-    window.addEventListener("maria:navigate", cancel);
+    window.addEventListener("cahier:navigate", cancel);
     window.addEventListener("popstate", cancel);
     return () => {
-      window.removeEventListener("maria:navigate", cancel);
+      window.removeEventListener("cahier:navigate", cancel);
       window.removeEventListener("popstate", cancel);
     };
   }, []);

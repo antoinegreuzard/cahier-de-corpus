@@ -19,6 +19,7 @@ import {
 } from "lucide-react";
 
 import { usePathname } from "next/navigation";
+import { SITE_MONOGRAM, SITE_NAME } from "../shared/branding.ts";
 import { AppLink, LinkProgress } from "./AppLink.tsx";
 import { api, endSession } from "./data.tsx";
 export function Shell({ children }: { children: ReactNode }) {
@@ -26,8 +27,8 @@ export function Shell({ children }: { children: ReactNode }) {
   const menuButton = useRef<HTMLButtonElement>(null);
   const page = usePathname();
   useEffect(() => {
-    if (sessionStorage.getItem("maria-focus-main")) {
-      sessionStorage.removeItem("maria-focus-main");
+    if (sessionStorage.getItem("cahier-focus-main")) {
+      sessionStorage.removeItem("cahier-focus-main");
       document.getElementById("main")?.focus({ preventScroll: true });
     }
   }, [page]);
@@ -61,9 +62,12 @@ export function Shell({ children }: { children: ReactNode }) {
       >
         <div className="sidebar-heading">
           <AppLink href="/" className="brand" progress={false}>
-            <span className="monogram">m.</span>
+            <span className="monogram" aria-hidden="true">
+              {SITE_MONOGRAM}
+            </span>
             <span>
-              Lettre Maria<small>CARNET DE RECHERCHE</small>
+              {SITE_NAME}
+              <small>ARCHIVES PRIVÉES</small>
             </span>
           </AppLink>
           <button
@@ -103,11 +107,11 @@ export function Shell({ children }: { children: ReactNode }) {
                 )
                   return;
                 if (menuOpen) {
-                  sessionStorage.setItem("maria-focus-main", "1");
+                  sessionStorage.setItem("cahier-focus-main", "1");
                   // Keep the pending link visible until the new page replaces this shell.
                   if (page === href) {
                     setMenuOpen(false);
-                    sessionStorage.removeItem("maria-focus-main");
+                    sessionStorage.removeItem("cahier-focus-main");
                     document.getElementById("main")?.focus();
                   }
                 }
@@ -164,7 +168,7 @@ export function Shell({ children }: { children: ReactNode }) {
       </aside>
       <main id="main" tabIndex={-1}>
         <header className="topbar">
-          <span>ARCHIVES & DÉCHIFFREMENT</span>
+          <span>ARCHIVES & RECHERCHE</span>
           <span className="topbar-right">
             <button
               className="icon-button"
@@ -190,7 +194,7 @@ export function Shell({ children }: { children: ReactNode }) {
         <div className="content">{children}</div>
         <footer>
           <span>
-            Lettre Maria <span className="footer-dot">·</span> Archives de
+            {SITE_NAME} <span className="footer-dot">·</span> Archives de
             recherche
           </span>
           <span>Les hypothèses restent des hypothèses.</span>

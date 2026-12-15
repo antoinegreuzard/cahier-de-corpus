@@ -1,0 +1,671 @@
+import assert from "node:assert/strict";
+import { createHash, randomBytes } from "node:crypto";
+import { mkdtemp, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import test from "node:test";
+import { gzipSync } from "node:zlib";
+import { zipEntries } from "../helpers/library-bundle.mjs";
+import { hostedSourceFixtures } from "../helpers/portable-source-fixtures.mjs";
+import { configuredCorpusSource } from "../../server/corpus-sources/index.ts";
+import { CorpusSourceError } from "../../server/corpus-sources/source.ts";
+import { openPortableDatabase } from "../../server/portable-db/index.ts";
+import { openLocalSqlite } from "../../server/portable-db/sqlite.ts";
+import { privateFileBlobs } from "../../server/portable/node.ts";
+import { createPortableRuntime } from "../../server/portable/runtime.ts";
+
+const origin = "https://cahier.example.test";
+const adminToken = "a".repeat(32);
+const readerToken = "b".repeat(32);
+const ingestToken = "c".repeat(32);
+const at = new Date("2030-07-01T18:12:00Z");
+const fixture = {
+  id: "file-1",
+  path: "dossier/récit.md",
+  revision: "v1",
+  bytes: null,
+  modifiedAt: "2030-07-01T10:00:00.000Z",
+  mime: "text/markdown",
+};
+const bytes = Buffer.from("Été, récit, avènement.");
+const read = (runtime, path, init) =>
+  runtime.fetch(new Request(origin + path, init));
+const body = (value) => ({
+  method: "POST",
+  headers: { "content-type": "application/json", origin },
+  body: JSON.stringify(value),
+});
+function database(engine, url, path) {
+  if (engine === "sqlite") return openLocalSqlite(path);
+  const db = openPortableDatabase({
+    driver: engine,
+    url,
+    authToken: process.env.CAHIER_TEST_LIBSQL_AUTH_TOKEN || "local-test-token",
+  });
+  const suffix = randomBytes(8).toString("hex");
+  const tables = new Set();
+  const scope = (sql) =>
+    sql.replace(/\bcahier_\w+\b/g, (name) => {
+      const table = `${name}_${suffix}`;
+      if (sql.startsWith(`CREATE TABLE IF NOT EXISTS ${name} `))
+        tables.add(table);
+      return table;
+    });
+  const statements = (connection) => ({
+    query: (sql, args) => connection.query(scope(sql), args),
+    execute: (sql, args) => connection.execute(scope(sql), args),
+  });
+  return {
+    ...statements(db),
+    dialect: db.dialect,
+    transaction: (run) => db.transaction((tx) => run(statements(tx))),
+    async close() {
+      try {
+        for (const table of tables)
+          await db.execute(`DROP TABLE IF EXISTS ${table}`);
+      } finally {
+        await db.close();
+      }
+    },
+  };
+}
+
+async function login(runtime, token) {
+  const response = await read(runtime, "/api/session", body({ token }));
+  assert.equal(response.status, 200);
+  const cookie = response.headers.get("set-cookie");
+  assert.match(cookie, /HttpOnly/i);
+  assert.match(cookie, /SameSite=Strict/i);
+  return cookie.split(";")[0];
+}
+
+async function finish(runtime) {
+  let more;
+  for (let count = 0; count < 10; count++) {
+    more = await runtime.tick(at);
+    if (!more) return;
+  }
+  assert.fail("La réception n’a pas atteint une étape terminale.");
+}
+
+for (const [engine, url] of [
+  ["sqlite", null],
+  ["postgres", process.env.CAHIER_TEST_RUNTIME_POSTGRES_URL],
+  ["mariadb", process.env.CAHIER_TEST_RUNTIME_MARIADB_URL],
+  ["libsql", process.env.CAHIER_TEST_RUNTIME_LIBSQL_URL],
+]) {
+  for (const [kind, fixtureEnv] of hostedSourceFixtures) {
+    test(
+      `configured ${kind} source with ${engine} exposes private runtime status`,
+      { skip: engine !== "sqlite" && !url },
+      async (t) => {
+        const root = await mkdtemp(join(tmpdir(), `cahier-source-${engine}-`));
+        const db = database(engine, url, join(root, "runtime.sqlite"));
+        t.after(async () => {
+          try {
+            await db.close();
+          } finally {
+            await rm(root, { force: true, recursive: true });
+          }
+        });
+        const env = { ...fixtureEnv, CORPUS_SOURCE_DIR: root };
+        for (const name of [
+          "CORPUS_GOOGLE_CREDENTIALS",
+          "CORPUS_ONEDRIVE_CLIENT_SECRET",
+          "CORPUS_ONEDRIVE_REFRESH_TOKEN",
+        ]) {
+          if (!env[name]) continue;
+          env[`${name}_FILE`] = join(root, name);
+          await writeFile(env[`${name}_FILE`], env[name], { mode: 0o600 });
+          delete env[name];
+        }
+        const source = configuredCorpusSource(env);
+        assert.equal(source.kind, kind);
+        const runtime = await createPortableRuntime({
+          db,
+          blobs: privateFileBlobs(join(root, "blobs")),
+          source,
+          publicOrigin: origin,
+          clock: () => at,
+          adminToken,
+          readerToken,
+        });
+        const [binding] = await db.query(
+          "SELECT value FROM cahier_config WHERE name=?",
+          ["source"],
+        );
+        assert.equal(
+          binding.value,
+          createHash("sha256")
+            .update(JSON.stringify([kind, source.identity]))
+            .digest("hex"),
+        );
+        const health = await read(runtime, "/api/health");
+        assert.equal(health.status, 200);
+        assert.deepEqual(await health.json(), { ok: true });
+        const status = (cookie) =>
+          read(runtime, "/api/admin/status", cookie && { headers: { cookie } });
+        assert.equal((await status()).status, 401);
+        assert.equal(
+          (await status(await login(runtime, readerToken))).status,
+          401,
+        );
+        const response = await status(await login(runtime, adminToken));
+        assert.equal(response.status, 200);
+        assert.equal(
+          response.headers.get("cache-control"),
+          "private, no-store",
+        );
+        const { corpusAvailable, corpusSyncAvailable, corpusPending } =
+          await response.json();
+        assert.equal(corpusAvailable, true);
+        assert.equal(corpusSyncAvailable, true);
+        assert.equal(corpusPending, null);
+      },
+    );
+  }
+
+  test(
+    `portable ${engine} publishes, searches, serves exact ranges and resumes with private sessions`,
+    { skip: engine !== "sqlite" && !url },
+    async (t) => {
+      const root = await mkdtemp(join(tmpdir(), `cahier-runtime-${engine}-`));
+      const db = database(engine, url, join(root, "runtime.sqlite"));
+      t.after(async () => {
+        await db.close();
+        await rm(root, { force: true, recursive: true });
+      });
+      const setup = {
+        db,
+        blobs: privateFileBlobs(join(root, "blobs")),
+        publicOrigin: origin,
+        clock: () => at,
+        adminToken,
+        readerToken,
+        source: {
+          kind: "google-drive",
+          identity: `test-runtime-${engine}`,
+          async inventory() {
+            return [fixture];
+          },
+          async open() {
+            return new Response(bytes).body;
+          },
+        },
+      };
+      const runtime = await createPortableRuntime(setup);
+      assert.equal((await read(runtime, "/api/corpus")).status, 401);
+      assert.equal((await read(runtime, "/api/health")).status, 200);
+      const admin = await login(runtime, adminToken);
+      const viewer = await login(runtime, readerToken);
+      const denied = await read(runtime, "/api/admin/corpus-sync", {
+        method: "POST",
+        headers: { cookie: viewer, origin },
+      });
+      assert.equal(denied.status, 401);
+      assert.equal(
+        (
+          await read(runtime, "/api/admin/corpus-sync", {
+            method: "POST",
+            headers: { cookie: admin, origin: "https://other.invalid" },
+          })
+        ).status,
+        403,
+      );
+      const requested = await read(runtime, "/api/admin/corpus-sync", {
+        method: "POST",
+        headers: { cookie: admin, origin },
+      });
+      assert.equal(requested.status, 202);
+      await finish(runtime);
+      const result = await read(runtime, "/api/corpus?scope=content&q=ete", {
+        headers: { cookie: viewer },
+      });
+      assert.equal(result.status, 200);
+      const { snapshot, files } = await result.json();
+      assert.ok(snapshot);
+      assert.equal(files[0].version, 1);
+      assert.equal(
+        files[0].sha256,
+        createHash("sha256").update(bytes).digest("hex"),
+      );
+      assert.match(result.headers.get("cache-control"), /no-store/);
+      const restarted = await createPortableRuntime(setup);
+      const download = await read(
+        restarted,
+        `/api/corpus/file?path=${encodeURIComponent(fixture.path)}&mode=download&snapshot=${snapshot}`,
+        { headers: { cookie: viewer, range: "bytes=0-4" } },
+      );
+      assert.equal(download.status, 206);
+      assert.deepEqual(
+        Buffer.from(await download.arrayBuffer()),
+        bytes.subarray(0, 5),
+      );
+      assert.equal(
+        download.headers.get("content-range"),
+        `bytes 0-4/${bytes.length}`,
+      );
+      assert.equal(
+        (
+          await read(
+            restarted,
+            `/api/corpus/file?path=${encodeURIComponent(fixture.path)}&mode=download`,
+            { headers: { cookie: viewer, range: "bytes=99-100" } },
+          )
+        ).status,
+        416,
+      );
+      const granted = await read(restarted, "/api/admin/readers", {
+        ...body({ kind: "key", label: "Lecteur fictif" }),
+        headers: { ...body(null).headers, cookie: admin },
+      });
+      assert.equal(granted.status, 201);
+      const grant = await granted.json();
+      const delegated = await login(restarted, grant.key);
+      assert.equal(
+        (
+          await read(restarted, `/api/admin/readers/${grant.grant.id}`, {
+            method: "DELETE",
+            headers: { cookie: admin, origin },
+          })
+        ).status,
+        200,
+      );
+      assert.equal(
+        (
+          await read(restarted, "/api/corpus", {
+            headers: { cookie: delegated },
+          })
+        ).status,
+        401,
+      );
+      await read(restarted, "/api/admin/corpus-sync", {
+        method: "POST",
+        headers: { cookie: admin, origin },
+      });
+      await finish(restarted);
+      const replay = await read(restarted, "/api/corpus?prefix=dossier/", {
+        headers: { cookie: viewer },
+      });
+      assert.equal((await replay.json()).snapshot, snapshot);
+    },
+  );
+  test(
+    `portable ${engine} preserves an original of 256 MiB in a streamed round trip`,
+    {
+      skip:
+        process.env.CAHIER_TEST_PORTABLE_LARGE !== "1" ||
+        (engine !== "sqlite" && !url),
+    },
+    async (t) => {
+      const root = await mkdtemp(join(tmpdir(), `cahier-large-${engine}-`));
+      const db = database(engine, url, join(root, "large.sqlite"));
+      t.after(async () => {
+        await db.close();
+        await rm(root, { force: true, recursive: true });
+      });
+      const chunk = new Uint8Array(1024 * 1024).fill(43);
+      const file = {
+        ...fixture,
+        path: "original.bin",
+        mime: "application/octet-stream",
+        bytes: 256 * chunk.length,
+      };
+      const target = createHash("sha256");
+      for (let count = 0; count < 256; count++) target.update(chunk);
+      const runtime = await createPortableRuntime({
+        db,
+        blobs: privateFileBlobs(join(root, "blobs")),
+        publicOrigin: origin,
+        clock: () => at,
+        adminToken,
+        readerToken,
+        source: {
+          kind: "directory",
+          identity: `large-${engine}`,
+          async inventory() {
+            return [file];
+          },
+          async open() {
+            let remaining = 256;
+            return new ReadableStream({
+              pull(controller) {
+                if (remaining-- === 0) controller.close();
+                else controller.enqueue(chunk);
+              },
+            });
+          },
+        },
+      });
+      const cookie = await login(runtime, adminToken);
+      assert.equal(
+        (
+          await read(runtime, "/api/admin/corpus-sync", {
+            method: "POST",
+            headers: { cookie, origin },
+          })
+        ).status,
+        202,
+      );
+      await finish(runtime);
+      const download = await read(
+        runtime,
+        "/api/corpus/file?path=original.bin&mode=download",
+        { headers: { cookie } },
+      );
+      assert.equal(download.status, 200);
+      assert.equal(Number(download.headers.get("content-length")), file.bytes);
+      const actual = createHash("sha256");
+      for await (const part of download.body) actual.update(part);
+      assert.equal(actual.digest("hex"), target.digest("hex"));
+    },
+  );
+}
+
+test("the authorized collector resumes identical chunks and publishes exact originals", async (t) => {
+  const root = await mkdtemp(join(tmpdir(), "cahier-collector-"));
+  const db = openLocalSqlite(join(root, "runtime.sqlite"));
+  t.after(async () => {
+    await db.close();
+    await rm(root, { force: true, recursive: true });
+  });
+  const runtime = await createPortableRuntime({
+    db,
+    blobs: privateFileBlobs(join(root, "blobs")),
+    publicOrigin: origin,
+    clock: () => at,
+    adminToken,
+    readerToken,
+    ingestToken,
+    source: { kind: "directory", identity: "collector-test" },
+  });
+  const files = [{ ...fixture, bytes: bytes.length }];
+  const post = (path, value) =>
+    read(runtime, `/api/corpus-ingest/${path}`, {
+      ...body(value),
+      headers: {
+        ...body(null).headers,
+        authorization: `Bearer ${ingestToken}`,
+      },
+    });
+  const { runId, missing } = await (
+    await read(runtime, "/api/corpus-ingest/begin", {
+      method: "POST",
+      headers: {
+        "content-type": "application/json",
+        "content-encoding": "gzip",
+        authorization: `Bearer ${ingestToken}`,
+      },
+      body: gzipSync(JSON.stringify({ files })),
+    })
+  ).json();
+  assert.equal((await post("finish", { runId, files })).status, 400);
+  const file = missing[0].fileId;
+  const hash = createHash("sha256").update(bytes).digest("hex");
+  const send = () =>
+    read(
+      runtime,
+      `/api/corpus-ingest/part?run=${runId}&file=${file}&part=0&sha256=${hash}`,
+      {
+        method: "PUT",
+        headers: { authorization: `Bearer ${ingestToken}` },
+        body: bytes,
+      },
+    );
+  assert.deepEqual(await (await send()).json(), { nextPart: 1 });
+  assert.deepEqual(await (await send()).json(), { nextPart: 1 });
+  const rejected = await post("finish", {
+    runId,
+    files: [{ ...files[0], path: "changed.md" }],
+  });
+  assert.equal(rejected.status, 400);
+  assert.equal((await post("finish", { runId, files })).status, 202);
+  await finish(runtime);
+  const admin = await login(runtime, adminToken);
+  const fileResponse = await read(
+    runtime,
+    `/api/corpus/file?path=${encodeURIComponent(fixture.path)}&mode=download`,
+    { headers: { cookie: admin } },
+  );
+  assert.deepEqual(Buffer.from(await fileResponse.arrayBuffer()), bytes);
+});
+
+test("the portable API preserves administration, private pages and manual notes workflows", async (t) => {
+  const root = await mkdtemp(join(tmpdir(), "cahier-portable-admin-"));
+  const db = openLocalSqlite(join(root, "runtime.sqlite"));
+  t.after(async () => {
+    await db.close();
+    await rm(root, { force: true, recursive: true });
+  });
+  let wakes = 0;
+  const runtime = await createPortableRuntime({
+    db,
+    blobs: privateFileBlobs(join(root, "blobs")),
+    publicOrigin: origin,
+    clock: () => at,
+    adminToken,
+    readerToken,
+    wakeJob: async () => {
+      wakes++;
+    },
+    source: {
+      kind: "directory",
+      identity: "portable-ui-test",
+      async inventory() {
+        return [fixture];
+      },
+      async open() {
+        return new Response(bytes).body;
+      },
+    },
+  });
+  const admin = await login(runtime, adminToken);
+  const reader = await login(runtime, readerToken);
+  const adminGet = (path) =>
+    read(runtime, path, { headers: { cookie: admin } });
+  const asReader = (path) =>
+    read(runtime, path, { headers: { cookie: reader } });
+  const post = (path, value) =>
+    read(runtime, path, {
+      ...body(value),
+      headers: { ...body(null).headers, cookie: admin },
+    });
+  assert.deepEqual(await (await read(runtime, "/api/access")).json(), {
+    private: true,
+    allowed: false,
+    role: null,
+    providers: [],
+    uploadLimits: {
+      fileBytes: 2 * 1024 * 1024,
+      archiveBytes: 3 * 1024 * 1024,
+      totalBytes: 24 * 1024 * 1024,
+    },
+  });
+  assert.equal((await read(runtime, "/feed.xml")).status, 410);
+  assert.equal(
+    (await read(runtime, "/api/health", { method: "HEAD" })).status,
+    200,
+  );
+  assert.equal((await post("/api/admin/unrecognized", {})).status, 404);
+  assert.equal((await adminGet("/api/unknown")).status, 404);
+  assert.equal((await adminGet("/api/page-data?view=unknown")).status, 400);
+  assert.deepEqual(
+    (await (await read(runtime, "/api/page-data?view=home")).json()).seeds,
+    {},
+  );
+  const page = await (
+    await adminGet("/api/page-data?view=administration")
+  ).json();
+  assert.equal(page.access.role, "admin");
+  assert.equal(page.seeds["/api/admin/status"].data.corpusSyncAvailable, true);
+  assert.equal(
+    (await (await asReader("/api/admin/session")).json()).authenticated,
+    false,
+  );
+  assert.equal((await adminGet("/api/admin/corpus-r2")).status, 200);
+  assert.equal((await adminGet("/api/admin/corpus-sync")).status, 200);
+  assert.equal(
+    (await adminGet("/api/publication-catalog?offset=-1")).status,
+    400,
+  );
+  assert.equal(
+    (await post("/api/admin/publish", { corpusRunId: "bad" })).status,
+    400,
+  );
+  assert.equal(
+    (await post("/api/admin/home-documents", { ids: ["missing"] })).status,
+    404,
+  );
+
+  const note = { sourceKey: "origine.md", content: "# Résumé\nUne source." };
+  assert.equal(
+    (await (await post("/api/admin/import", { documents: [note] })).json())
+      .added,
+    1,
+  );
+  const archive = zipEntries([
+    ["note-archive.md", Buffer.from("# En archive").toString("base64")],
+  ]);
+  assert.equal(
+    (
+      await read(runtime, "/api/admin/import-zip", {
+        method: "POST",
+        body: archive,
+        headers: { "content-type": "application/zip", origin, cookie: admin },
+      })
+    ).status,
+    200,
+  );
+  const pending = await (await adminGet("/api/admin/status")).json();
+  assert.equal(pending.pending, 2);
+  assert.deepEqual(await (await asReader("/api/documents")).json(), []);
+  const { publication } = await (await post("/api/admin/publish", {})).json();
+  assert.equal(publication.count, 2);
+  const docs = await (await asReader("/api/document-catalog?q=résumé")).json();
+  assert.equal(docs.total, 1);
+  const doc = docs.documents[0];
+  const metadata = await (
+    await asReader(`/api/documents/${doc.id}?metadata=1`)
+  ).json();
+  assert.equal(metadata.body, "");
+  assert.equal(
+    (await asReader(`/api/documents/${doc.id}?version=0`)).status,
+    400,
+  );
+  assert.equal(
+    await (await asReader(`/api/documents/${doc.id}/download/1`)).text(),
+    note.content,
+  );
+  assert.equal(
+    (
+      await (
+        await asReader(`/api/publication-catalog/${publication.id}`)
+      ).json()
+    ).total,
+    2,
+  );
+  assert.equal((await asReader("/api/publications")).status, 200);
+  assert.equal(
+    (await (await asReader("/api/export")).json()).documents.length,
+    2,
+  );
+  assert.equal(
+    (await (await post("/api/admin/home-documents", { ids: [doc.id] })).json())
+      .selection[0].available,
+    true,
+  );
+  assert.equal(
+    (await (await asReader("/api/home-documents")).json()).documents[0].id,
+    doc.id,
+  );
+  assert.equal(
+    (await asReader(`/api/page-data?view=reader&id=${doc.id}`)).status,
+    200,
+  );
+  assert.equal(
+    (await post("/api/admin/search-index", { action: "step" })).status,
+    200,
+  );
+  assert.equal((await asReader("/api/search-index")).status, 200);
+  assert.equal((await post("/api/admin/corpus-sync", {})).status, 202);
+  assert.equal(wakes, 1);
+  await finish(runtime);
+  const summary = await (await asReader("/api/overview")).json();
+  assert.equal(summary.corpusFiles, 1);
+  const { items } = await (await asReader("/api/publication-catalog")).json();
+  assert.equal(items.length, 2);
+  const corpus = items.find((item) => item.source === "corpus");
+  assert.match(corpus.href, /^\/corpus\?/);
+  assert.equal(
+    (await (await asReader(`/api/publication-catalog/${corpus.id}`)).json())
+      .total,
+    1,
+  );
+  assert.equal(
+    (
+      await read(runtime, "/api/session", {
+        method: "DELETE",
+        headers: { cookie: reader, origin },
+      })
+    ).status,
+    200,
+  );
+  assert.equal((await asReader("/api/documents")).status, 401);
+});
+
+test("the portable job retains its lease across a transient provider failure", async (t) => {
+  const root = await mkdtemp(join(tmpdir(), "cahier-portable-retry-"));
+  const db = openLocalSqlite(join(root, "runtime.sqlite"));
+  t.after(async () => {
+    await db.close();
+    await rm(root, { force: true, recursive: true });
+  });
+  let snapshots = 0;
+  let now = at;
+  const runtime = await createPortableRuntime({
+    db,
+    blobs: privateFileBlobs(join(root, "blobs")),
+    publicOrigin: origin,
+    clock: () => now,
+    adminToken,
+    readerToken,
+    source: {
+      kind: "s3",
+      identity: "retry",
+      async inventory() {
+        if (snapshots++ === 0)
+          throw new CorpusSourceError("CORPUS_SOURCE_RATE_LIMITED");
+        return [fixture];
+      },
+      async open() {
+        return new Response(bytes).body;
+      },
+    },
+  });
+  const admin = await login(runtime, adminToken);
+  await read(runtime, "/api/admin/corpus-sync", {
+    method: "POST",
+    headers: { cookie: admin, origin },
+  });
+  assert.equal(await runtime.tick(now), false);
+  assert.equal(
+    await runtime.pendingAt(),
+    new Date(now.getTime() + 10000).toISOString(),
+  );
+  assert.equal(await runtime.tick(now), false);
+  now = new Date(now.getTime() + 10001);
+  assert.equal(await runtime.tick(now), true);
+  assert.equal(await runtime.tick(now), true);
+  assert.equal(await runtime.tick(now), false);
+  assert.equal(await runtime.pendingAt(), null);
+  assert.equal(
+    (
+      await (
+        await read(runtime, "/api/corpus?prefix=dossier/", {
+          headers: { cookie: admin },
+        })
+      ).json()
+    ).total,
+    1,
+  );
+});

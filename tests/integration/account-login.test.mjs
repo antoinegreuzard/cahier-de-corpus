@@ -64,7 +64,9 @@ test("OAuth configuration is optional, complete, and restricted to a named email
 
 for (const provider of ["github", "google"]) {
   test(`${provider}: verified account gets an admin session; state persists, is single-use, and the identity is pinned`, async (t) => {
-    const f = await fixture(t);
+    const f = await fixture(t, {
+      app: { siteName: "Archives & <Sources>" },
+    });
     f.sessions.set("old", { role: "reader", expiry: Date.now() + 60000 });
     f.sessions.set("expired", { role: "reader", expiry: Date.now() - 1000 });
     const login = await f.start(provider);
@@ -82,6 +84,7 @@ for (const provider of ["github", "google"]) {
       /default-src 'none'/,
     );
     const html = await response.text();
+    assert.ok(html.includes("Archives &#38; &#60;Sources&#62;"));
     assert.ok(html.includes(`content="0;url=${origin}/"`));
     for (const sensitive of ["test-code", "upstream-access-token", "<script"])
       assert.equal(html.includes(sensitive), false);

@@ -88,7 +88,7 @@ test("Deepsec static reports expose candidate locations and explicitly distingui
   const root = mkdtempSync(path.join(tmpdir(), "maria-ci-report-"));
   t.after(() => rmSync(root, { recursive: true, force: true }));
   assert.deepEqual(staticReport(root), []);
-  const dir = path.join(root, "data/lettre-maria/files/server");
+  const dir = path.join(root, "data/cahier-de-corpus/files/server");
   mkdirSync(dir, { recursive: true });
   writeFileSync(
     path.join(dir, "a.ts.json"),

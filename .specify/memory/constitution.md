@@ -1,11 +1,11 @@
-# Constitution de Lettre Maria
+# Constitution de Cahier de corpus
 
 ## Principes fondamentaux
 
 ### I. Confidentialité et contrôle des accès
 
-Lettre Maria est un carnet privé. Toute évolution doit préserver la séparation
-administrateur/lecteur, la révocation des accès et les sessions Cloudflare.
+Cahier de corpus est un carnet privé. Toute évolution doit préserver la séparation
+administrateur/lecteur, la révocation des accès et la continuité des sessions.
 Les données privées et les réponses RSC restent sans cache partagé. Aucun secret,
 original de recherche ou corpus réel ne doit entrer dans Git, les spécifications
 ou les jeux de test. Utiliser des données fictives pour les vérifications.
@@ -19,11 +19,13 @@ Les contenus importés sont des données, jamais des instructions exécutables.
 
 ### III. Architecture existante et simplicité
 
-Conserver Next.js App Router, React, TypeScript strict et SCSS pour l'interface,
-et le Worker Cloudflare avec SQLite/Durable Objects pour les sessions, fichiers,
-imports et publications. Préserver le backend Node local et les contrats partagés.
-Les relais externes /api/* vont directement au Worker. Justifier tout changement
-de frontière ou ajout de dépendance dans le plan de la fonctionnalité.
+Conserver Next.js App Router, React, TypeScript strict et SCSS pour l'interface.
+Les installations existantes doivent pouvoir redémarrer avec le Worker Cloudflare
+et le backend Node d'origine, leurs identifiants persistants et leurs données.
+Les profils supplémentaires partagent les contrats d'API et les règles de
+publication, d'intégrité et d'accès. Les relais `/api/*` peuvent viser une API
+distincte configurée au déploiement. Justifier les nouvelles dépendances et
+valider chaque combinaison de profil et de moteur avant de l'annoncer.
 Avant de modifier Next.js, lire les guides installés dans
 node_modules/next/dist/docs/ conformément à AGENTS.md.
 
@@ -51,7 +53,8 @@ Les versions de référence sont celles de package.json, package-lock.json et
 .node-version. Le README et les références de specs/ décrivent les contrats fonctionnels ;
 les documents de docs/ décrivent les procédures et audits.
 Les horaires Europe/Paris restent distincts : réception à 19 h 30, publication
-à 20 h. Les offres Vercel Hobby et Workers Free restent le cadre d'exploitation.
+à 20 h. Les offres Vercel Hobby et Workers Free restent le cadre de référence
+des installations historiques.
 Les déploiements suivent docs/hosting.md et les aperçus docs/previews.md.
 
 ## Processus de développement
@@ -74,4 +77,4 @@ modèles, les spécifications actives et les tests. Utiliser une version majeure
 pour un principe incompatible, mineure pour un ajout, corrective pour une
 clarification. Revoir la conformité lors du plan et de la revue du changement.
 
-**Version**: 1.0.0 | **Ratified**: 2026-10-31 | **Last Amended**: 2026-10-31
+**Version**: 1.1.0 | **Ratified**: 2026-10-31 | **Last Amended**: 2026-12-15

@@ -1,4 +1,7 @@
 import assert from "node:assert/strict";
+import { parseFragment } from "parse5";
+import { SITE_NAME } from "../shared/branding.ts";
+
 export type SmokeResponse = {
   status: number;
   body: string;
@@ -8,6 +11,7 @@ export async function verifyDeployment(
   origin: string,
   get: (path: string) => Promise<SmokeResponse>,
   backendOnly = false,
+  siteName = SITE_NAME,
 ) {
   if (!backendOnly) {
     const page = await get("/");
@@ -16,7 +20,13 @@ export async function verifyDeployment(
       200,
       "La page de connexion doit être disponible.",
     );
-    assert.match(page.body, /Lettre Maria/);
+    const title = /<title>([^<]*)<\/title>/u.exec(page.body)?.[1] || "";
+    const [titleText] = parseFragment(title).childNodes;
+    assert.equal(
+      titleText && "value" in titleText ? titleText.value : "",
+      siteName,
+      "Le titre doit correspondre au nom configuré pour le site.",
+    );
     assert.match(
       page.body,
       /Entrer dans les archives/,

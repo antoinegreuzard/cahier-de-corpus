@@ -1,17 +1,21 @@
 services:
   maria:
-    build: .
+    build:
+      context: .
+      args:
+        NEXT_PUBLIC_CAHIER_NAME: ${NEXT_PUBLIC_CAHIER_NAME:-}
     restart: unless-stopped
     ports:
-      - "127.0.0.1:3000:3000"
+      - "127.0.0.1:${CAHIER_HOST_PORT:-3000}:3000"
     volumes:
       - maria-data:/data
       # Pour une synchronisation continue, monter un export local de la librairie :
-      # - /chemin/lettre-maria:/inbox:ro
+      # - /chemin/export-documents:/inbox:ro
     environment:
       PRIVATE_MODE: "true"
+      NEXT_PUBLIC_CAHIER_NAME: ${NEXT_PUBLIC_CAHIER_NAME:-}
       # Mettre true derrière un proxy HTTPS.
-      SECURE_COOKIES: "false"
+      SECURE_COOKIES: ${SECURE_COOKIES:-false}
       # LIBRARY_DIR: /inbox
     init: true
 volumes:

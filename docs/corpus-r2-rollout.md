@@ -103,7 +103,7 @@ rester réservé jusqu’à 15 minutes avant son premier essai de nettoyage.
 
 1. Vérifier que le lot publié de repli est complet dans SQLite, relever son ID
    et le conserver avant le pilote. Choisir les deux seuls fichiers pilotes par
-   `libraryId` Maria. Relire le statut du lot de synchronisation existant, puis
+   leur `libraryId` dans la Bibliothèque. Relire le statut du lot de synchronisation existant, puis
    envoyer les originaux manquants de manière identique par Work. Contrôler leur
    taille et leur SHA-256. Relire le manifeste complet et valider le lot. Vérifier
    séparément le reçu de transfert, le reçu de validation puis le lot désigné

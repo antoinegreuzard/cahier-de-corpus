@@ -1,4 +1,5 @@
 "use client";
+import { LEGACY_LIBRARY_IMPORT_ORIGIN } from "../shared/branding.ts";
 import { errorMessage } from "../shared/errors.ts";
 import type { DocumentDetail } from "../shared/types.ts";
 
@@ -217,7 +218,11 @@ export function Reader({ id, query }: { id: string; query?: string }) {
                 <h2>À propos de cette version</h2>
                 <dl>
                   <dt>Source</dt>
-                  <dd>{doc.origin}</dd>
+                  <dd>
+                    {doc.origin === LEGACY_LIBRARY_IMPORT_ORIGIN
+                      ? "Import de fichiers"
+                      : doc.origin}
+                  </dd>
                   <dt>Date du document</dt>
                   <dd>{date(doc.source_date)}</dd>
                   <dt>Importé le</dt>

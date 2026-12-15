@@ -1,0 +1,43 @@
+name: cahier-sql-test
+
+services:
+  postgres:
+    image: postgres:16-alpine
+    environment:
+      POSTGRES_DB: cahier_test
+      POSTGRES_USER: cahier_test
+      POSTGRES_PASSWORD: local-test-password
+    ports:
+      - "127.0.0.1:${CAHIER_TEST_POSTGRES_PORT:-55432}:5432"
+    tmpfs:
+      - /var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U cahier_test -d cahier_test"]
+      interval: 2s
+      timeout: 2s
+      retries: 20
+
+  mariadb:
+    image: mariadb:11.4
+    environment:
+      MARIADB_DATABASE: cahier_test
+      MARIADB_USER: cahier_test
+      MARIADB_PASSWORD: local-test-password
+      MARIADB_RANDOM_ROOT_PASSWORD: "yes"
+    ports:
+      - "127.0.0.1:${CAHIER_TEST_MARIADB_PORT:-53306}:3306"
+    tmpfs:
+      - /var/lib/mysql
+    healthcheck:
+      test: ["CMD", "healthcheck.sh", "--connect", "--innodb_initialized"]
+      interval: 2s
+      timeout: 2s
+      retries: 20
+
+  libsql:
+    image: ghcr.io/tursodatabase/libsql-server:v0.24.33
+    profiles: [libsql]
+    ports:
+      - "127.0.0.1:${CAHIER_TEST_LIBSQL_PORT:-58080}:8080"
+    tmpfs:
+      - /var/lib/sqld

@@ -151,6 +151,7 @@ export type Overview = {
 export type AdminStatus = {
   pending: number;
   corpusAvailable: boolean;
+  corpusSyncAvailable?: boolean;
   corpusPending: { runId: string; files: number; releaseAt: string } | null;
   corpusStorage?: CorpusStorageStatus | null;
   documents: DocumentSummary[];

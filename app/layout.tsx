@@ -1,12 +1,13 @@
 import type { Metadata } from "next";
 import type { ReactNode } from "react";
+import { SITE_DESCRIPTION, SITE_NAME } from "../shared/branding.ts";
 import { LegacyNavigation } from "../src/SessionBoundary.tsx";
 import "../src/style.scss";
 import { Telemetry } from "../src/Telemetry.tsx";
 export const dynamic = "force-dynamic";
 export const metadata: Metadata = {
-  title: "Lettre Maria — Carnet de recherche",
-  description: "Les archives privées de la recherche sur la lettre Maria.",
+  title: SITE_NAME,
+  description: SITE_DESCRIPTION,
   robots: { index: false, follow: false },
   icons: { icon: "/favicon.svg" },
 };

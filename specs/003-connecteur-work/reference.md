@@ -1,4 +1,4 @@
-# Connecter Work à Lettre Maria
+# Connecter Work à Cahier de corpus
 
 > Référence fonctionnelle migrée depuis `docs/work-connector.md` le 31 octobre 2026.
 > Les états et preuves datés ci-dessous sont conservés ; cette migration ne valide
@@ -15,7 +15,7 @@ essais de transfert restent nécessaires avant toute planification.**
 ## Connexion après déploiement
 
 1. Ajouter un serveur MCP personnalisé dans un espace Work de test, avec OAuth et découverte automatique des endpoints.
-2. Indiquer l’URL MCP de son propre Worker, par exemple `https://maria-demo.exemple.workers.dev/api/mcp`.
+2. Indiquer l’URL MCP de son propre Worker, par exemple `https://corpus-demo.exemple.workers.dev/api/mcp`.
 3. Sur la page ouverte, se connecter au site avec le compte administrateur
    habituel, puis cliquer **Reprendre la connexion** et **Autoriser**.
 4. Vérifier les outils `get_profile`, `maria_sync_status`,
@@ -71,8 +71,8 @@ avant/après par fichier ne prouve pas un instantané simultané des quatre fich
 
 Donner à Work le tableau et le contrat ci-dessus, puis :
 
-> Dans ce contexte Work cloud, utilise la Bibliothèque native et le plugin
-> Lettre Maria. Appelle maria_sync_status. Télécharge les quatre originaux
+> Dans ce contexte Work cloud, utilise la Bibliothèque native et le connecteur
+> configuré pour Cahier de corpus. Appelle maria_sync_status. Télécharge les quatre originaux
 > courants du dossier personnel exact, par leurs identités et avec contrôle
 > des métadonnées avant/après. Produis le ZIP schema_version 2, expose-le comme
 > fichier Work et transmets cette référence à maria_preview_library. Rapporte

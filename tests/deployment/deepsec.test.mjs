@@ -55,6 +55,8 @@ test("Deepsec receives only source files and preserves network controls while ex
     HTTPS_PROXY: "http://proxy.test",
     NODE_EXTRA_CA_CERTS: "/test/ca",
     MARIA_ADMIN_TOKEN: "fixture",
+    CAHIER_DATABASE_URL: "fixture",
+    CORPUS_GOOGLE_CREDENTIALS: "fixture",
     CLOUDFLARE_API_TOKEN: "fixture",
     VERCEL_TOKEN: "fixture",
     GH_TOKEN: "fixture",

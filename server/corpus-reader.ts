@@ -73,7 +73,7 @@ export async function boundedBody(
 type Node = DefaultTreeAdapterMap["node"];
 type Element = DefaultTreeAdapterMap["element"];
 const isElement = (n: Node): n is Element => "tagName" in n;
-const htmlHeaders = {
+export const htmlHeaders = {
   "Content-Type": "text/html; charset=utf-8",
   "X-Frame-Options": "SAMEORIGIN",
   "Content-Security-Policy":
@@ -84,7 +84,10 @@ export async function renderCorpusHtml(
   html: string,
   path: string,
   snapshot: string,
-  access: CorpusAccess,
+  access: {
+    corpus: Pick<CorpusAccess["corpus"], "find">;
+    blobs: CorpusAccess["blobs"];
+  },
   archiveResource?: (path: string) => Promise<Resource | null>,
 ) {
   const doc = parse(html);

@@ -180,6 +180,7 @@ test("configured SDK uses Basic and a real check even under NODE_ENV=development
   const keys = [
     "MARIA_BOTID_ENABLED",
     "MARIA_BOTID_SECRET",
+    "CAHIER_BACKEND_URL",
     "MARIA_BACKEND_URL",
     "MARIA_LOCAL_BACKEND",
     "VERCEL_ENV",
@@ -198,6 +199,7 @@ test("configured SDK uses Basic and a real check even under NODE_ENV=development
     }
   });
   Object.assign(process.env, {
+    CAHIER_BACKEND_URL: "https://archives.example.test",
     MARIA_BOTID_ENABLED: "true",
     MARIA_BOTID_SECRET: secret,
     MARIA_BACKEND_URL: "https://test.workers.dev",
@@ -229,7 +231,7 @@ test("configured SDK uses Basic and a real check even under NODE_ENV=development
       return Response.json({ isBot, isVerifiedBot: false, bypassed: false });
     }
     backendCalls++;
-    assert.equal(String(url), "https://test.workers.dev/api/session");
+    assert.equal(String(url), "https://archives.example.test/api/session");
     assert.equal(init.headers.has("x-vercel-oidc-token"), false);
     assert.equal(
       verifyBotIdProof(

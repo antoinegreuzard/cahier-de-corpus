@@ -47,7 +47,7 @@ les tâches cochées décrivent ce lot documentaire, pas une implémentation pas
 ## Fichiers et maintenance
 
 - `.agents/skills/speckit-*/` : dix skills Codex fournis par Spec Kit.
-- `.specify/memory/constitution.md` : principes propres à Lettre Maria.
+- `.specify/memory/constitution.md` : principes de Cahier de corpus.
 - `.specify/templates/` et `.specify/scripts/bash/` : modèles et scripts amont.
 - `.specify/integration.json` et `init-options.json` : intégration et version.
 - `.specify/integrations/` : empreintes des fichiers gérés par l'outil.

@@ -85,7 +85,7 @@ test("document criteria survive direct reload and history; debounced typing reta
     .selectOption("travaux");
   await expect(page).toHaveURL(/category=travaux/);
   // The URL updates before Next finishes streaming the new page metadata.
-  await expect(page).toHaveTitle(/Lettre Maria/);
+  await expect(page).toHaveTitle("Cahier de corpus");
   expect(
     (
       await new AxeBuilder({ page })

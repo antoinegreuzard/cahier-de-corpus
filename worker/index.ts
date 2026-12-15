@@ -57,7 +57,10 @@ import {
   type CorpusR2GitHubEnvironment,
 } from "./corpus-r2-oidc.ts";
 
+import { configuredSiteName } from "../shared/branding.ts";
+
 type RetentionEnvironment = Env & {
+  NEXT_PUBLIC_CAHIER_NAME?: string;
   CORPUS_RETENTION_TRIGGER_PERCENT?: string;
   CORPUS_RETENTION_TARGET_PERCENT?: string;
   CORPUS_R2?: R2Bucket;
@@ -180,6 +183,7 @@ export class MariaArchive extends DurableObject<RetentionEnvironment> {
         privateMode: true,
         clientAddress: (req) => req.get("x-maria-client-address") || "unknown",
         publicOrigin: this.env.PUBLIC_APP_ORIGIN,
+        siteName: configuredSiteName(this.env.NEXT_PUBLIC_CAHIER_NAME),
         secureCookies: this.env.SECURE_COOKIES !== "false",
         accountLogin,
         sessionStore: this.sessions,

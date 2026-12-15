@@ -2,6 +2,7 @@ import type { NextConfig } from "next";
 import { withBotId } from "botid/next/config";
 import { configuredBackendOrigin } from "./shared/backend.ts";
 const backend = configuredBackendOrigin();
+const cloudflareFrontend = process.env.CAHIER_FRONTEND === "cloudflare";
 const coverage = process.env.MARIA_COVERAGE === "true";
 if (coverage && process.env.VERCEL)
   throw new Error(
@@ -13,7 +14,9 @@ const config: NextConfig = {
     NEXT_PUBLIC_MARIA_LINK_ORIGINS:
       process.env.NEXT_PUBLIC_MARIA_LINK_ORIGINS || "",
     NEXT_PUBLIC_MARIA_BOTID_ENABLED:
-      process.env.MARIA_BOTID_ENABLED === "true" ? "true" : "false",
+      !cloudflareFrontend && process.env.MARIA_BOTID_ENABLED === "true"
+        ? "true"
+        : "false",
   },
   poweredByHeader: false,
   reactStrictMode: true,
@@ -35,4 +38,4 @@ const config: NextConfig = {
     };
   },
 };
-export default withBotId(config);
+export default cloudflareFrontend ? config : withBotId(config);

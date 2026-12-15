@@ -163,6 +163,8 @@ test("Work connector: OAuth consent, PKCE, MCP file transfer, restart, refresh a
         html = await page.text();
       assert.equal(page.status, 200, html);
       assert.match(html, /Autoriser ChatGPT/);
+      assert.match(html, /Transfert des documents configurés/);
+      assert.doesNotMatch(html, /maria\.sync/);
       assert.match(
         page.headers.get("content-security-policy"),
         /frame-ancestors 'none'/,
@@ -322,6 +324,7 @@ test("Work connector: OAuth consent, PKCE, MCP file transfer, restart, refresh a
         clientInfo: { name: "test-work", version: "1" },
       });
       assert.equal(initialize.serverInfo.name, "lettre-maria");
+      assert.equal(initialize.serverInfo.title, "Cahier de corpus");
       const list = await rpc("tools/list", {});
       assert.deepEqual(
         list.tools.map((x) => x.name),
@@ -336,6 +339,10 @@ test("Work connector: OAuth consent, PKCE, MCP file transfer, restart, refresh a
           "maria_preview_library",
           "maria_import_library",
         ],
+      );
+      assert.match(
+        list.tools.find((x) => x.name === "maria_corpus_begin").description,
+        /\/Lettre Maria dans folder\.path/,
       );
       assert.deepEqual(
         list.tools.find((x) => x.name === "maria_preview_library")._meta[

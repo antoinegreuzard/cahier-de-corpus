@@ -1,7 +1,10 @@
 import { spawnSync } from "node:child_process";
 const test = process.argv.includes("--test");
 const port = test ? 3101 : Number(process.env.API_PORT || 3001);
-const backend = process.env.MARIA_BACKEND_URL || `http://127.0.0.1:${port}`;
+const backend =
+  process.env.CAHIER_BACKEND_URL ||
+  process.env.MARIA_BACKEND_URL ||
+  `http://127.0.0.1:${port}`;
 const result = spawnSync(
   process.execPath,
   ["node_modules/next/dist/bin/next", "build", "--webpack"],

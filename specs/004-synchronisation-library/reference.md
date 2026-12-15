@@ -70,8 +70,8 @@ Utiliser la version de Node indiquée dans [`.node-version`](../../.node-version
 npm run sync:library -- --inspect
 
 # Après création et examen d'un véritable adaptateur supporté :
-npm run sync:library -- --dry-run --adapter /integration/library-adapter.ts --registry /persistent/maria-sync/registry.json
-npm run sync:library -- --apply --adapter /integration/library-adapter.ts --registry /persistent/maria-sync/registry.json
+npm run sync:library -- --dry-run --adapter /integration/library-adapter.ts --registry /persistent/corpus-sync/registry.json
+npm run sync:library -- --apply --adapter /integration/library-adapter.ts --registry /persistent/corpus-sync/registry.json
 ```
 
 Le mode `--apply` sans adaptateur s'arrête avant tout accès au backend. Une

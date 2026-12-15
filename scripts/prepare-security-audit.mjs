@@ -11,6 +11,8 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 
+export const auditProjectId = "cahier-de-corpus";
+
 const rootFiles = new Set([
   "package.json",
   "package-lock.json",
@@ -54,14 +56,14 @@ export function subscriptionEnvironment(environment) {
   return Object.fromEntries(
     Object.entries(environment).filter(
       ([key]) =>
-        !/TOKEN|SECRET|PASSWORD|API_KEY|^(MARIA_|CLOUDFLARE_|VERCEL(?:_|$)|E2E_|OAUTH_|GITHUB_|GOOGLE_)|^(DATA_DIR|LIBRARY_DIR)$/.test(
+        !/TOKEN|SECRET|PASSWORD|API_KEY|^(CAHIER_|CORPUS_|MARIA_|CLOUDFLARE_|VERCEL(?:_|$)|E2E_|OAUTH_|GITHUB_|GOOGLE_)|^(DATA_DIR|LIBRARY_DIR)$/.test(
           key,
         ),
     ),
   );
 }
 export function prepareAudit(root, files) {
-  const directory = mkdtempSync(path.join(tmpdir(), "maria-security-"));
+  const directory = mkdtempSync(path.join(tmpdir(), "cahier-security-"));
   const target = path.join(directory, "source");
   const base = realpathSync(root);
   const copied = [];
@@ -117,7 +119,7 @@ if (
     ".deepsec",
     ".",
     "--id",
-    "lettre-maria",
+    auditProjectId,
     "--agent",
     "codex",
     "--model-auth",

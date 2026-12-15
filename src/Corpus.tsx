@@ -85,14 +85,14 @@ function CorpusBrowser({
     <>
       <div className="page-title">
         <span className="eyebrow">BIBLIOTHÈQUE COMPLÈTE</span>
-        <h1>Le corpus Lettre Maria</h1>
+        <h1>Le corpus</h1>
         <p>
           Documents, sources, atlas et archives, dans leur arborescence
           d’origine.
         </p>
       </div>
       <nav aria-label="Chemin du dossier" className="corpus-breadcrumb">
-        <AppLink href={corpusUrl("", snapshot)}>Lettre Maria</AppLink>
+        <AppLink href={corpusUrl("", snapshot)}>Corpus</AppLink>
         {prefix
           .split("/")
           .filter(Boolean)
@@ -252,10 +252,7 @@ function CorpusReader({
   return (
     <>
       <AppLink className="back" href={corpusUrl(member ? path : folder, snap)}>
-        ←{" "}
-        {member
-          ? `Archive : ${path.split("/").at(-1)}`
-          : folder || "Lettre Maria"}
+        ← {member ? `Archive : ${path.split("/").at(-1)}` : folder || "Corpus"}
       </AppLink>
       <h1 className="corpus-title">{(member || path).split("/").at(-1)}</h1>
       {error ? (

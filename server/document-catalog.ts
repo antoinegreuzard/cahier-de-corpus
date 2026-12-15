@@ -10,7 +10,7 @@ import {
   type SearchOptions,
 } from "../shared/search.ts";
 import type { ContentIndex } from "./content-index.ts";
-function category(path: string): Category {
+export function documentCategory(path: string): Category {
   const name = fold(path);
   return /veille/.test(name)
     ? "veille"
@@ -66,7 +66,7 @@ export function documentCatalog(store: Store, corpus?: Corpus) {
         title:
           original?.title ||
           filename.replace(/\.[^.]+$/, "").replace(/[_-]+/g, " "),
-        category: original?.category || category(filename),
+        category: original?.category || documentCategory(filename),
         excerpt: f.path,
         filename,
         version: f.version,

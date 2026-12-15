@@ -91,7 +91,7 @@ export function SessionBoundary({
     addEventListener("pageshow", show);
     addEventListener("popstate", reload);
     addEventListener("storage", storage);
-    addEventListener("maria-session-ended", hide);
+    addEventListener("cahier-session-ended", hide);
     document.addEventListener("visibilitychange", check);
     return () => {
       disposed = true;
@@ -100,7 +100,7 @@ export function SessionBoundary({
       removeEventListener("pageshow", show);
       removeEventListener("popstate", reload);
       removeEventListener("storage", storage);
-      removeEventListener("maria-session-ended", hide);
+      removeEventListener("cahier-session-ended", hide);
       document.removeEventListener("visibilitychange", check);
     };
   }, [access]);

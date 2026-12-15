@@ -4,6 +4,7 @@ import { WebStandardStreamableHTTPServerTransport } from "@modelcontextprotocol/
 import { downloadWorkFile } from "../server/work-file.ts";
 import { TransferError } from "../server/library-transfer.ts";
 import { transferFailure } from "../server/transfer-failure.ts";
+import { SITE_NAME } from "../shared/branding.ts";
 import { archive, type ConnectionIdentity } from "./connection.ts";
 
 const fileSchema = z.object({
@@ -52,6 +53,7 @@ export async function handleMcp(
   env: Env,
   identity: ConnectionIdentity,
   scopes: string[] = ["maria.sync"],
+  siteName = SITE_NAME,
 ) {
   const origin = request.headers.get("origin");
   if (
@@ -60,7 +62,11 @@ export async function handleMcp(
     origin !== env.PUBLIC_APP_ORIGIN
   )
     return new Response(null, { status: 403 });
-  const server = new McpServer({ name: "lettre-maria", version: "1.0.0" });
+  const server = new McpServer({
+    name: "lettre-maria",
+    title: siteName,
+    version: "1.0.0",
+  });
   const annotations = {
     readOnlyHint: true,
     destructiveHint: false,
@@ -90,7 +96,7 @@ export async function handleMcp(
     {
       title: "Préparer le corpus complet",
       description:
-        "Prépare un inventaire récursif complet schema_version 3 du dossier personnel Lettre Maria. Accepte les versions nulles. Renvoie un runId durable et les premiers fichiers manquants. Anticipe le besoin de stockage. Aucun fichier publié ne change.",
+        "Prépare un inventaire récursif complet schema_version 3 du dossier de la Bibliothèque configuré. Le protocole v3 attend /Lettre Maria dans folder.path. Accepte les versions nulles. Renvoie un runId durable et les premiers fichiers manquants. Anticipe le besoin de stockage. Aucun fichier publié ne change.",
       inputSchema: { manifest: fileSchema },
       annotations: { ...annotations, readOnlyHint: false, openWorldHint: true },
       _meta: {
@@ -196,7 +202,7 @@ export async function handleMcp(
   server.registerTool(
     "get_profile",
     {
-      title: "Compte Lettre Maria",
+      title: `Compte ${siteName}`,
       description:
         "Identité du compte connecté, sans clé ni contenu de document.",
       inputSchema: {},
@@ -207,7 +213,7 @@ export async function handleMcp(
     async () => {
       const profile = {
         id: identity.userId,
-        name: "Administrateur Lettre Maria",
+        name: `Administrateur · ${siteName}`,
       };
       return {
         content: [{ type: "text", text: JSON.stringify(profile) }],
@@ -220,7 +226,7 @@ export async function handleMcp(
     {
       title: "État du transfert",
       description:
-        "Dernier reçu et empreintes des quatre documents Lettre Maria.",
+        "Dernier reçu et empreintes des quatre documents configurés.",
       inputSchema: {},
       outputSchema: statusSchema,
       annotations,

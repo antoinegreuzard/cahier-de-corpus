@@ -19,7 +19,7 @@ test("long corpus names and wide Markdown tables remain usable at small widths",
   page,
   fixtures,
 }) => {
-  const filename = `audit_${"fichiers_lettre_maria_".repeat(5)}20261025.md`;
+  const filename = `audit_${"fichiers_du_corpus_".repeat(5)}20261025.md`;
   const path = `Notes_et_traces/Traces_documentaires/${filename}`;
   const body = `# Pièces contrôlées\n\n| Page imprimée | Fichier | Identité | Octets | SHA-256 |\n| --- | --- | --- | --- | --- |\n| 419 | ${filename} | libfile_1234567890abcdef1234567890abcdef | 491602 | ${"a".repeat(64)} |`;
   await fixtures([

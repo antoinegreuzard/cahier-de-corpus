@@ -23,7 +23,11 @@ type Change = PublicationItem & { hash: string };
 
 // Summaries are durable: opening the journal must not rescan every past snapshot.
 // Details keep one bounded metadata-only diff in memory; originals are never read.
-export function publicationCatalog(store: Store, hasCorpus = false) {
+export function publicationCatalog(
+  store: Store,
+  hasCorpus = false,
+  visible = (path: string) => !isRootArchive(path),
+) {
   const db = store.db;
   if (hasCorpus)
     db.exec(`CREATE TABLE IF NOT EXISTS corpus_publication_events (
@@ -45,7 +49,7 @@ export function publicationCatalog(store: Store, hasCorpus = false) {
               "SELECT library_id,path,version,sha256 FROM corpus_entries WHERE run_id=? ORDER BY path",
             )
             .all(run)
-            .filter((e) => !isRootArchive(e.path))
+            .filter((e) => visible(e.path))
         : [];
     const current = entries(id),
       old = new Map(entries(previous).map((e) => [e.library_id, e]));

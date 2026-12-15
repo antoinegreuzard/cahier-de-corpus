@@ -16,6 +16,8 @@ import { sha } from "../server/corpus.ts";
 import { CORPUS_FOLDER } from "../shared/corpus.ts";
 
 export function localCorpusSettings(environment: NodeJS.ProcessEnv) {
+  if (environment.CAHIER_BACKEND_URL)
+    throw new Error("dev:corpus refuse un backend distant.");
   const portOf = (value: string | undefined, fallback: number) => {
     const valueOfPort = Number(value || fallback);
     if (
@@ -57,7 +59,9 @@ export function localCorpusSettings(environment: NodeJS.ProcessEnv) {
   if (environment.VERCEL)
     throw new Error("dev:corpus est réservé à l’ordinateur de développement.");
   const directory = path.resolve(
-    environment.MARIA_DEV_CORPUS_DIR || ".local/dev-corpus",
+    environment.CAHIER_DEV_CORPUS_DIR ||
+      environment.MARIA_DEV_CORPUS_DIR ||
+      ".local/dev-corpus",
   );
   if (
     existsSync(directory) &&

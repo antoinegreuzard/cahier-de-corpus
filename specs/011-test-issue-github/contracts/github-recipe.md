@@ -3,7 +3,7 @@
 ## Nature et entrées
 
 Contrat documentaire d’utilisation des interfaces GitHub existantes ; aucun nouvel
-endpoint ni changement d’API Lettre Maria.
+endpoint ni changement d’API de l’application.
 
 Entrées : identité fixe `OWNER/REPOSITORY#71`, demande de test source,
 accès GitHub autorisé et [scénarios de la spécification](../spec.md).

@@ -26,15 +26,10 @@ export function Dashboard() {
       </div>
       <section className="hero">
         <div>
-          <h1>
-            Une lettre.
-            <br />
-            Une recherche <em>ouverte.</em>
-          </h1>
+          <h1>Archives de recherche</h1>
           <p>
-            Rassembler les sources, suivre les pistes et comprendre les avancées
-            du déchiffrement de la lettre Maria. Un carnet commun, sans perdre
-            le fil.
+            Consultez les documents, retrouvez leurs versions et suivez les
+            publications du projet.
           </p>
           <AppLink
             className="button primary"
@@ -45,20 +40,11 @@ export function Dashboard() {
           </AppLink>
         </div>
         <aside className="hero-note">
-          <span className="note-number">01 / MÉTHODE</span>
-          <div className="note-rule" />
-          <h2>
-            Conserver.
-            <br />
-            Comparer.
-            <br />
-            <em>Comprendre.</em>
-          </h2>
+          <h2>Provenance des sources</h2>
           <p>
-            Une observation n’est pas une traduction. Chaque document garde sa
-            source, ses versions et ses incertitudes.
+            Les archives conservent les originaux et les informations de
+            provenance fournies lors de l’import.
           </p>
-          <span className="note-mark">m.</span>
         </aside>
       </section>
       <State state={overview}>
@@ -124,9 +110,7 @@ export function Dashboard() {
                   </Empty>
                 ) : (
                   <Empty title="Les archives commencent ici.">
-                    Importez les documents du dossier « Lettre Maria » pour
-                    réunir les travaux, les résultats et leurs sources. Aucun
-                    résultat n’est prérempli.
+                    Importez les documents du projet depuis l’administration.
                   </Empty>
                 )
               }
@@ -159,7 +143,7 @@ export function Dashboard() {
                   ? "Les fichiers sont transmis depuis la Bibliothèque par Work."
                   : data.librarySync.method === "folder"
                     ? "Les fichiers sont synchronisés depuis le dossier source configuré."
-                    : "Les fichiers sont ajoutés par import manuel."}
+                    : "Vous pouvez ajouter des documents par import manuel."}
               </p>
             </div>
           </>

@@ -220,7 +220,7 @@ n’importe rien et n’exécute aucun contenu du corpus :
 ```sh
 python scripts/corpus-export.py inventaire.json export/
 python scripts/corpus-export.py inventaire.json export/ \
-  --files miroir/Lettre-Maria --after inventaire-apres.json --missing statut.json
+  --files miroir/corpus --after inventaire-apres.json --missing statut.json
 ```
 
 Le second inventaire doit être fraîchement relu, pas recopié. Les contrôles
