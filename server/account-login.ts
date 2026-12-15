@@ -118,8 +118,16 @@ export function mountAccountLogin(
   db.exec(
     "CREATE TABLE IF NOT EXISTS oauth_consumed_states (state TEXT PRIMARY KEY, expires INTEGER NOT NULL)",
   );
-  const callbackWindowMs = 60_000;
-  const allowCallback = requestLimit(12, callbackWindowMs);
+  const windowMs = 60_000;
+  const allowStart = requestLimit(30, windowMs);
+  const allowCallback = requestLimit(12, windowMs);
+  const tooManyAttempts = (res: Response) =>
+    res
+      .set("Retry-After", String(windowMs / 1000))
+      .status(429)
+      .json({
+        error: "Trop de tentatives de connexion. Réessayez plus tard.",
+      });
   const cookiePath = "/api/auth";
   const safeFetch: typeof fetch = async (input, options) => {
     if (!endpoints.has(String(input)))
@@ -144,16 +152,13 @@ export function mountAccountLogin(
     const credential = credentials(name);
     if (!credential)
       return res.status(404).json({ error: "Connexion indisponible." });
+    if (!allowStart(clientAddress(req))) return tooManyAttempts(res);
     const provider = name as Provider;
-    db.prepare("DELETE FROM oauth_states WHERE expires <= ?").run(Date.now());
-    db.prepare("DELETE FROM oauth_consumed_states WHERE expires <= ?").run(
-      Date.now(),
-    );
     const verifier = oauth.generateRandomCodeVerifier();
     const nonce = oauth.generateRandomNonce(),
       binding = randomBytes(32).toString("hex");
-    // Anonymous starts allocate no server state. Only the backend can open the
-    // authenticated capsule; the PKCE verifier remains encrypted from providers.
+    // The sealed state lets the backend verify the callback without a database
+    // write at login start. The PKCE verifier remains encrypted from providers.
     const state = sealed.seal({
       provider,
       verifier,
@@ -188,13 +193,7 @@ export function mountAccountLogin(
   });
 
   app.get("/api/auth/:provider/callback", async (req, res) => {
-    if (!allowCallback(clientAddress(req)))
-      return res
-        .set("Retry-After", String(callbackWindowMs / 1000))
-        .status(429)
-        .json({
-          error: "Trop de tentatives de connexion. Réessayez plus tard.",
-        });
+    if (!allowCallback(clientAddress(req))) return tooManyAttempts(res);
     res.clearCookie("maria_oauth", {
       httpOnly: true,
       secure: true,
@@ -332,8 +331,10 @@ export function mountAccountLogin(
       // Allocate replay protection only after the provider and account are
       // authenticated. Invalid anonymous callbacks cannot fill this table.
       db.transaction(() => {
+        const now = Date.now();
+        db.prepare("DELETE FROM oauth_states WHERE expires <= ?").run(now);
         db.prepare("DELETE FROM oauth_consumed_states WHERE expires <= ?").run(
-          Date.now(),
+          now,
         );
         db.prepare("INSERT INTO oauth_consumed_states VALUES (?,?)").run(
           hash(state),
