@@ -3,7 +3,7 @@
   "name": "cahier-de-corpus-frontend",
   "compatibility_date": "2026-12-15",
   "compatibility_flags": ["nodejs_compat", "fetch_redirect_error"],
-  "main": "vinext/server/fetch-handler",
+  "main": "worker/frontend.ts",
   "assets": {
     "directory": "dist/client",
     "html_handling": "none",

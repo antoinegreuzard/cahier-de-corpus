@@ -2,6 +2,7 @@ import { checkBotId } from "botid/server";
 import { keyLogin } from "./key-login.ts";
 import { configuredBackendOrigin } from "../shared/backend.ts";
 import type { LoginPath } from "../shared/botid-proof.ts";
+import { fetchBackend } from "./backend-transport.ts";
 
 export function botIdLogin(request: Request, path: LoginPath) {
   return keyLogin(
@@ -21,5 +22,6 @@ export function botIdLogin(request: Request, path: LoginPath) {
         developmentOptions: { isDevelopment: false },
         advancedOptions: { checkLevel: "basic" },
       }),
+    fetchBackend,
   );
 }

@@ -159,6 +159,21 @@ for (const [engine, url] of [
       await restarted.initialize();
       assert.equal((await restarted.storage.status()).fileBytes, 12);
       assert.equal(blobs.data.size, 3);
+      const locks = await Promise.all(
+        [first, third].map(async (snapshot) =>
+          restarted.storage.open(
+            (await restarted.rows(snapshot))[0].storage_key,
+          ),
+        ),
+      );
+      try {
+        await assert.rejects(
+          () => restarted.storage.reserve("originals/new", 4, clock()),
+          /CORPUS_RETENTION_RETRY_REQUIRED/,
+        );
+      } finally {
+        await Promise.all(locks.map((stream) => stream.cancel()));
+      }
     },
   );
 }
@@ -266,4 +281,53 @@ test("retention rejects overcommit, retries after an open stream closes, and upg
     () => storage.reserve("overflow", 1, start),
     /CORPUS_RETENTION_RETRY_REQUIRED/,
   );
+});
+
+test("collector expiry and pins on protected originals cannot postpone a definitive storage-budget rejection", async (t) => {
+  const db = openLocalSqlite();
+  t.after(() => db.close());
+  const blobs = fixture();
+  const clock = () => start;
+  const corpus = portableCorpus(
+    db,
+    blobs,
+    { kind: "directory", identity: "protected-collector" },
+    { fileLimit: 8, clock },
+  );
+  await initializePortableSchema(db);
+  await corpus.initialize();
+  const firstFiles = [input(1)];
+  const initial = await corpus.collectorBegin(firstFiles, clock());
+  const first = Buffer.from("keep");
+  await corpus.collectorPart(
+    initial.runId,
+    initial.missing[0].fileId,
+    0,
+    createHash("sha256").update(first).digest("hex"),
+    first,
+  );
+  await corpus.collectorFinish(initial.runId, firstFiles);
+  await corpus.tick(clock());
+  await corpus.tick(clock());
+  await corpus.publish(clock(), initial.runId);
+  const [{ storage_key: key }] = await corpus.rows(initial.runId);
+  const stream = await corpus.storage.open(key);
+  const waiting = await corpus.collectorBegin([input(2, 5)], clock());
+  const next = Buffer.from("extra");
+  assert.ok(await corpus.storage.pendingAt());
+  await assert.rejects(
+    () =>
+      corpus.collectorPart(
+        waiting.runId,
+        waiting.missing[0].fileId,
+        0,
+        createHash("sha256").update(next).digest("hex"),
+        next,
+      ),
+    /CORPUS_STORAGE_BUDGET_REACHED/,
+  );
+  const { cleanup } = await corpus.storage.status();
+  assert.equal(cleanup.state, "capacity");
+  assert.equal(cleanup.retryAt, null);
+  assert.equal(await new Response(stream).text(), "keep");
 });

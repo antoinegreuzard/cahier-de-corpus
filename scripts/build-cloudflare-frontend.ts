@@ -18,6 +18,7 @@ for (const name of [
   "shared",
   "src",
   "tsconfig.json",
+  "worker",
   "wrangler.frontend.jsonc",
 ]) {
   const source = join(root, name);

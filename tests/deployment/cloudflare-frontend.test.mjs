@@ -30,6 +30,7 @@ test("the separate Cloudflare frontend renders private pages and sends login and
         ...process.env,
         VERCEL_ENV: "",
         CAHIER_BACKEND_URL: apiOrigin,
+        CAHIER_BACKEND_SERVICE: "corpus-api-fixture",
         PUBLIC_APP_ORIGIN: appOrigin,
         MARIA_BOTID_ENABLED: "true",
         WRANGLER_LOG_PATH: logs,
@@ -44,8 +45,62 @@ test("the separate Cloudflare frontend renders private pages and sends login and
   const config = JSON.parse(
     await readFile(join(bundleDir, "wrangler.json"), "utf8"),
   );
+  assert.deepEqual(config.services, [
+    { binding: "CAHIER_BACKEND", service: "corpus-api-fixture" },
+  ]);
   const entry = join(bundleDir, config.main);
+  for (const transport of ["HTTPS", "service binding"])
+    await t.test(transport, (fixture) =>
+      checkFrontend(fixture, {
+        appOrigin,
+        apiOrigin,
+        bundleDir,
+        config,
+        entry,
+        transport,
+      }),
+    );
+});
+
+async function checkFrontend(
+  t,
+  { appOrigin, apiOrigin, bundleDir, config, entry, transport },
+) {
   const requests = [];
+  const receive = async (request) => {
+    const url = new URL(request.url);
+    assert.equal(url.origin, apiOrigin);
+    requests.push({
+      path: url.pathname,
+      cookie: request.headers.get("cookie"),
+    });
+    if (url.pathname === "/api/page-data")
+      return Response.json({ access: { allowed: false }, seeds: {} });
+    if (url.pathname === "/api/session") {
+      assert.deepEqual(await request.json(), { token: "local-test-key" });
+      return Response.json(
+        { authenticated: true },
+        {
+          headers: {
+            "set-cookie": "maria_session=fixture; Path=/; Secure; HttpOnly",
+          },
+        },
+      );
+    }
+    if (url.pathname === "/api/corpus/file") {
+      assert.equal(request.headers.get("range"), "bytes=0-1");
+      assert.equal(request.headers.get("cookie"), "maria_session=fixture");
+      return new Response("ab", {
+        status: 206,
+        headers: { "content-range": "bytes 0-1/4" },
+      });
+    }
+    if (url.pathname === "/api/provider") {
+      return Response.redirect("https://login.example.test/oauth", 302);
+    }
+    assert.equal(url.pathname, "/api/health");
+    return Response.json({ status: "fixture" });
+  };
   const worker = new Miniflare(
     convertV4MiniflareOptions({
       modules: [
@@ -57,29 +112,13 @@ test("the separate Cloudflare frontend renders private pages and sends login and
       compatibilityFlags: config.compatibility_flags,
       cf: false,
       bindings: config.vars,
-      outboundService: async (request) => {
-        const url = new URL(request.url);
-        assert.equal(url.origin, apiOrigin);
-        requests.push({
-          path: url.pathname,
-          cookie: request.headers.get("cookie"),
-        });
-        if (url.pathname === "/api/page-data")
-          return Response.json({ access: { allowed: false }, seeds: {} });
-        if (url.pathname === "/api/session") {
-          assert.deepEqual(await request.json(), { token: "local-test-key" });
-          return Response.json(
-            { authenticated: true },
-            {
-              headers: {
-                "set-cookie": "maria_session=fixture; Path=/; Secure; HttpOnly",
-              },
-            },
-          );
-        }
-        assert.equal(url.pathname, "/api/health");
-        return Response.json({ status: "fixture" });
-      },
+      ...(transport === "service binding"
+        ? {
+            serviceBindings: { CAHIER_BACKEND: receive },
+            outboundService: () =>
+              assert.fail("backend leaked to public HTTPS"),
+          }
+        : { outboundService: receive }),
     }),
   );
   t.after(() => worker.dispose());
@@ -107,4 +146,21 @@ test("the separate Cloudflare frontend renders private pages and sends login and
     ["/api/page-data", "/api/health", "/api/session", "/api/page-data"],
   );
   assert.equal(requests.at(-1).cookie, "maria_session=fixture");
-});
+  const ranged = await worker.dispatchFetch(
+    `${appOrigin}/api/corpus/file?path=fixture.txt&mode=download`,
+    { headers: { range: "bytes=0-1", cookie: "maria_session=fixture" } },
+  );
+  assert.equal(ranged.status, 206);
+  assert.equal(ranged.headers.get("content-range"), "bytes 0-1/4");
+  assert.equal(await ranged.text(), "ab");
+  if (transport === "service binding") {
+    const redirect = await worker.dispatchFetch(`${appOrigin}/api/provider`, {
+      redirect: "manual",
+    });
+    assert.equal(redirect.status, 302);
+    assert.equal(
+      redirect.headers.get("location"),
+      "https://login.example.test/oauth",
+    );
+  }
+}

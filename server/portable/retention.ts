@@ -114,6 +114,34 @@ export function portableRetention(
     return previous && previous.until > now.toISOString() ? previous : null;
   }
 
+  async function pressureAt(now: Date, requested: number) {
+    const { stored, reserved } = await usage(db);
+    const deficit = stored + reserved + requested - fileLimit;
+    const at = now.toISOString();
+    if (deficit <= 0) return at;
+    const active = await setting(db, "active");
+    // A scheduled maintenance pass does not imply reclaimable space. Count
+    // only existing releases or objects retention could remove after a pin.
+    const [recoverable] = await db.query<{ bytes: number; due: string | null }>(
+      `SELECT COALESCE(SUM(o.byte_count),0) bytes,
+        MIN(CASE WHEN o.state='ready' THEN COALESCE((
+          SELECT MAX(pin.expires_at) FROM cahier_corpus_pins pin
+          WHERE pin.storage_key=o.storage_key AND pin.expires_at>?
+        ),?) ELSE o.until_at END) due
+        FROM cahier_corpus_objects o WHERE o.state IN ('reserved','deleting')
+          OR (o.state='ready' AND ${unprotected})`,
+      [
+        at,
+        at,
+        active,
+        await setting(db, "head"),
+        await setting(db, "published"),
+        active,
+      ],
+    );
+    return Number(recoverable.bytes) >= deficit ? recoverable.due : null;
+  }
+
   async function destructiveCandidates(
     tx: SqlExecutor,
     now: Date,
@@ -301,10 +329,10 @@ export function portableRetention(
       });
     const first = await allocate(false);
     if (first !== null) return first;
-    const progress = await cleanup(now);
+    await cleanup(now);
     const retried = await allocate(!exact);
     if (retried !== null) return retried;
-    const pending = progress || (await pendingAt(now)) !== null;
+    const pending = (await pressureAt(now, requested)) !== null;
     requireCorpus(
       false,
       pending
@@ -465,7 +493,10 @@ export function portableRetention(
       0,
       stored + reserved + (current?.bytes || 0) - fileLimit,
     );
-    const scheduled = await pendingAt(now);
+    const scheduled =
+      deficitBytes > 0
+        ? await pressureAt(now, current?.bytes || 0)
+        : await pendingAt(now);
     const retryAt =
       scheduled && (deficitBytes > 0 || scheduled <= now.toISOString())
         ? scheduled

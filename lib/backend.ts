@@ -3,6 +3,7 @@ import { cache } from "react";
 import { cookies } from "next/headers";
 import { configuredBackendOrigin } from "../shared/backend.ts";
 import type { DataState } from "../src/data.tsx";
+import { fetchBackend } from "./backend-transport.ts";
 // React cache is request-scoped in a Server Component. No unstable_cache/use cache.
 export const backend = cache(async <T>(path: string): Promise<DataState<T>> => {
   try {
@@ -10,7 +11,7 @@ export const backend = cache(async <T>(path: string): Promise<DataState<T>> => {
       throw new Error("API path");
     const origin = configuredBackendOrigin();
     const cookie = (await cookies()).get("maria_session")?.value;
-    const response = await fetch(new URL(path, origin), {
+    const response = await fetchBackend(new URL(path, origin), {
       cache: "no-store",
       redirect: "error",
       headers: cookie

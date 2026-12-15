@@ -9,7 +9,7 @@
 La configuration des quatre sources et des trois moteurs est vérifiée localement sur Node, Vercel et Cloudflare. Les tests de compatibilité couvrent le profil historique et le connecteur Work. Le code de publication et de lecture des profils portables est livré.
 
 - Les profils portables appliquent un budget configurable aux originaux et aux fragments. Le nettoyage reprend après interruption, récupère les fragments des lots abandonnés et préserve le corpus publié, les versions protégées et les lectures en cours. Node avec le schéma SQLite historique utilise sa politique existante.
-- Recetter les profils natifs sur deux projets isolés, avec les moteurs et les sources configurés selon la matrice. Tester l’accès privé, la reprise après interruption, les tâches horaires, le redémarrage avec les mêmes données et un original de 256 Mio. Les tests locaux utilisent des comptes de corpus fictifs et un adaptateur Vercel Blob simulé.
+- La recette isolée sur Cloudflare et Vercel a commencé avec le dossier et SQLite, ainsi que leurs stockages privés. La recette réelle des autres moteurs et sources attend des services de test dédiés. Les preuves locales et distantes figurent dans la [recette](validation.md).
 
 ## Constitution
 

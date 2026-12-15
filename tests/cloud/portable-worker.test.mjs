@@ -100,6 +100,7 @@ async function collectedCorpus(t, bytes, assemblyTimeout) {
     },
     bindings: {
       CAHIER_DATABASE_ENGINE: "sqlite",
+      CAHIER_CORPUS_STORAGE_LIMIT: String(bytes * 2),
       CAHIER_INGEST_TOKEN: token,
       CORPUS_SOURCE: "directory",
       CORPUS_SOURCE_ID: "portable-worker-fixture",
@@ -228,18 +229,25 @@ async function collectedCorpus(t, bytes, assemblyTimeout) {
   );
   const bucket = await runtime.getR2Bucket("CAHIER_ORIGINALS");
   const cleanupDeadline = Date.now() + 15_000;
-  let objects = (await bucket.list()).objects;
-  while (
-    objects.some(({ key }) => key.startsWith("collector/")) &&
-    Date.now() < cleanupDeadline
-  ) {
-    await delay(50);
+  let objects;
+  let corpusStorage;
+  do {
     objects = (await bucket.list()).objects;
-  }
+    ({ corpusStorage } = await (
+      await request("/api/admin/status", { headers: access })
+    ).json());
+    if (corpusStorage.totalPruned.bytes === bytes) break;
+    await delay(50);
+  } while (Date.now() < cleanupDeadline);
   assert.deepEqual(
     objects.map((object) => [object.key.split("/")[0], object.size]),
     [["originals", bytes]],
   );
+  assert.equal(corpusStorage.fileLimit, bytes * 2);
+  assert.equal(corpusStorage.storedBytes, bytes);
+  assert.equal(corpusStorage.reservedBytes, 0);
+  assert.equal(corpusStorage.protectedBytes, bytes);
+  assert.equal(corpusStorage.totalPruned.bytes, bytes);
 }
 
 test("native Cloudflare SQLite coordinates collector uploads, private sessions and ranged R2 downloads", (t) =>
