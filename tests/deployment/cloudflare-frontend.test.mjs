@@ -31,6 +31,7 @@ test("the separate Cloudflare frontend renders private pages and sends login and
         VERCEL_ENV: "",
         CAHIER_BACKEND_URL: apiOrigin,
         CAHIER_BACKEND_SERVICE: "corpus-api-fixture",
+        CAHIER_PREVIOUS_NAMESPACE: "ancien",
         PUBLIC_APP_ORIGIN: appOrigin,
         CAHIER_BOTID_ENABLED: "true",
         WRANGLER_LOG_PATH: logs,
@@ -48,6 +49,7 @@ test("the separate Cloudflare frontend renders private pages and sends login and
   assert.deepEqual(config.services, [
     { binding: "CAHIER_BACKEND", service: "corpus-api-fixture" },
   ]);
+  assert.equal(config.vars.CAHIER_PREVIOUS_NAMESPACE, "ancien");
   const entry = join(bundleDir, config.main);
   for (const transport of ["HTTPS", "service binding"])
     await t.test(transport, (fixture) =>
@@ -128,6 +130,17 @@ async function checkFrontend(
   assert.match(anonymous.headers.get("cache-control"), /private.*no-store/);
   assert.match(anonymous.headers.get("content-security-policy"), /nonce-/);
   assert.match(await anonymous.text(), /Clé d’accès/);
+  const upgraded = await worker.dispatchFetch(`${appOrigin}/`, {
+    headers: { cookie: "ancien_session=fixture" },
+  });
+  assert.equal(upgraded.status, 200);
+  await upgraded.text();
+  assert.ok(
+    requests.some(
+      ({ path, cookie }) =>
+        path === "/api/page-data" && cookie === "ancien_session=fixture",
+    ),
+  );
   const api = await worker.dispatchFetch(`${appOrigin}/api/health`);
   assert.deepEqual(await api.json(), { status: "fixture" });
   const login = await worker.dispatchFetch(`${appOrigin}/auth/key`, {
@@ -143,7 +156,13 @@ async function checkFrontend(
   await reader.text();
   assert.deepEqual(
     requests.map(({ path }) => path),
-    ["/api/page-data", "/api/health", "/api/session", "/api/page-data"],
+    [
+      "/api/page-data",
+      "/api/page-data",
+      "/api/health",
+      "/api/session",
+      "/api/page-data",
+    ],
   );
   assert.equal(requests.at(-1).cookie, "cahier_session=fixture");
   const ranged = await worker.dispatchFetch(
