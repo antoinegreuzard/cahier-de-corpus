@@ -12,11 +12,7 @@ import {
   type IndexStatus,
   type Relations,
 } from "../../shared/search.ts";
-import type {
-  CatalogDocument,
-  PublicationItem,
-  PublicationSummary,
-} from "../../shared/types.ts";
+import type { CatalogDocument } from "../../shared/types.ts";
 import { blobKey, type CorpusBlobs } from "../corpus-blobs.ts";
 import {
   boundedBody,
@@ -33,7 +29,6 @@ import {
 import { DOCUMENT_LINK_LIMIT, resolveDocumentLink } from "../document-links.ts";
 import { docxPreview, textPreview } from "../file-preview.ts";
 import type { SqlDatabase } from "../portable-db/database.ts";
-import { localDate } from "../schedule.ts";
 import {
   indexablePath,
   portableFile,
@@ -68,6 +63,8 @@ const indexablePatterns = PORTABLE_INDEX_EXTENSIONS.map(
 const indexableFilter = indexablePatterns
   .map(() => "LOWER(e.path) LIKE ?")
   .join(" OR ");
+const relationKind =
+  "CASE WHEN LOWER(e.path) LIKE '%.html' OR LOWER(e.path) LIKE '%.htm' THEN 1 ELSE 0 END";
 
 function parseRange(value: string, size: number) {
   const match = /^bytes=(\d*)-(\d*)$/.exec(value);
@@ -547,37 +544,62 @@ export function portableReading(
   async function relations(
     query: URLSearchParams,
   ): Promise<Relations & { index: IndexStatus }> {
-    const { run, path, file, entries } = await fileContext(query);
-    const [indexed, references, backlinks] = await Promise.all([
-      db.query("SELECT content_hash FROM cahier_search WHERE content_hash=?", [
-        file.sha256,
-      ]),
-      db.query<{ href: string }>(
-        "SELECT href FROM cahier_links WHERE content_hash=? AND kind=? ORDER BY link_hash",
-        [file.sha256, Number(/\.html?$/i.test(path))],
-      ),
-      db.query<{ path: string; href: string }>(
-        `SELECT e.path,l.href FROM cahier_entries e JOIN cahier_links l ON l.content_hash=e.content_hash
-        AND l.kind=CASE WHEN lower(e.path) LIKE '%.html' OR lower(e.path) LIKE '%.htm' THEN 1 ELSE 0 END
+    const { run, path, file } = await fileContext(query);
+    const pathHash = sha(path);
+    const [indexed, references, backlinks, partialSources, index] =
+      await Promise.all([
+        db.query(
+          "SELECT content_hash FROM cahier_search WHERE content_hash=?",
+          [file.sha256],
+        ),
+        db.query<{ href: string }>(
+          "SELECT href FROM cahier_links WHERE content_hash=? AND kind=? ORDER BY link_hash",
+          [file.sha256, Number(/\.html?$/i.test(path))],
+        ),
+        db.query<{ path: string; href: string }>(
+          `SELECT e.path,l.href FROM cahier_entries e JOIN cahier_links l ON l.content_hash=e.content_hash
+        AND l.kind=${relationKind}
         WHERE e.run_id=? AND e.path_hash<>? ORDER BY e.path_hash,l.link_hash LIMIT 5001`,
-        [run.id, sha(path)],
-      ),
-    ]);
-    const targets = new Set(entries.map((entry) => entry.path));
+          [run.id, pathHash],
+        ),
+        db.query(
+          `SELECT 1 FROM cahier_entries e
+         WHERE e.run_id=? AND e.path_hash<>? AND (${indexableFilter}) AND (
+           (e.byte_count>? AND EXISTS (
+             SELECT 1 FROM cahier_search s WHERE s.content_hash=e.content_hash
+           )) OR EXISTS (
+             SELECT 1 FROM cahier_links l WHERE l.content_hash=e.content_hash AND l.kind=${relationKind}
+             LIMIT 1 OFFSET ?
+           )
+         ) LIMIT 1`,
+          [
+            run.id,
+            pathHash,
+            ...indexablePatterns,
+            PORTABLE_INDEX_LIMIT,
+            DOCUMENT_LINK_LIMIT - 1,
+          ],
+        ),
+        indexStatus(run.id),
+      ]);
+    const targets = new Map<string, [string, string]>();
     const resolved = references.flatMap(({ href }) => {
       const ref = resolveDocumentLink(path, href);
-      return ref ? [ref] : [];
+      if (!ref) return [];
+      const snapshot = ref.snapshot || run.id;
+      const targetHash = sha(ref.path);
+      const key = JSON.stringify([snapshot, targetHash]);
+      targets.set(key, [snapshot, targetHash]);
+      return [{ ref, snapshot, key }];
     });
-    const historical = resolved.flatMap(({ path, snapshot }) =>
-      snapshot && snapshot !== run.id ? [[snapshot, sha(path)]] : [],
-    );
-    const historicalTargets = new Map<
+    const targetPairs = [...targets.values()];
+    const targetStates = new Map<
       string,
       Relations["outgoing"][number]["state"]
     >();
     // Two bindings per reference. Stay under the Worker SQLite limit.
-    for (let offset = 0; offset < historical.length; offset += 40) {
-      const batch = historical.slice(offset, offset + 40);
+    for (let offset = 0; offset < targetPairs.length; offset += 40) {
+      const batch = targetPairs.slice(offset, offset + 40);
       const rows = await db.query<{
         run_id: string;
         path_hash: string;
@@ -591,7 +613,7 @@ export function portableReading(
         batch.flat(),
       );
       for (const { run_id, path_hash, storage_key, object_state } of rows)
-        historicalTargets.set(
+        targetStates.set(
           JSON.stringify([run_id, path_hash]),
           object_state === "ready"
             ? "available"
@@ -600,25 +622,16 @@ export function portableReading(
               : "unavailable",
         );
     }
-    const outgoing: Relations["outgoing"] = resolved.map((ref) => {
-      const targetSnapshot = ref.snapshot || run.id;
-      const state =
-        targetSnapshot === run.id
-          ? targets.has(ref.path)
-            ? "available"
-            : "missing"
-          : (historicalTargets.get(
-              JSON.stringify([targetSnapshot, sha(ref.path)]),
-            ) ?? "missing");
-      return {
+    const outgoing: Relations["outgoing"] = resolved.map(
+      ({ ref, snapshot, key }) => ({
         ...ref,
         href:
-          corpusUrl(ref.path, targetSnapshot) +
+          corpusUrl(ref.path, snapshot) +
           (ref.member ? `&member=${encodeURIComponent(ref.member)}` : "") +
           (ref.fragment ? `&fragment=${encodeURIComponent(ref.fragment)}` : ""),
-        state,
-      };
-    });
+        state: targetStates.get(key) ?? "missing",
+      }),
+    );
     const incoming = [
       ...new Set(
         backlinks
@@ -637,7 +650,7 @@ export function portableReading(
     const coverage: NonNullable<Relations["coverage"]> = {
       outgoing: [],
       incoming: [],
-      index: await indexStatus(run.id),
+      index,
     };
     if (!analyzed)
       coverage.outgoing.push(
@@ -645,6 +658,7 @@ export function portableReading(
       );
     if (textLimited) coverage.outgoing.push("text-limit");
     if (linkLimited) coverage.outgoing.push("link-limit");
+    if (partialSources.length) coverage.incoming.push("corpus-partial");
     if (incoming.length > 100) coverage.incoming.push("mentions-limit");
     if (backlinks.length > 5000) coverage.incoming.push("scan-limit");
     return {
@@ -660,83 +674,6 @@ export function portableReading(
       coverage,
     };
   }
-  async function publication(run: PortableRun) {
-    const files = await corpus.rows(run.id);
-    let base = run.base_id ? await corpus.run(run.base_id) : undefined;
-    while (base?.published_at === run.published_at && base)
-      base = base.base_id ? await corpus.run(base.base_id) : undefined;
-    const before = new Map(
-      (base ? await corpus.rows(base.id) : []).map((entry) => [
-        entry.file_id,
-        entry,
-      ]),
-    );
-    const items: PublicationItem[] = [];
-    for (const entry of files) {
-      const older = before.get(entry.file_id);
-      before.delete(entry.file_id);
-      if (
-        older?.content_hash === entry.content_hash &&
-        older?.path === entry.path
-      )
-        continue;
-      items.push({
-        id: entry.file_id,
-        title: entry.path.split("/").at(-1)!,
-        path: entry.path,
-        kind: older ? "updated" : "added",
-        version: entry.version_no,
-        previousVersion: older?.version_no ?? null,
-        href: corpusUrl(entry.path, run.id),
-      });
-    }
-    for (const older of before.values())
-      items.push({
-        id: older.file_id,
-        title: older.path.split("/").at(-1)!,
-        path: older.path,
-        kind: "removed",
-        version: older.version_no,
-        previousVersion: older.version_no,
-        href: corpusUrl(older.path, base!.id),
-      });
-    return { items, count: files.length };
-  }
-  async function publications(keep = "") {
-    const runs = await db.query<PortableRun>(
-      "SELECT * FROM cahier_runs WHERE stage='published' ORDER BY published_at DESC,created_at DESC,id DESC",
-    );
-    const releases = new Map<string, PortableRun>();
-    for (const run of runs)
-      if (!releases.has(run.published_at!))
-        releases.set(run.published_at!, run);
-    const entries: PublicationSummary[] = [];
-    for (const run of releases.values()) {
-      if (keep && keep !== run.id) continue;
-      const { items, count } = await publication(run);
-      if (!items.length) continue;
-      entries.push({
-        id: run.id,
-        date: localDate(new Date(run.published_at!)),
-        created_at: run.published_at!,
-        source: "corpus",
-        mode: "corpus",
-        files: count,
-        added: items.filter(({ kind }) => kind === "added").length,
-        updated: items.filter(({ kind }) => kind === "updated").length,
-        removed: items.filter(({ kind }) => kind === "removed").length,
-        preview: items.slice(0, 6).map(({ path }) => path),
-        href: corpusUrl("", run.id),
-      });
-    }
-    return entries;
-  }
-  async function publicationDetails(id: string, offset: number) {
-    const run = await corpus.run(id);
-    requireCorpus(run?.stage === "published", "PUBLICATION_NOT_FOUND");
-    const { items } = await publication(run);
-    return { items: items.slice(offset, offset + 50), total: items.length };
-  }
   async function home() {
     const { entries, run } = await snapshot();
     return run ? entries.map((row) => card(portableFile(row), run)) : [];
@@ -748,8 +685,8 @@ export function portableReading(
     file,
     locate,
     relations,
-    publications,
-    publicationDetails,
+    publications: corpus.publications.list,
+    publicationDetails: corpus.publications.details,
     home,
   };
 }

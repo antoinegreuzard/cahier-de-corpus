@@ -483,6 +483,10 @@ test("the portable reader protects and navigates versioned originals, archives a
         get(`/api/corpus/relations?${new URLSearchParams({ path: zip })}`),
       );
       assert.deepEqual(currentArchiveRelations.incoming, []);
+      assert.equal(currentArchiveRelations.incomingPartial, true);
+      assert.deepEqual(currentArchiveRelations.coverage.incoming, [
+        "corpus-partial",
+      ]);
       const journal = await json(get("/api/publication-catalog"));
       assert.deepEqual(
         journal.items.map(({ id }) => id),
@@ -526,10 +530,33 @@ test("the portable reader protects and navigates versioned originals, archives a
   now = new Date("2030-07-03T18:12:00Z");
   records.delete(`${folder}texte.txt`);
   records.delete(`${folder}texte-copie.TXT`);
+  records.set(atlas, {
+    revision: "2",
+    body: Buffer.from(`${atlasText}\n<!-- édition révisée -->`),
+  });
+  records.set("nouveau.md", {
+    revision: "2",
+    body: Buffer.from(
+      [
+        ...Array.from({ length: 256 }, (_, i) => `[Note ${i}](note-${i}.md)`),
+        `[Archive](${encodeURI(zip)})`,
+      ].join("\n"),
+    ),
+  });
   await sync();
   const updatedStatus = await json(get("/api/search-index"));
   assert.equal(updatedStatus.indexed, 5);
   assert.equal(updatedStatus.partial, 0);
+  const archiveRelations = await json(
+    get(`/api/corpus/relations?${new URLSearchParams({ path: zip })}`),
+  );
+  assert.deepEqual(archiveRelations.incoming, []);
+  assert.equal(archiveRelations.incomingPartial, true);
+  assert.deepEqual(archiveRelations.coverage.incoming, ["corpus-partial"]);
+  const cappedSource = await json(get("/api/corpus/relations?path=nouveau.md"));
+  assert.deepEqual(cappedSource.coverage.outgoing, ["link-limit"]);
+  assert.deepEqual(cappedSource.coverage.incoming, []);
+  assert.equal(cappedSource.incomingPartial, false);
   const historical = await json(
     get(
       `/api/corpus?${new URLSearchParams({ snapshot: first, scope: "content", q: "été" })}`,
@@ -538,17 +565,26 @@ test("the portable reader protects and navigates versioned originals, archives a
   assert.equal(historical.index.partial, 1);
 
   const { changes } = await db.execute(
-    `DELETE FROM cahier_corpus_objects WHERE storage_key=(
-      SELECT storage_key FROM cahier_entries WHERE run_id=? AND path=?
+    `DELETE FROM cahier_corpus_objects WHERE storage_key IN (
+      SELECT storage_key FROM cahier_entries WHERE run_id=? AND path IN (?,?)
     )`,
-    [first, "ancien.md"],
+    [first, "ancien.md", atlas],
   );
-  assert.equal(changes, 1);
+  assert.equal(changes, 2);
   const links = await json(
     get(`/api/corpus/relations?${new URLSearchParams({ path: note })}`),
   );
   assert.equal(
     links.outgoing.find(({ path }) => path === "ancien.md").state,
+    "pruned",
+  );
+  const sameSnapshot = await json(
+    get(
+      `/api/corpus/relations?${new URLSearchParams({ path: note, snapshot: first })}`,
+    ),
+  );
+  assert.equal(
+    sameSnapshot.outgoing.find(({ path }) => path === atlas).state,
     "pruned",
   );
 });

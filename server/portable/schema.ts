@@ -47,6 +47,10 @@ export async function initializePortableSchema(db: SqlDatabase) {
       path ${text} NOT NULL, metadata ${text} NOT NULL, fingerprint VARCHAR(64) NOT NULL,
       version_no INTEGER NOT NULL, content_hash VARCHAR(64), storage_key VARCHAR(180), byte_count INTEGER,
       PRIMARY KEY (run_id,file_id), UNIQUE (run_id,path_hash))`,
+    `CREATE TABLE IF NOT EXISTS cahier_corpus_publications (
+      run_id VARCHAR(64) PRIMARY KEY, previous_id VARCHAR(64),
+      files INTEGER NOT NULL, added INTEGER NOT NULL, updated INTEGER NOT NULL, removed INTEGER NOT NULL,
+      preview ${text} NOT NULL)`,
     `CREATE TABLE IF NOT EXISTS cahier_search (
       content_hash VARCHAR(64) PRIMARY KEY, body ${text} NOT NULL)`,
     `CREATE TABLE IF NOT EXISTS cahier_terms (
@@ -79,6 +83,11 @@ export async function initializePortableSchema(db: SqlDatabase) {
     "CREATE INDEX IF NOT EXISTS cahier_entries_history ON cahier_entries(file_id,version_no)",
   );
   for (const [table, index, columns] of [
+    [
+      "cahier_runs",
+      "cahier_published_runs",
+      "stage,published_at,created_at,id",
+    ],
     ["cahier_entries", "cahier_entry_storage", "storage_key"],
     ["cahier_parts", "cahier_part_storage", "storage_key"],
     ["cahier_corpus_objects", "cahier_object_due", "state,until_at"],

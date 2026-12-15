@@ -19,6 +19,7 @@ import type {
   SqlValue,
 } from "../portable-db/database.ts";
 import type { PortableBlobStore } from "./blobs.ts";
+import { portablePublications } from "./publications.ts";
 import { portableRetention } from "./retention.ts";
 import {
   lockedSetting,
@@ -138,6 +139,7 @@ export function portableCorpus(
 ) {
   const clock = options.clock || (() => new Date());
   const storage = portableRetention(db, blobs, options);
+  const publications = portablePublications(db);
   const sourceId = sha(JSON.stringify([source.kind, source.identity]));
   const external = !("inventory" in source);
   const fileId = (id: string) =>
@@ -276,11 +278,15 @@ export function portableCorpus(
       const published = await lockedSetting(tx, "published");
       if (requested === published) {
         const previous = await run(published, tx);
+        const [count] = await tx.query<{ files: number }>(
+          "SELECT COUNT(*) AS files FROM cahier_entries WHERE run_id=?",
+          [published],
+        );
         return {
           runId: published,
           publishedAt: previous?.published_at,
           replayed: true,
-          files: (await rows(published, tx)).length,
+          files: Number(count.files),
         };
       }
       const pending = requested
@@ -305,12 +311,16 @@ export function portableCorpus(
           : "UPDATE cahier_runs SET stage='published',published_at=? WHERE stage='ready' AND release_at<=?",
         requested ? [date] : [date, date],
       );
+      const event = await publications.remember(tx, {
+        ...pending,
+        published_at: date,
+      });
       await setSetting(tx, "published", pending.id);
       return {
         runId: pending.id,
         publishedAt: date,
         replayed: false,
-        files: (await rows(pending.id, tx)).length,
+        files: event.files,
       };
     });
   }
@@ -395,9 +405,10 @@ export function portableCorpus(
       );
       const digest = hash.digest("hex");
       const text = new TextDecoder().decode(Buffer.concat(excerpts));
-      const indexed = text.replace(/<[^>]*>/g, " ");
-      const linkKind = Number(/\.html?$/i.test(entry.path));
-      const links = indexable ? extractLinks(text, linkKind === 1) : [];
+      const isHtml = /\.html?$/i.test(entry.path);
+      const indexed = isHtml ? text.replace(/<[^>]*>/g, " ") : text;
+      const linkKind = Number(isHtml);
+      const links = indexable ? extractLinks(text, isHtml) : [];
       await owned(active, async (tx) => {
         await storage.complete(tx, key, bytes);
         if (external) await storage.markDirty(tx);
@@ -822,6 +833,7 @@ export function portableCorpus(
     run,
     rows,
     publish,
+    publications,
     tick,
     collectorBegin,
     collectorPart,

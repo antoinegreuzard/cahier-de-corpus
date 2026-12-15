@@ -13,7 +13,7 @@ import type {
 import { validateRecord } from "../archive.ts";
 import { requireCorpus } from "../corpus.ts";
 import type { SqlDatabase, SqlExecutor } from "../portable-db/database.ts";
-import { localDate } from "../schedule.ts";
+import { dueDate, localDate, nextPublication } from "../schedule.ts";
 import type { PortableBlobStore } from "./blobs.ts";
 
 type NoteVersion = Omit<DocumentDetail, "body" | "versions"> & {
@@ -367,9 +367,17 @@ export async function createPortableNotes(
     now: Date,
     mode: "manual" | "daily" = "manual",
   ): Promise<PublicationResult | null> {
+    const today = localDate(now);
+    const date = mode === "daily" ? dueDate(now) : today;
+    const catchup = date !== today;
+    const pending = catchup
+      ? "publication_id IS NULL AND imported_at<=?"
+      : "publication_id IS NULL";
+    const cutoff = catchup
+      ? [nextPublication(new Date(`${date}T12:00:00Z`))]
+      : [];
     return db.transaction(async (transaction) => {
       const state = await lock(transaction);
-      const date = localDate(now);
       if (mode === "daily") {
         if (state.last_daily >= date) return null;
         await transaction.execute(
@@ -380,7 +388,8 @@ export async function createPortableNotes(
       const rows = await transaction.query<
         Pick<NoteVersion, "id" | "document_id" | "title" | "version">
       >(
-        "SELECT id,document_id,title,version FROM cahier_note_versions WHERE publication_id IS NULL ORDER BY id",
+        `SELECT id,document_id,title,version FROM cahier_note_versions WHERE ${pending} ORDER BY id`,
+        cutoff,
       );
       if (!rows.length) return null;
       const notes = new Map<string, { firstVersion: number; title: string }>();
@@ -411,8 +420,8 @@ export async function createPortableNotes(
         ],
       );
       await transaction.execute(
-        "UPDATE cahier_note_versions SET publication_id=? WHERE publication_id IS NULL",
-        [id],
+        `UPDATE cahier_note_versions SET publication_id=? WHERE ${pending}`,
+        [id, ...cutoff],
       );
       return { id, date, count: rows.length };
     });

@@ -79,10 +79,10 @@ async function login(runtime, token) {
   return cookie.split(";")[0];
 }
 
-async function finish(runtime) {
+async function finish(runtime, now = at) {
   let more;
   for (let count = 0; count < 10; count++) {
-    more = await runtime.tick(at);
+    more = await runtime.tick(now);
     if (!more) return;
   }
   assert.fail("La réception n’a pas atteint une étape terminale.");
@@ -177,11 +177,12 @@ for (const [engine, url] of [
       });
       let sourceFile = fixture;
       let sourceBytes = bytes;
+      let now = at;
       const setup = {
         db,
         blobs: privateFileBlobs(join(root, "blobs")),
         publicOrigin: origin,
-        clock: () => at,
+        clock: () => now,
         adminToken,
         readerToken,
         source: {
@@ -300,12 +301,13 @@ for (const [engine, url] of [
       sourceBytes = Buffer.from(
         `[Ancienne édition](/corpus?${historicalTarget})`,
       );
+      now = new Date(at.getTime() + 1000);
       const changed = await read(restarted, "/api/admin/corpus-sync", {
         method: "POST",
         headers: { cookie: admin, origin },
       });
       assert.equal(changed.status, 202);
-      await finish(restarted);
+      await finish(restarted, now);
       const relationQuery = new URLSearchParams({ path: fixture.path });
       const relations = await read(
         restarted,
@@ -330,6 +332,21 @@ for (const [engine, url] of [
             state: "available",
           },
         ],
+      );
+      const journal = await read(restarted, "/api/publication-catalog", {
+        headers: { cookie: viewer },
+      });
+      assert.equal(journal.status, 200);
+      assert.equal((await journal.json()).total, 2);
+      const release = await read(
+        restarted,
+        `/api/publication-catalog/${current.snapshot}`,
+        { headers: { cookie: viewer } },
+      );
+      assert.equal(release.status, 200);
+      assert.deepEqual(
+        (await release.json()).items.map(({ path, kind }) => [path, kind]),
+        [[fixture.path, "updated"]],
       );
     },
   );
@@ -814,6 +831,71 @@ test("the portable API preserves administration, private pages and manual notes 
   assert.equal((await asReader("/api/documents")).status, 401);
 });
 
+test("the portable job catches up a missed evening publication after restart", async (t) => {
+  const root = await mkdtemp(join(tmpdir(), "cahier-portable-schedule-"));
+  const path = join(root, "runtime.sqlite");
+  let db = openLocalSqlite(path);
+  t.after(async () => {
+    await db.close();
+    await rm(root, { force: true, recursive: true });
+  });
+  let now = new Date("2030-06-30T18:05:00Z");
+  const start = () =>
+    createPortableRuntime({
+      db,
+      blobs: privateFileBlobs(join(root, "blobs")),
+      publicOrigin: origin,
+      clock: () => now,
+      adminToken,
+      readerToken,
+      ingestToken,
+      source: { kind: "collector", identity: "portable-schedule-test" },
+    });
+  let runtime = await start();
+  await runtime.tick();
+  const importNote = async (sourceKey) => {
+    const cookie = await login(runtime, adminToken);
+    const response = await read(runtime, "/api/admin/import", {
+      ...body({ documents: [{ sourceKey, content: "# Note fictive" }] }),
+      headers: { ...body(null).headers, cookie, origin },
+    });
+    assert.equal(response.status, 200);
+  };
+  const publications = async () => {
+    const cookie = await login(runtime, readerToken);
+    const response = await read(runtime, "/api/publications", {
+      headers: { cookie },
+    });
+    assert.equal(response.status, 200);
+    return response.json();
+  };
+  now = new Date("2030-07-01T16:00:00Z");
+  await importNote("ancienne.md");
+  await runtime.tick();
+  assert.deepEqual(await publications(), []);
+
+  await db.close();
+  db = openLocalSqlite(path);
+  now = new Date("2030-07-02T08:00:00Z");
+  runtime = await start();
+  await importNote("nouvelle.md");
+  await runtime.tick();
+  await runtime.tick();
+  assert.deepEqual(
+    (await publications()).map(({ date, files }) => ({ date, files })),
+    [{ date: "2030-07-01", files: 1 }],
+  );
+  now = new Date("2030-07-02T18:00:00Z");
+  await runtime.tick();
+  assert.deepEqual(
+    (await publications()).map(({ date, files }) => ({ date, files })),
+    [
+      { date: "2030-07-02", files: 1 },
+      { date: "2030-07-01", files: 1 },
+    ],
+  );
+});
+
 test("the portable job retains its lease across a transient provider failure", async (t) => {
   const root = await mkdtemp(join(tmpdir(), "cahier-portable-retry-"));
   const db = openLocalSqlite(join(root, "runtime.sqlite"));
@@ -869,4 +951,75 @@ test("the portable job retains its lease across a transient provider failure", a
     ).total,
     1,
   );
+});
+
+test("portable content search preserves angle brackets in plain text and strips HTML tags", async (t) => {
+  const root = await mkdtemp(join(tmpdir(), "cahier-portable-search-"));
+  const db = openLocalSqlite();
+  t.after(async () => {
+    await db.close();
+    await rm(root, { force: true, recursive: true });
+  });
+  const originals = new Map([
+    ["relevé.txt", "Relevé de lecture : <marqueurdetexte>."],
+    ["atlas.html", '<p class="marqueurdebalise">Contenu visible</p>'],
+  ]);
+  const runtime = await createPortableRuntime({
+    db,
+    blobs: privateFileBlobs(join(root, "blobs")),
+    publicOrigin: origin,
+    clock: () => at,
+    adminToken,
+    readerToken,
+    source: {
+      kind: "directory",
+      identity: "portable-search-formats",
+      async inventory() {
+        return [...originals.keys()].map((path) => ({
+          id: path,
+          path,
+          revision: "1",
+          bytes: null,
+          modifiedAt: null,
+          mime: null,
+        }));
+      },
+      async open({ path }) {
+        return new Response(originals.get(path)).body;
+      },
+    },
+  });
+  const admin = await login(runtime, adminToken);
+  assert.equal(
+    (
+      await read(runtime, "/api/admin/corpus-sync", {
+        method: "POST",
+        headers: { cookie: admin, origin },
+      })
+    ).status,
+    202,
+  );
+  await finish(runtime);
+  const reader = await login(runtime, readerToken);
+  const search = async (q) => {
+    const query = new URLSearchParams({ q, scope: "content" });
+    const response = await read(runtime, `/api/corpus?${query}`, {
+      headers: { cookie: reader },
+    });
+    assert.equal(response.status, 200);
+    return (await response.json()).files;
+  };
+  const plain = await search("marqueurdetexte");
+  assert.deepEqual(
+    plain.map(({ path }) => path),
+    ["relevé.txt"],
+  );
+  assert.match(plain[0].snippet, /<marqueurdetexte>/);
+  assert.deepEqual(await search("marqueurdebalise"), []);
+  const html = await search("visible");
+  assert.deepEqual(
+    html.map(({ path }) => path),
+    ["atlas.html"],
+  );
+  assert.match(html[0].snippet, /Contenu visible/);
 });

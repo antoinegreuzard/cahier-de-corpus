@@ -22,7 +22,7 @@ import {
 } from "../corpus.ts";
 import { readZip } from "../importer.ts";
 import type { SqlDatabase } from "../portable-db/database.ts";
-import { localParts, nextPublication } from "../schedule.ts";
+import { dueDate, nextPublication } from "../schedule.ts";
 import { createPortableAuth } from "./auth.ts";
 import type { PortableBlobStore } from "./blobs.ts";
 import {
@@ -659,6 +659,7 @@ export async function createPortableRuntime(options: PortableRuntimeOptions) {
       return json({ error: "Service momentanément indisponible." }, 503);
     }
   }
+  let lastNoteCheck = "";
   return {
     fetch: fetchRequest,
     async pendingAt() {
@@ -677,7 +678,11 @@ export async function createPortableRuntime(options: PortableRuntimeOptions) {
       return intake;
     },
     async tick(now = clock()) {
-      if (Number(localParts(now).hour) >= 20) await notes.publish(now, "daily");
+      const releaseDate = dueDate(now);
+      if (lastNoteCheck < releaseDate) {
+        await notes.publish(now, "daily");
+        lastNoteCheck = releaseDate;
+      }
       return corpus.tick(now);
     },
   };
