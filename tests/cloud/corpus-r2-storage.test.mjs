@@ -94,7 +94,7 @@ test("private R2 adapter verifies bytes, deduplicates, reads ranges and only cle
     );
   const objects = async () =>
     (await (await mf.getR2Bucket("BUCKET")).list()).objects;
-  const original = "cahier-de-corpus";
+  const original = "piece-source";
   const key = hash(original);
   const fixture = { bytes: original.length };
   assert.deepEqual(await (await call(key, fixture, original)).json(), {
@@ -106,7 +106,7 @@ test("private R2 adapter verifies bytes, deduplicates, reads ranges and only cle
   assert.equal((await objects()).length, 1);
   assert.equal(
     await (await call(key, { offset: 2, length: 4 })).text(),
-    "ttre",
+    original.slice(2, 6),
   );
   assert.equal(
     await (await call(key, { offset: original.length, length: 0 })).text(),
