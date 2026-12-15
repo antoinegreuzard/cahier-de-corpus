@@ -375,13 +375,14 @@ export async function createPortableRuntime(
       case "/api/publications":
         return notes.publications();
       case "/api/document-catalog": {
-        const { folder, format } = searchOptions(searchParams);
+        const { folder, format, scope } = searchOptions(searchParams);
         const [publishedNotes, notePaths] = await Promise.all([
           notes.list({
             q: searchParams.get("q") || "",
             category: searchParams.get("category") || "",
             folder,
             format,
+            searchPaths: scope === "metadata",
           }),
           notes.publishedPaths(),
         ]);

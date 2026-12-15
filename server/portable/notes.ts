@@ -396,6 +396,7 @@ export function createPortableNotes(
     category = "",
     folder = "",
     format = "",
+    searchPaths = false,
   } = {}): Promise<DocumentSummary[]> {
     const terms = [
       ...new Set(
@@ -425,7 +426,9 @@ export function createPortableNotes(
     if (terms.length) {
       const candidates: number[] = [];
       for (const row of eligible) {
-        const metadata = fold(`${row.title} ${row.filename}`);
+        const metadata = fold(
+          `${row.title} ${row.filename} ${searchPaths ? row.source_key : ""}`,
+        );
         const id = Number(row.id);
         if (terms.every((term) => metadata.includes(term))) matches.add(id);
         else if (

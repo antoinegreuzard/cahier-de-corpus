@@ -876,6 +876,33 @@ test("the portable API preserves administration, private pages and manual notes 
       .total,
     1,
   );
+  await t.test(
+    "the catalogue finds published PDF notes by source directory",
+    async () => {
+      const pdf = {
+        sourceKey: "archives/Éphémérides/observation.pdf",
+        title: "Mesure météo",
+        content: "%PDF-1.6\nDocument fictif",
+      };
+      const search = (scope) =>
+        documentPage(
+          new URLSearchParams({ q: "ePHEMERIDES", scope, format: "pdf" }),
+        );
+      assert.equal(
+        (await post("/api/admin/import", { documents: [pdf] })).status,
+        200,
+      );
+      assert.deepEqual((await search("metadata")).documents, []);
+      assert.equal((await post("/api/admin/publish", {})).status, 200);
+      const results = await search("metadata");
+      assert.equal(results.total, 1);
+      assert.deepEqual(
+        results.documents.map(({ path }) => path),
+        [pdf.sourceKey],
+      );
+      assert.deepEqual((await search("content")).documents, []);
+    },
+  );
   assert.equal(
     (
       await read(runtime, "/api/session", {
