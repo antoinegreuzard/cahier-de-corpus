@@ -27,16 +27,14 @@ export function sqliteSessions(
     .get(saltKey)?.value;
   if (!salt) throw new Error("SESSION_EPOCH_SALT_MISSING");
   const epoch = scryptSync(credentialEpoch, salt, 32).toString("hex");
-  // Rewrite only sessions issued with the current credentials before scrypt.
-  const legacyEpoch = digest(credentialEpoch);
+  // Match existing SHA-256 epochs only during migration. All writes use scrypt.
+  // codeql[js/insufficient-password-hash]
+  const legacy = createHash("sha256").update(credentialEpoch).digest("hex");
   db.transaction(() => {
-    db.prepare("UPDATE sessions SET epoch=? WHERE epoch=?").run(
-      epoch,
-      legacyEpoch,
-    );
+    db.prepare("UPDATE sessions SET epoch=? WHERE epoch=?").run(epoch, legacy);
     db.prepare("UPDATE reader_sessions SET epoch=? WHERE epoch=?").run(
       epoch,
-      legacyEpoch,
+      legacy,
     );
   });
   return {
