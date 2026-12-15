@@ -10,7 +10,7 @@ import {
   sha,
 } from "../corpus.ts";
 import { localDate, localParts, nextPublication } from "../schedule.ts";
-import { extractLinks } from "../document-links.ts";
+import { extractHtmlIndex, extractLinks } from "../document-links.ts";
 import { fold } from "../../shared/search.ts";
 import type { CorpusEntry } from "../../shared/corpus.ts";
 import type {
@@ -410,8 +410,10 @@ export function portableCorpus(
       const digest = hash.digest("hex");
       const text = new TextDecoder().decode(Buffer.concat(excerpts));
       const kind = portableIndexKind(entry.path);
-      const indexed = kind === 1 ? text.replace(/<[^>]*>/g, " ") : text;
-      const links = indexable ? extractLinks(text, kind === 1) : [];
+      const { text: indexed, links } =
+        kind === 1
+          ? extractHtmlIndex(text)
+          : { text, links: indexable ? extractLinks(text) : [] };
       await owned(active, async (tx) => {
         await storage.complete(tx, key, bytes);
         if (external) await storage.markDirty(tx);

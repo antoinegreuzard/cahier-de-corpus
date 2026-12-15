@@ -1074,7 +1074,10 @@ for (const [engine, url] of databases) {
         await db.close();
         await rm(root, { force: true, recursive: true });
       });
-      const htmlFirst = '<p class="marqueuralpha">Texte visible</p>';
+      const htmlFirst =
+        '<p class="marqueuralpha">Texte visible caf<em>&eacute;</em> et L&#x00E9;a</p>' +
+        '<p><a href="ancien.md#lecture">Note ancienne</a></p>' +
+        "<style>.stylemarker { color: red }</style><script>scriptmarker</script>";
       const plainFirst = '<p class="marqueurbeta">Texte visible</p>';
       const legacyText = "Document ancien conservé.";
       const originals = new Map([
@@ -1155,6 +1158,23 @@ for (const [engine, url] of databases) {
       assert.doesNotMatch(
         visible.find(({ path }) => path === "second.html").snippet,
         /marqueurbeta/,
+      );
+      const [decoded, ...otherTexts] = await search("café léa");
+      assert.deepEqual(otherTexts, []);
+      assert.equal(decoded?.path, "premier.HTM");
+      assert.match(decoded.snippet, /café et Léa Note ancienne/);
+      for (const token of ["eacute", "stylemarker", "scriptmarker"]) {
+        assert.deepEqual(
+          (await search(token)).map(({ path }) => path),
+          ["premier.TXT"],
+        );
+      }
+      const htmlRelations = await readerGet(
+        "/api/corpus/relations?path=premier.HTM",
+      );
+      assert.deepEqual(
+        htmlRelations.outgoing.map(({ path, fragment }) => [path, fragment]),
+        [["ancien.md", "lecture"]],
       );
 
       const legacyHash = createHash("sha256").update(legacyText).digest("hex");
