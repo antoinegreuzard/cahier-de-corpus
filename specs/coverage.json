@@ -1186,6 +1186,7 @@
           "tests": [
             "tests/integration/portable-database.test.mjs",
             "tests/integration/portable-runtime.test.mjs",
+            "tests/integration/portable-retention.test.mjs",
             "tests/cloud/portable-worker.test.mjs",
             "tests/deployment/vercel-native.test.mjs"
           ],

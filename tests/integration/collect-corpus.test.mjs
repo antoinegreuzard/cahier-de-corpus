@@ -81,6 +81,11 @@ test("collector resumes at acknowledged parts, retries safely, checks hashes and
               status: 429,
               headers: { "Retry-After": "1" },
             });
+          if (sent.length === 2)
+            return new Response(null, {
+              status: 409,
+              headers: { "Retry-After": "2" },
+            });
           return Response.json({ nextPart: index + 1 });
         }
         case "/api/corpus-ingest/finish":
@@ -96,9 +101,26 @@ test("collector resumes at acknowledged parts, retries safely, checks hashes and
       }
     },
   });
-  assert.deepEqual(sent, [1, 1, 2]);
-  assert.deepEqual(delays, [1000]);
+  assert.deepEqual(sent, [1, 1, 1, 2]);
+  assert.deepEqual(delays, [1000, 2000]);
   assert.deepEqual(response, { ready: false, queued: true });
+});
+
+test("collector reports the storage budget error without retransmitting", async () => {
+  let attempts = 0;
+  await assert.rejects(
+    collectCorpus({
+      origin,
+      token,
+      source: { kind: "directory", inventory: async () => [entry("file", 1)] },
+      async fetcher() {
+        attempts++;
+        return new Response(null, { status: 507 });
+      },
+    }),
+    /CORPUS_STORAGE_BUDGET_REACHED/,
+  );
+  assert.equal(attempts, 1);
 });
 
 test("collector compresses large inventories and stops before finish if the source changed", async () => {

@@ -7,6 +7,7 @@ services:
       CAHIER_RUNTIME: ${CAHIER_RUNTIME:-}
       CAHIER_DATABASE_ENGINE: ${CAHIER_DATABASE_ENGINE:-sqlite}
       CAHIER_DATABASE_URL: ${CAHIER_DATABASE_URL:-}
+      CAHIER_CORPUS_STORAGE_LIMIT: ${CAHIER_CORPUS_STORAGE_LIMIT:-3221225472}
     volumes:
       - type: bind
         source: ${CAHIER_CORPUS_DIR:?Set CAHIER_CORPUS_DIR to an existing corpus directory}

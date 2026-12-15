@@ -29,7 +29,6 @@ import { documentCategory } from "../document-catalog.ts";
 import { docxPreview, textPreview } from "../file-preview.ts";
 import type { SqlDatabase } from "../portable-db/database.ts";
 import { localDate } from "../schedule.ts";
-import type { PortableBlobStore } from "./blobs.ts";
 import { portableFile, terms, type portableCorpus } from "./corpus.ts";
 import { setting, type PortableEntry, type PortableRun } from "./schema.ts";
 
@@ -67,7 +66,6 @@ function parseRange(value: string, size: number) {
 
 export function portableReading(
   db: SqlDatabase,
-  blobs: PortableBlobStore,
   corpus: ReturnType<typeof portableCorpus>,
 ) {
   async function snapshot(id?: string | null) {
@@ -242,13 +240,25 @@ export function portableReading(
       async get(key, range) {
         const row = keys.get(key);
         const body = row?.storage_key
-          ? await blobs.open(row.storage_key, range)
+          ? await corpus.storage.open(row.storage_key, range)
           : null;
         return body
           ? { body, size: range?.length ?? Number(row!.byte_count) }
           : null;
       },
     };
+  }
+  async function inspectArchive(
+    row: PortableEntry,
+    ...args: Parameters<typeof inspectCorpusZip>
+  ) {
+    const release = await corpus.storage.pin(row.storage_key!);
+    requireCorpus(release, "ARCHIVE_UNAVAILABLE");
+    try {
+      return await inspectCorpusZip(...args);
+    } finally {
+      await release();
+    }
   }
   async function fileContext(query: URLSearchParams) {
     const { run, entries } = await snapshot(query.get("snapshot"));
@@ -278,9 +288,9 @@ export function portableReading(
     };
   }
   async function info(context: Awaited<ReturnType<typeof fileContext>>) {
-    const { file, path, run, entries, member, access, archive } = context;
+    const { file, path, run, row, entries, member, access, archive } = context;
     const members = member
-      ? (await inspectCorpusZip(access, archive)).members
+      ? (await inspectArchive(row, access, archive)).members
       : undefined;
     const item = member
       ? members!.find((item) => item.path === member)
@@ -294,6 +304,7 @@ export function portableReading(
       ? []
       : await db.query<{ snapshot: string; path: string; version: number }>(
           `SELECT e.run_id snapshot,e.path,e.version_no version FROM cahier_entries e JOIN cahier_runs r ON r.id=e.run_id
+      JOIN cahier_corpus_objects o ON o.storage_key=e.storage_key AND o.state='ready'
       WHERE e.file_id=? AND r.stage='published' ORDER BY r.created_at DESC,r.id DESC`,
           [file.libraryId],
         );
@@ -327,7 +338,7 @@ export function portableReading(
     if (mode === "info") return info(context);
     if (mode === "members" || member)
       requireCorpus(corpusMime(path) === "application/zip", "NOT_ARCHIVE");
-    if (mode === "members") return inspectCorpusZip(access, archive);
+    if (mode === "members") return inspectArchive(row, access, archive);
     if (
       mode === "html" &&
       (request.headers.get("sec-fetch-dest") !== "iframe" ||
@@ -364,7 +375,7 @@ export function portableReading(
           "Ce DOCX dépasse la limite d’aperçu. Téléchargez l’original pour le consulter.",
       };
     const content = member
-      ? (await inspectCorpusZip(access, archive, member, limit)).content
+      ? (await inspectArchive(row, access, archive, member, limit)).content
       : undefined;
     if (member) requireCorpus(content, "ARCHIVE_MEMBER_NOT_FOUND");
     if (["text", "html", "preview"].includes(mode)) {
@@ -374,7 +385,7 @@ export function portableReading(
           mode === "preview" && file.bytes > limit
             ? { offset: 0, length: limit }
             : undefined;
-        const object = await blobs.open(row.storage_key!, range);
+        const object = await corpus.storage.open(row.storage_key!, range);
         requireCorpus(object, "ORIGINAL_UNAVAILABLE");
         data = await boundedBody(object, limit);
       }
@@ -390,8 +401,9 @@ export function portableReading(
         access,
         member
           ? async (resource) => {
-              const bytes = (await inspectCorpusZip(access, archive, resource))
-                .content;
+              const bytes = (
+                await inspectArchive(row, access, archive, resource)
+              ).content;
               return bytes ? { bytes, mime: corpusMime(resource) } : null;
             }
           : undefined,
@@ -414,7 +426,7 @@ export function portableReading(
             ? content.subarray(range.offset, range.offset + range.length)
             : content,
         )
-      : await blobs.open(row.storage_key!, range || undefined);
+      : await corpus.storage.open(row.storage_key!, range || undefined);
     requireCorpus(payload, "ORIGINAL_UNAVAILABLE");
     const inline =
       mode === "view" &&
@@ -454,7 +466,7 @@ export function portableReading(
     const access = { blobs: snapshotBlobs(entries) };
     for (const archive of archives.slice(offset, offset + 5)) {
       try {
-        const { members } = await inspectCorpusZip(access, {
+        const { members } = await inspectArchive(archive, access, {
           ...portableFile(archive),
           snapshot: run?.id,
         });

@@ -10,6 +10,7 @@ Les déploiements Git automatiques sont désactivés dans les deux configuration
 
 - Sélectionner `CAHIER_DATABASE_ENGINE=sqlite`, `postgres` ou `mariadb`. Fournir `CAHIER_DATABASE_URL` vers la base distante. SQLite utilise un service libSQL et demande aussi `CAHIER_DATABASE_AUTH_TOKEN`.
 - Attacher un magasin **Private Blob** au projet API et fournir `BLOB_READ_WRITE_TOKEN` côté serveur. Les originaux transitent dans l’API après contrôle de la session. Si le service Blob renvoie l’objet complet à une demande de plage, l’API sélectionne les octets en flux et annule le flux amont dès la fin de la plage. Une plage située loin dans un fichier peut donc lire une partie importante de l’original en amont. [Stockage privé Vercel](https://vercel.com/docs/vercel-blob/private-storage) · [SDK Blob](https://vercel.com/docs/vercel-blob/using-blob-sdk)
+- Le Workflow reprend le nettoyage du stockage. Le budget est configurable en octets avec `CAHIER_CORPUS_STORAGE_LIMIT`. [Rétention du corpus portable](hosting.md#rétention-du-corpus-portable)
 
 ## Sources
 

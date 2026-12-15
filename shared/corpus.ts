@@ -35,8 +35,8 @@ export type CorpusStorageStatus = {
   freeBytes: number;
   recoverableBytes: number;
   protectedBytes: number;
-  databaseBytes: number;
-  databaseLimit: number;
+  databaseBytes?: number;
+  databaseLimit?: number;
   lastPrune: { at: string; contents: number; bytes: number } | null;
   totalPruned: { contents: number; bytes: number };
   cleanup: {

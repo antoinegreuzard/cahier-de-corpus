@@ -227,11 +227,17 @@ async function collectedCorpus(t, bytes, assemblyTimeout) {
     ],
   );
   const bucket = await runtime.getR2Bucket("CAHIER_ORIGINALS");
+  const cleanupDeadline = Date.now() + 15_000;
+  let objects = (await bucket.list()).objects;
+  while (
+    objects.some(({ key }) => key.startsWith("collector/")) &&
+    Date.now() < cleanupDeadline
+  ) {
+    await delay(50);
+    objects = (await bucket.list()).objects;
+  }
   assert.deepEqual(
-    (await bucket.list()).objects.map((object) => [
-      object.key.split("/")[0],
-      object.size,
-    ]),
+    objects.map((object) => [object.key.split("/")[0], object.size]),
     [["originals", bytes]],
   );
 }

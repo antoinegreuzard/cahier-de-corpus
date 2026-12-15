@@ -54,6 +54,12 @@ Les API portables acceptent 256 Mio par original synchronisé. Les imports de no
 
 La configuration des ressources, des secrets et du collecteur est détaillée dans les guides natifs. [Cloudflare](cloudflare-native.md) · [Vercel](vercel-native.md)
 
+### Rétention du corpus portable
+
+L’API applique un budget de 3 Gio, modifiable en octets entiers avec `CAHIER_CORPUS_STORAGE_LIMIT`. Le calcul porte sur les originaux du corpus et les fragments du collecteur. L’administration indique le volume stocké, l’espace réservé, l’espace récupérable et l’état du nettoyage. Le budget des fichiers est distinct des quotas de la base SQL et du fournisseur de stockage.
+
+En cas de pression, le nettoyage libère les anciens originaux qui ne sont plus protégés. Il conserve les métadonnées et les liens historiques. Le lot courant, la dernière publication, la dernière version disponible de chaque fichier et les téléchargements en cours sont protégés. Les fragments d’un dépôt inactif sont récupérables après 24 heures. Pour un transfert par collecteur, prévoir la place pour les fragments et pour l’original pendant l’assemblage. Si la place reste insuffisante, le lot en cours de réception est refusé et le corpus publié reste accessible.
+
 ### Recette isolée
 
 `npm run test:portable-matrix` démarre des bases temporaires en boucle locale, vérifie le runtime Node, le Worker Cloudflare dans Miniflare et le projet API Vercel dans le runtime local de Workflow, puis ferme les conteneurs de la recette. Les services de corpus et le stockage Blob sont simulés sur les tests qui n’ont pas besoin d’un service externe. Les recettes locales ne provisionnent ni ne modifient de ressources de production.

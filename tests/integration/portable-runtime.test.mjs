@@ -369,7 +369,7 @@ test("the authorized collector resumes identical chunks and publishes exact orig
     await db.close();
     await rm(root, { force: true, recursive: true });
   });
-  const runtime = await createPortableRuntime({
+  const options = {
     db,
     blobs: privateFileBlobs(join(root, "blobs")),
     publicOrigin: origin,
@@ -378,6 +378,19 @@ test("the authorized collector resumes identical chunks and publishes exact orig
     readerToken,
     ingestToken,
     source: { kind: "directory", identity: "collector-test" },
+  };
+  await assert.rejects(
+    createPortableRuntime({ ...options, storageLimit: "0" }),
+    /CAHIER_CORPUS_STORAGE_LIMIT_INVALID/,
+  );
+  const budget = 2 * bytes.length;
+  let wakes = 0;
+  const runtime = await createPortableRuntime({
+    ...options,
+    storageLimit: String(budget),
+    wakeJob: async () => {
+      wakes++;
+    },
   });
   const files = [{ ...fixture, bytes: bytes.length }];
   const post = (path, value) =>
@@ -388,6 +401,29 @@ test("the authorized collector resumes identical chunks and publishes exact orig
         authorization: `Bearer ${ingestToken}`,
       },
     });
+  const tooLarge = Buffer.alloc(budget + 1);
+  const oversized = await (
+    await post("begin", { files: [{ ...fixture, bytes: tooLarge.length }] })
+  ).json();
+  const uploadPart = (run, file, content) =>
+    read(
+      runtime,
+      `/api/corpus-ingest/part?run=${run}&file=${file}&part=0&sha256=${createHash("sha256").update(content).digest("hex")}`,
+      {
+        method: "PUT",
+        headers: { authorization: `Bearer ${ingestToken}` },
+        body: content,
+      },
+    );
+  const refused = await uploadPart(
+    oversized.runId,
+    oversized.missing[0].fileId,
+    tooLarge,
+  );
+  assert.equal(refused.status, 507);
+  assert.deepEqual(await refused.json(), {
+    error: "CORPUS_STORAGE_BUDGET_REACHED",
+  });
   const { runId, missing } = await (
     await read(runtime, "/api/corpus-ingest/begin", {
       method: "POST",
@@ -401,17 +437,7 @@ test("the authorized collector resumes identical chunks and publishes exact orig
   ).json();
   assert.equal((await post("finish", { runId, files })).status, 400);
   const file = missing[0].fileId;
-  const hash = createHash("sha256").update(bytes).digest("hex");
-  const send = () =>
-    read(
-      runtime,
-      `/api/corpus-ingest/part?run=${runId}&file=${file}&part=0&sha256=${hash}`,
-      {
-        method: "PUT",
-        headers: { authorization: `Bearer ${ingestToken}` },
-        body: bytes,
-      },
-    );
+  const send = () => uploadPart(runId, file, bytes);
   assert.deepEqual(await (await send()).json(), { nextPart: 1 });
   assert.deepEqual(await (await send()).json(), { nextPart: 1 });
   const rejected = await post("finish", {
@@ -420,8 +446,15 @@ test("the authorized collector resumes identical chunks and publishes exact orig
   });
   assert.equal(rejected.status, 400);
   assert.equal((await post("finish", { runId, files })).status, 202);
+  assert.equal(wakes, 3);
   await finish(runtime);
   const admin = await login(runtime, adminToken);
+  const { corpusStorage } = await (
+    await read(runtime, "/api/admin/status", { headers: { cookie: admin } })
+  ).json();
+  assert.equal(corpusStorage.fileLimit, budget);
+  assert.equal(corpusStorage.storedBytes, bytes.length);
+  assert.equal(corpusStorage.reservedBytes, 0);
   const fileResponse = await read(
     runtime,
     `/api/corpus/file?path=${encodeURIComponent(fixture.path)}&mode=download`,

@@ -85,6 +85,7 @@ await check(
     "tests/integration/portable-database.test.mjs",
     "tests/integration/portable-runtime.test.mjs",
     "tests/integration/portable-notes.test.mjs",
+    "tests/integration/portable-retention.test.mjs",
   ],
   ({ postgres, mariadb, libsql }) => ({
     CAHIER_TEST_POSTGRES_URL: postgres,

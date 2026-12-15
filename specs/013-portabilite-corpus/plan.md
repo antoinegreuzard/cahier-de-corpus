@@ -8,7 +8,7 @@
 
 La configuration des quatre sources et des trois moteurs est vérifiée localement sur Node, Vercel et Cloudflare. Les tests de compatibilité couvrent le profil historique et le connecteur Work. Le code de publication et de lecture des profils portables est livré.
 
-- Étendre la rétention aux profils portables. Node avec le schéma SQLite historique dispose déjà d’une rétention et d’un budget de stockage. Le runtime portable nettoie les fragments après assemblage. Il reste à reprendre les lots abandonnés et à appliquer un budget aux originaux en préservant les versions protégées et les lectures en cours.
+- Les profils portables appliquent un budget configurable aux originaux et aux fragments. Le nettoyage reprend après interruption, récupère les fragments des lots abandonnés et préserve le corpus publié, les versions protégées et les lectures en cours. Node avec le schéma SQLite historique utilise sa politique existante.
 - Recetter les profils natifs sur deux projets isolés, avec les moteurs et les sources configurés selon la matrice. Tester l’accès privé, la reprise après interruption, les tâches horaires, le redémarrage avec les mêmes données et un original de 256 Mio. Les tests locaux utilisent des comptes de corpus fictifs et un adaptateur Vercel Blob simulé.
 
 ## Constitution

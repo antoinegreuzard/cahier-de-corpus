@@ -66,11 +66,28 @@ export async function initializePortableSchema(db: SqlDatabase) {
       PRIMARY KEY (run_id,file_id,part_no))`,
     `CREATE TABLE IF NOT EXISTS cahier_rate (
       bucket VARCHAR(64) PRIMARY KEY, hits INTEGER NOT NULL, expires_at VARCHAR(24) NOT NULL)`,
+    `CREATE TABLE IF NOT EXISTS cahier_corpus_objects (
+      storage_key VARCHAR(180) PRIMARY KEY, byte_count INTEGER NOT NULL,
+      state VARCHAR(16) NOT NULL, until_at VARCHAR(24), created_at VARCHAR(24) NOT NULL)`,
+    `CREATE TABLE IF NOT EXISTS cahier_corpus_pins (
+      id VARCHAR(64) PRIMARY KEY, storage_key VARCHAR(180) NOT NULL, expires_at VARCHAR(24) NOT NULL)`,
+    `CREATE TABLE IF NOT EXISTS cahier_corpus_usage (
+      id INTEGER PRIMARY KEY, stored BIGINT NOT NULL, reserved BIGINT NOT NULL)`,
   ];
   for (const statement of schemas) await db.execute(statement);
   await db.execute(
     "CREATE INDEX IF NOT EXISTS cahier_entries_history ON cahier_entries(file_id,version_no)",
   );
+  for (const [table, index, columns] of [
+    ["cahier_entries", "cahier_entry_storage", "storage_key"],
+    ["cahier_parts", "cahier_part_storage", "storage_key"],
+    ["cahier_corpus_objects", "cahier_object_due", "state,until_at"],
+    ["cahier_corpus_pins", "cahier_pin_storage", "storage_key,expires_at"],
+    ["cahier_corpus_pins", "cahier_pin_due", "expires_at"],
+  ])
+    await db.execute(
+      `CREATE INDEX IF NOT EXISTS ${index} ON ${table}(${columns})`,
+    );
   for (const name of [
     "active",
     "head",
@@ -81,6 +98,11 @@ export async function initializePortableSchema(db: SqlDatabase) {
     "schemaVersion",
     "oneDrive",
     "retry",
+    "storageReady",
+    "storageDirty",
+    "storageDemand",
+    "storagePruned",
+    "collectorActivity",
   ]) {
     const statement =
       db.dialect === "mariadb"

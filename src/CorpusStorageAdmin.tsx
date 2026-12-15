@@ -39,10 +39,15 @@ export function CorpusStorageAdmin({
     ["Espace libre pour les fichiers", volume(storage.freeBytes)],
     ["Espace récupérable", volume(storage.recoverableBytes)],
     ["Contenus protégés", volume(storage.protectedBytes)],
-    [
-      "Base SQLite utilisée / plafond",
-      `${volume(storage.databaseBytes)} / ${volume(storage.databaseLimit)}`,
-    ],
+    ...(storage.databaseBytes !== undefined &&
+    storage.databaseLimit !== undefined
+      ? [
+          [
+            "Base SQLite utilisée / plafond",
+            `${volume(storage.databaseBytes)} / ${volume(storage.databaseLimit)}`,
+          ],
+        ]
+      : []),
     [
       "Dernière passe de nettoyage",
       lastPrune

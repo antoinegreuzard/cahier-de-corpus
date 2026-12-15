@@ -1,0 +1,269 @@
+import assert from "node:assert/strict";
+import { createHash, randomBytes } from "node:crypto";
+import test from "node:test";
+import { openPortableDatabase } from "../../server/portable-db/index.ts";
+import { openLocalSqlite } from "../../server/portable-db/sqlite.ts";
+import { portableCorpus } from "../../server/portable/corpus.ts";
+import { portableReading } from "../../server/portable/reading.ts";
+import { portableRetention } from "../../server/portable/retention.ts";
+import { initializePortableSchema } from "../../server/portable/schema.ts";
+
+const start = new Date("2030-07-01T10:00:00Z");
+const input = (revision, bytes = 4) => ({
+  id: "file",
+  path: "test.txt",
+  mime: "text/plain",
+  modifiedAt: null,
+  revision: `v${revision}`,
+  bytes,
+});
+
+const database = (driver, url) => {
+  if (driver === "sqlite") return openLocalSqlite();
+  const db = openPortableDatabase({
+    driver,
+    url,
+    authToken: "local-test-token",
+  });
+  const suffix = randomBytes(5).toString("hex");
+  const tables = new Set();
+  function scope(sql) {
+    return sql.replace(/\bcahier_\w+\b/g, (entry) => {
+      const name = `${entry}_${suffix}`;
+      if (sql.startsWith(`CREATE TABLE IF NOT EXISTS ${entry} `))
+        tables.add(name);
+      return name;
+    });
+  }
+  const query = (tx) => ({
+    execute: (sql, args) => tx.execute(scope(sql), args),
+    query: (sql, args) => tx.query(scope(sql), args),
+  });
+  return {
+    ...query(db),
+    transaction: (run) => db.transaction((tx) => run(query(tx))),
+    dialect: db.dialect,
+    async close() {
+      try {
+        for (const table of tables)
+          await db.execute(`DROP TABLE IF EXISTS ${table}`);
+      } finally {
+        await db.close();
+      }
+    },
+  };
+};
+
+function fixture() {
+  const data = new Map();
+  return {
+    data,
+    allowedToDelete: true,
+    async write(key, body) {
+      data.set(key, new Uint8Array(await new Response(body).arrayBuffer()));
+    },
+    async open(key, range) {
+      const bytes = data.get(key);
+      if (!bytes) return null;
+      const selected = range
+        ? bytes.slice(range.offset, range.offset + range.length)
+        : bytes;
+      return new Response(selected).body;
+    },
+    async remove(key) {
+      if (!this.allowedToDelete)
+        throw new Error("Temporary blob provider failure");
+      data.delete(key);
+    },
+  };
+}
+
+for (const [engine, url] of [
+  ["sqlite", null],
+  ["postgres", process.env.CAHIER_TEST_RUNTIME_POSTGRES_URL],
+  ["mariadb", process.env.CAHIER_TEST_RUNTIME_MARIADB_URL],
+  ["libsql", process.env.CAHIER_TEST_RUNTIME_LIBSQL_URL],
+]) {
+  test(
+    `portable retention enforces the ${engine} budget and preserves a pinned historical stream`,
+    { skip: engine !== "sqlite" && !url },
+    async (t) => {
+      const db = database(engine, url);
+      t.after(() => db.close());
+      const blobs = fixture();
+      let ms = start.getTime();
+      const clock = () => new Date(ms);
+      let version = 1;
+      const setup = [
+        db,
+        blobs,
+        {
+          kind: "google-drive",
+          identity: "portable-retention",
+          async inventory() {
+            return [input(version)];
+          },
+          async open() {
+            return new Response(String(version).repeat(4)).body;
+          },
+        },
+        { fileLimit: 12, clock },
+      ];
+      const corpus = portableCorpus(...setup);
+      const reading = portableReading(db, corpus);
+      await initializePortableSchema(db);
+      await corpus.initialize();
+      async function publish(revision) {
+        version = revision;
+        ms += 1000;
+        const id = await corpus.queue(clock());
+        assert.equal(await corpus.tick(clock()), true);
+        assert.equal(await corpus.tick(clock()), true);
+        assert.equal(await corpus.tick(clock()), false);
+        await corpus.publish(clock(), id);
+        return id;
+      }
+      const first = await publish(1);
+      const second = await publish(2);
+      const third = await publish(3);
+      assert.equal((await corpus.storage.status()).recoverableBytes, 8);
+      const pinned = await reading.file(
+        new Request("https://example.test/"),
+        new URLSearchParams({
+          path: "test.txt",
+          mode: "download",
+          snapshot: first,
+        }),
+      );
+      assert.equal((await corpus.storage.status()).protectedBytes, 8);
+      const fourth = await publish(4);
+      assert.equal(await pinned.text(), "1111");
+      assert.equal((await corpus.rows(second))[0].version_no, 2);
+      const secondKey = (await corpus.rows(second))[0].storage_key;
+      assert.equal(await corpus.storage.open(secondKey), null);
+      const history = await reading.file(
+        new Request("https://example.test/"),
+        new URLSearchParams({ path: "test.txt", snapshot: fourth }),
+      );
+      assert.deepEqual(
+        history.history.map(({ version }) => version),
+        [4, 3, 1],
+      );
+      const snapshot = await corpus.run(third);
+      assert.equal(snapshot.stage, "published");
+      const accounting = await corpus.storage.status();
+      assert.equal(accounting.fileBytes, 12);
+      assert.equal(accounting.reservedBytes, 0);
+      assert.equal(accounting.totalPruned.bytes, 4);
+      const restarted = portableCorpus(...setup);
+      await restarted.initialize();
+      assert.equal((await restarted.storage.status()).fileBytes, 12);
+      assert.equal(blobs.data.size, 3);
+    },
+  );
+}
+
+test("abandoned collector fragments and reservations are reclaimable across restarts without freeing unconfirmed deletions", async (t) => {
+  const db = openLocalSqlite();
+  t.after(() => db.close());
+  let ms = start.getTime();
+  const clock = () => new Date(ms);
+  const blobs = fixture();
+  const source = { kind: "directory", identity: "collector-retention" };
+  const options = { fileLimit: 8, clock };
+  const corpus = portableCorpus(db, blobs, source, options);
+  await initializePortableSchema(db);
+  await corpus.initialize();
+  const received = await corpus.collectorBegin([input(1)], clock());
+  const file = received.missing[0].fileId;
+  const data = Buffer.from("part");
+  const hash = createHash("sha256").update(data).digest("hex");
+  assert.deepEqual(
+    await corpus.collectorPart(received.runId, file, 0, hash, data),
+    { nextPart: 1 },
+  );
+  assert.deepEqual(
+    await corpus.collectorPart(received.runId, file, 0, hash, data),
+    { nextPart: 1 },
+  );
+  await corpus.storage.reserve("originals/lost", 4, clock());
+  await blobs.write("originals/lost", new Response("lost").body);
+  assert.equal((await corpus.storage.status()).reservedBytes, 4);
+  ms += 25 * 60 * 60 * 1000;
+  const restarted = portableCorpus(db, blobs, source, options);
+  await restarted.initialize();
+  blobs.allowedToDelete = false;
+  assert.equal(await restarted.tick(clock()), true);
+  assert.equal(
+    (await restarted.run(received.runId)).error_code,
+    "CORPUS_COLLECTOR_EXPIRED",
+  );
+  assert.equal((await restarted.storage.status()).fileBytes, 8);
+  assert.equal(
+    await restarted.storage.pendingAt(),
+    new Date(ms + 60000).toISOString(),
+  );
+  blobs.allowedToDelete = true;
+  ms += 60000;
+  assert.equal(await restarted.tick(clock()), true);
+  assert.equal(await restarted.storage.pendingAt(), null);
+  assert.equal((await restarted.storage.status()).fileBytes, 0);
+  assert.equal(blobs.data.size, 0);
+});
+
+test("retention rejects overcommit, retries after an open stream closes, and upgrades an existing portable ledger", async (t) => {
+  const db = openLocalSqlite();
+  t.after(() => db.close());
+  const blobs = fixture();
+  await initializePortableSchema(db);
+  for (const [key, version] of [
+    ["older", 1],
+    ["latest", 2],
+  ]) {
+    await db.execute(
+      "INSERT INTO cahier_runs(id,stage,created_at) VALUES (?,'published',?)",
+      [key, start.toISOString()],
+    );
+    await db.execute(
+      "INSERT INTO cahier_entries(run_id,file_id,path_hash,path,metadata,fingerprint,version_no,content_hash,storage_key,byte_count) VALUES (?,'file','path','file','{}','fingerprint',?,?,?,4)",
+      [key, version, key, key],
+    );
+    await blobs.write(key, new Response(key.slice(0, 4)).body);
+  }
+  await db.execute(
+    "UPDATE cahier_config SET value='latest' WHERE name IN ('active','head','published')",
+  );
+  const storage = portableRetention(db, blobs, {
+    fileLimit: 8,
+    clock: () => start,
+  });
+  await storage.initialize();
+  assert.equal((await storage.status()).fileBytes, 8);
+  await assert.rejects(
+    () => storage.reserve("too-large", 9, start),
+    /CORPUS_STORAGE_BUDGET_REACHED/,
+  );
+  const pinned = await storage.open("older");
+  await assert.rejects(
+    () => storage.reserve("new", 4, start),
+    /CORPUS_RETENTION_RETRY_REQUIRED/,
+  );
+  await pinned.cancel();
+  assert.equal(await storage.reserve("new", 4, start), 4);
+  assert.equal(await storage.open("older"), null);
+  assert.equal((await storage.status()).fileBytes, 8);
+  await storage.discard("new", start);
+  await storage.cleanup(start);
+  assert.equal(
+    await new Response(
+      await storage.open("latest", { offset: 1, length: 2 }),
+    ).text(),
+    "at",
+  );
+  assert.equal(await storage.reserve("partial", 64, start, false), 4);
+  assert.equal((await storage.status()).reservedBytes, 4);
+  await assert.rejects(
+    () => storage.reserve("overflow", 1, start),
+    /CORPUS_RETENTION_RETRY_REQUIRED/,
+  );
+});

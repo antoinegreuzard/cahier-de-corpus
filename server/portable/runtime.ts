@@ -104,6 +104,14 @@ function sameSecret(a: string, b: string) {
   );
 }
 
+function configuredFileLimit(value?: string) {
+  if (value === undefined) return undefined;
+  const bytes = Number(value);
+  if (!/^\d+$/.test(value) || !Number.isSafeInteger(bytes) || bytes <= 0)
+    throw new Error("CAHIER_CORPUS_STORAGE_LIMIT_INVALID");
+  return bytes;
+}
+
 export type PortableRuntimeOptions = {
   db: SqlDatabase;
   blobs: PortableBlobStore;
@@ -112,6 +120,7 @@ export type PortableRuntimeOptions = {
   readerToken: string;
   publicOrigin: string;
   ingestToken?: string;
+  storageLimit?: string;
   wakeJob?: () => Promise<void>;
   clock?: () => Date;
 };
@@ -125,6 +134,7 @@ export async function createPortableRuntime(options: PortableRuntimeOptions) {
     adminToken,
     readerToken,
     ingestToken,
+    storageLimit,
     wakeJob,
     clock = () => new Date(),
   } = options;
@@ -137,9 +147,12 @@ export async function createPortableRuntime(options: PortableRuntimeOptions) {
   )
     throw new Error("CAHIER_INGEST_TOKEN_REQUIRED");
   await initializePortableSchema(db);
-  const corpus = portableCorpus(db, blobs, source);
+  const corpus = portableCorpus(db, blobs, source, {
+    fileLimit: configuredFileLimit(storageLimit),
+    clock,
+  });
   await corpus.initialize();
-  const reading = portableReading(db, blobs, corpus);
+  const reading = portableReading(db, corpus);
   const auth = createPortableAuth(db, {
     adminToken,
     readerToken,
@@ -188,6 +201,7 @@ export async function createPortableRuntime(options: PortableRuntimeOptions) {
       documents: pending,
       corpusAvailable: true,
       corpusSyncAvailable: !external,
+      corpusStorage: await corpus.storage.status(clock()),
       corpusPending:
         run?.stage === "ready"
           ? {
@@ -452,7 +466,9 @@ export async function createPortableRuntime(options: PortableRuntimeOptions) {
       const { files } = startCollector.parse(
         await requestJson(request, CORPUS_MANIFEST_LIMIT, true),
       );
-      return json(await corpus.collectorBegin(files, clock()));
+      const state = await corpus.collectorBegin(files, clock());
+      if (!state.ready) await wake();
+      return json(state);
     }
     if (
       url.pathname === "/api/corpus-ingest/part" &&
@@ -603,13 +619,25 @@ export async function createPortableRuntime(options: PortableRuntimeOptions) {
       ) {
         const code =
           error instanceof CorpusError ? error.message : "INVALID_REQUEST_BODY";
+        if (code === "CORPUS_RETENTION_RETRY_REQUIRED") {
+          await wake();
+          return Response.json(
+            { error: code },
+            {
+              status: 409,
+              headers: { ...privateHeaders, "Retry-After": "2" },
+            },
+          );
+        }
         const status = code.endsWith("_NOT_FOUND")
           ? 404
           : code === "PREVIEW_TOO_LARGE_DOWNLOAD_ORIGINAL"
             ? 413
-            : code.startsWith("CORPUS_TRANSFER_")
-              ? 409
-              : 400;
+            : code === "CORPUS_STORAGE_BUDGET_REACHED"
+              ? 507
+              : code.startsWith("CORPUS_TRANSFER_")
+                ? 409
+                : 400;
         return json({ error: code }, status);
       }
       console.error(
@@ -622,14 +650,18 @@ export async function createPortableRuntime(options: PortableRuntimeOptions) {
     fetch: fetchRequest,
     async pendingAt() {
       const active = await activeRun();
-      if (!active) return null;
-      if (active.stage === "ready") return active.release_at;
-      if (
-        active.stage === "sealing" ||
-        (!external && ["queued", "staging"].includes(active.stage))
-      )
-        return active.claim_until || clock().toISOString();
-      return null;
+      const now = clock();
+      const maintenance = await corpus.storage.pendingAt(now);
+      const intake =
+        active?.stage === "ready"
+          ? active.release_at
+          : active &&
+              (active.stage === "sealing" ||
+                (!external && ["queued", "staging"].includes(active.stage)))
+            ? active.claim_until || now.toISOString()
+            : null;
+      if (!intake || (maintenance && maintenance < intake)) return maintenance;
+      return intake;
     },
     async tick(now = clock()) {
       if (Number(localParts(now).hour) >= 20) await notes.publish(now, "daily");

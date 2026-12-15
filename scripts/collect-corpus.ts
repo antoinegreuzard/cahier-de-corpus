@@ -144,11 +144,18 @@ export async function collectCorpus(options: {
       await response?.body?.cancel().catch(() => undefined);
       if (response) {
         const status = response.status;
+        const cleaning = status === 409 && response.headers.has("retry-after");
+        if (status === 507)
+          throw new CorpusSourceError("CORPUS_STORAGE_BUDGET_REACHED");
         if (
           attempt === 3 ||
-          !(status === 408 || status === 429 || status >= 500)
+          !(cleaning || status === 408 || status === 429 || status >= 500)
         )
-          throw new CorpusSourceError(`CORPUS_COLLECT_HTTP_${status}`);
+          throw new CorpusSourceError(
+            cleaning
+              ? "CORPUS_RETENTION_RETRY_REQUIRED"
+              : `CORPUS_COLLECT_HTTP_${status}`,
+          );
       }
       const rawRetryAfter = response?.headers.get("retry-after");
       const seconds =

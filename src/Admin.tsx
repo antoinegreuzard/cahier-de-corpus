@@ -195,6 +195,12 @@ function CorpusSyncPanel({
     }
   }
   const job = status?.job;
+  const message =
+    job?.error === "CORPUS_STORAGE_BUDGET_REACHED"
+      ? "Le budget de stockage bloque la réception du lot."
+      : job?.error === "CORPUS_RETENTION_RETRY_REQUIRED"
+        ? "Le nettoyage libère de la place avant la reprise."
+        : job && corpusSyncMessages[job.state];
   return (
     <section className="panel">
       <div className="panel-label">
@@ -204,7 +210,7 @@ function CorpusSyncPanel({
       {status && <p>Source configurée · {corpusSources[status.source]}</p>}
       <p role="status">
         {job
-          ? `${corpusSyncMessages[job.state]} ${date(job.at)} à ${time(job.at)} (Paris).`
+          ? `${message} ${date(job.at)} à ${time(job.at)} (Paris).`
           : status
             ? "Aucune synchronisation enregistrée."
             : loadError

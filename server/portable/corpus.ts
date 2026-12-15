@@ -19,6 +19,7 @@ import type {
   SqlValue,
 } from "../portable-db/database.ts";
 import type { PortableBlobStore } from "./blobs.ts";
+import { portableRetention } from "./retention.ts";
 import {
   lockedSetting,
   setSetting,
@@ -30,6 +31,7 @@ import {
 
 export const collectorPartBytes = 2 * 1024 * 1024;
 const claimMs = 10 * 60 * 1000;
+const collectorIdleMs = 24 * 60 * 60 * 1000;
 const indexLimit = 256 * 1024;
 const nowIso = (date: Date) => date.toISOString();
 const newId = () => randomUUID().replaceAll("-", "");
@@ -115,7 +117,10 @@ export function portableCorpus(
   db: SqlDatabase,
   blobs: PortableBlobStore,
   source: PortableSource,
+  options: { fileLimit?: number; clock?: () => Date } = {},
 ) {
+  const clock = options.clock || (() => new Date());
+  const storage = portableRetention(db, blobs, options);
   const sourceId = sha(JSON.stringify([source.kind, source.identity]));
   const external = !("inventory" in source);
   const fileId = (id: string) =>
@@ -132,10 +137,50 @@ export function portableCorpus(
     );
   }
   async function initialize() {
+    await storage.initialize();
     await db.transaction(async (tx) => {
       const saved = await lockedSetting(tx, "source");
       requireCorpus(!saved || saved === sourceId, "CORPUS_SOURCE_MISMATCH");
       if (!saved) await setSetting(tx, "source", sourceId);
+    });
+    if (external)
+      await db.transaction(async (tx) => {
+        const active = await run(await lockedSetting(tx, "active"), tx);
+        if (
+          active?.stage === "staging" &&
+          !(await setting(tx, "collectorActivity"))
+        )
+          await touchCollector(tx, active.id, new Date(active.created_at));
+      });
+  }
+  async function touchCollector(tx: SqlExecutor, id: string, now: Date) {
+    await setSetting(
+      tx,
+      "collectorActivity",
+      JSON.stringify({
+        id,
+        until: nowIso(new Date(now.getTime() + collectorIdleMs)),
+      }),
+    );
+  }
+  async function expireCollector(now: Date) {
+    const raw = await setting(db, "collectorActivity");
+    if (!raw) return;
+    const expired = JSON.parse(raw) as { id: string; until: string };
+    if (expired.until > nowIso(now)) return;
+    await db.transaction(async (tx) => {
+      const active = await lockedSetting(tx, "active");
+      if (
+        expired.id !== active ||
+        raw !== (await setting(tx, "collectorActivity"))
+      )
+        return;
+      await tx.execute(
+        "UPDATE cahier_runs SET stage='failed',error_code='CORPUS_COLLECTOR_EXPIRED' WHERE id=? AND stage='staging'",
+        [active],
+      );
+      await storage.markDirty(tx);
+      await setSetting(tx, "collectorActivity", "");
     });
   }
   async function queue(now: Date, scheduled = false) {
@@ -289,9 +334,22 @@ export function portableCorpus(
     active: PortableRun,
     entry: PortableEntry,
     body: ReadableStream<Uint8Array>,
+    now: Date,
   ) {
     const key = `originals/${newId()}`;
     const metadata = asRecord(entry);
+    let reserved: number;
+    try {
+      reserved = await storage.reserve(
+        key,
+        metadata.bytes ?? CORPUS_FILE_LIMIT,
+        now,
+        metadata.bytes !== null,
+      );
+    } catch (error) {
+      await body.cancel().catch(() => undefined);
+      throw error;
+    }
     const hash = createHash("sha256");
     const excerpts: Uint8Array[] = [];
     let bytes = 0;
@@ -308,6 +366,7 @@ export function portableCorpus(
             bytes <= (metadata.bytes ?? CORPUS_FILE_LIMIT),
             "FILE_SIZE_MISMATCH",
           );
+          requireCorpus(bytes <= reserved, "CORPUS_STORAGE_BUDGET_REACHED");
           hash.update(chunk);
           transfer.enqueue(chunk);
         },
@@ -325,6 +384,8 @@ export function portableCorpus(
       const linkKind = Number(/\.html?$/i.test(entry.path));
       const links = indexable ? extractLinks(text, linkKind === 1) : [];
       await owned(active, async (tx) => {
+        await storage.complete(tx, key, bytes);
+        if (external) await storage.markDirty(tx);
         const prior = (
           await tx.query<PortableEntry>(
             "SELECT * FROM cahier_entries WHERE run_id=? AND file_id=?",
@@ -390,12 +451,8 @@ export function portableCorpus(
         );
       });
     } catch (error) {
-      // The SQL acknowledgement can be lost after a successful commit.
-      const recorded = await db
-        .query("SELECT run_id FROM cahier_entries WHERE storage_key=?", [key])
-        .catch(() => null);
-      if (recorded && !recorded.length)
-        await blobs.remove(key).catch(() => undefined);
+      // Only a still-reserved key can be reclaimed after an uncertain SQL acknowledgment.
+      await storage.discard(key, now).catch(() => undefined);
       throw error;
     }
   }
@@ -444,13 +501,15 @@ export function portableCorpus(
       await setSetting(tx, "head", active.id);
     });
   }
-  async function tick(now = new Date()) {
+  async function tick(now = clock()) {
     await publish(now);
+    if (external) await expireCollector(now);
+    const cleaning = await storage.cleanup(now);
     const hour = localParts(now);
     if (Number(hour.hour) * 60 + Number(hour.minute) >= 1170)
       await queue(now, true);
     const active = await claim(now);
-    if (!active) return false;
+    if (!active) return cleaning;
     let retrying = false;
     try {
       if (active.stage === "queued" && "inventory" in source) {
@@ -484,18 +543,7 @@ export function portableCorpus(
           "open" in source
             ? await source.open(asRecord(entry))
             : partStream(parts);
-        await recordFile(active, entry, body);
-        for (const part of parts) {
-          const removed = await blobs.remove(part.storage_key).then(
-            () => true,
-            () => false,
-          );
-          if (removed)
-            await db.execute(
-              "DELETE FROM cahier_parts WHERE run_id=? AND file_id=? AND part_no=?",
-              [active.id, entry.file_id, part.part_no],
-            );
-        }
+        await recordFile(active, entry, body, now);
         return true;
       }
       if ("inventory" in source)
@@ -513,6 +561,13 @@ export function portableCorpus(
           ? error.message
           : "CORPUS_SOURCE_SYNC_FAILED";
       retrying = await owned(active, async (tx) => {
+        if (message === "CORPUS_RETENTION_RETRY_REQUIRED") {
+          await tx.execute(
+            "UPDATE cahier_runs SET error_code=?,claim_until=? WHERE id=?",
+            [message, nowIso(new Date(now.getTime() + 2000)), active.id],
+          );
+          return true;
+        }
         const pending = JSON.parse((await setting(tx, "retry")) || "null") as {
           id: string;
           attempts: number;
@@ -544,6 +599,7 @@ export function portableCorpus(
           "UPDATE cahier_runs SET stage='failed',error_code=? WHERE id=?",
           [message, active.id],
         );
+        await storage.markDirty(tx);
         return false;
       }).catch(() => false);
       return false;
@@ -574,11 +630,13 @@ export function portableCorpus(
       ) {
         requireCorpus(previous?.stage !== "sealing", "CORPUS_COLLECTOR_BUSY");
         id = newId();
-        if (previous?.stage === "staging")
+        if (previous?.stage === "staging") {
           await tx.execute(
             "UPDATE cahier_runs SET stage='failed',error_code='SOURCE_CHANGED_REINVENTORY_REQUIRED' WHERE id=?",
             [previous.id],
           );
+          await storage.markDirty(tx);
+        }
         await tx.execute(
           "INSERT INTO cahier_runs(id,base_id,stage,created_at) VALUES (?,?,?,?)",
           [id, (await setting(tx, "head")) || null, "queued", nowIso(now)],
@@ -597,6 +655,7 @@ export function portableCorpus(
         current.stage,
       );
       if (complete) return { runId: id, missing: [], ready: true };
+      await touchCollector(tx, id, now);
       const counts = await tx.query<{ file_id: string; count: number }>(
         "SELECT file_id,COUNT(*) count FROM cahier_parts WHERE run_id=? GROUP BY file_id",
         [id],
@@ -633,71 +692,74 @@ export function portableCorpus(
       "CORPUS_PART_INVALID",
     );
     const storageKey = `collector/${newId()}`;
-    // Validate the active run before accepting any bytes.
-    requireCorpus(
-      (await setting(db, "active")) === runId &&
-        (await run(runId))?.stage === "staging",
-      "CORPUS_TRANSFER_REPLACED",
-    );
-    await blobs.write(
-      storageKey,
-      new Response(data.slice()).body!,
-      data.length,
-    );
-    try {
-      const outcome = await db.transaction(async (tx) => {
-        requireCorpus(
-          (await lockedSetting(tx, "active")) === runId &&
-            (await run(runId, tx))?.stage === "staging",
-          "CORPUS_TRANSFER_REPLACED",
-        );
-        const entry = (
-          await tx.query<PortableEntry>(
-            "SELECT * FROM cahier_entries WHERE run_id=? AND file_id=?",
-            [runId, file],
-          )
-        )[0];
-        requireCorpus(
-          entry && !entry.content_hash,
-          "CORPUS_FILE_NOT_IN_MANIFEST",
-        );
-        const total = asRecord(entry).bytes!;
-        const expected = Math.min(
-          collectorPartBytes,
-          total - number * collectorPartBytes,
-        );
-        requireCorpus(
-          expected > 0 && data.length === expected,
-          "FILE_SIZE_MISMATCH",
-        );
-        const parts = await tx.query<Part>(
-          "SELECT * FROM cahier_parts WHERE run_id=? AND file_id=? ORDER BY part_no",
+    const now = clock();
+    const validate = async (tx: SqlExecutor) => {
+      requireCorpus(
+        (await lockedSetting(tx, "active")) === runId &&
+          (await run(runId, tx))?.stage === "staging",
+        "CORPUS_TRANSFER_REPLACED",
+      );
+      const entry = (
+        await tx.query<PortableEntry>(
+          "SELECT * FROM cahier_entries WHERE run_id=? AND file_id=?",
           [runId, file],
+        )
+      )[0];
+      requireCorpus(
+        entry && !entry.content_hash,
+        "CORPUS_FILE_NOT_IN_MANIFEST",
+      );
+      const total = asRecord(entry).bytes!;
+      const expected = Math.min(
+        collectorPartBytes,
+        total - number * collectorPartBytes,
+      );
+      requireCorpus(
+        expected > 0 && data.length === expected,
+        "FILE_SIZE_MISMATCH",
+      );
+      const parts = await tx.query<Part>(
+        "SELECT * FROM cahier_parts WHERE run_id=? AND file_id=? ORDER BY part_no",
+        [runId, file],
+      );
+      if (number < parts.length) {
+        requireCorpus(
+          parts[number].content_hash === digest,
+          "CORPUS_PART_CONFLICT",
         );
-        if (number < parts.length) {
-          requireCorpus(
-            parts[number].content_hash === digest,
-            "CORPUS_PART_CONFLICT",
-          );
-          return { nextPart: parts.length, reused: true };
-        }
-        requireCorpus(number === parts.length, "CORPUS_PART_OUT_OF_ORDER");
+        return parts.length;
+      }
+      requireCorpus(number === parts.length, "CORPUS_PART_OUT_OF_ORDER");
+      return null;
+    };
+    const replay = await db.transaction(async (tx) => {
+      const nextPart = await validate(tx);
+      await touchCollector(tx, runId, now);
+      return nextPart;
+    });
+    if (replay !== null) return { nextPart: replay };
+    await storage.reserve(storageKey, data.length, now);
+    try {
+      await blobs.write(
+        storageKey,
+        new Response(data.slice()).body!,
+        data.length,
+      );
+      const outcome = await db.transaction(async (tx) => {
+        const existing = await validate(tx);
+        if (existing !== null) return { nextPart: existing, reused: true };
+        await storage.complete(tx, storageKey, data.length);
         await tx.execute(
           "INSERT INTO cahier_parts(run_id,file_id,part_no,content_hash,storage_key,byte_count) VALUES (?,?,?,?,?,?)",
           [runId, file, number, digest, storageKey, data.length],
         );
         return { nextPart: number + 1, reused: false };
       });
-      if (outcome.reused) await blobs.remove(storageKey).catch(() => undefined);
+      if (outcome.reused)
+        await storage.discard(storageKey, now).catch(() => undefined);
       return { nextPart: outcome.nextPart };
     } catch (error) {
-      const attached = await db
-        .query("SELECT run_id FROM cahier_parts WHERE storage_key=?", [
-          storageKey,
-        ])
-        .catch(() => null);
-      if (attached && !attached.length)
-        await blobs.remove(storageKey).catch(() => undefined);
+      await storage.discard(storageKey, now).catch(() => undefined);
       throw error;
     }
   }
@@ -734,11 +796,13 @@ export function portableCorpus(
       await tx.execute("UPDATE cahier_runs SET stage='sealing' WHERE id=?", [
         runId,
       ]);
+      await setSetting(tx, "collectorActivity", "");
     });
     return { runId, queued: true };
   }
   return {
     initialize,
+    storage,
     queue,
     run,
     rows,

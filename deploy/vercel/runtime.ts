@@ -40,6 +40,7 @@ async function openRuntime() {
       readerToken,
       publicOrigin,
       ingestToken: process.env.CAHIER_INGEST_TOKEN,
+      storageLimit: process.env.CAHIER_CORPUS_STORAGE_LIMIT,
       wakeJob: async () => {
         await start(corpusWorkflow, [null]);
       },

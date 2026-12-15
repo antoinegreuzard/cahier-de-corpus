@@ -20,6 +20,7 @@ type Environment = RemoteCorpusSourceEnv &
     CAHIER_ARCHIVE: DurableObjectNamespace<CahierCorpus>;
     CAHIER_ORIGINALS: R2Bucket;
     CAHIER_INGEST_TOKEN?: string;
+    CAHIER_CORPUS_STORAGE_LIMIT?: string;
     CORPUS_SOURCE_ID?: string;
     PUBLIC_APP_ORIGIN: string;
   };
@@ -114,6 +115,41 @@ function unavailable() {
   );
 }
 
+function closeAfterBody(response: Response, close: () => Promise<void>) {
+  const reader = response.body!.getReader();
+  let closed: Promise<void> | undefined;
+  const finish = () => {
+    if (!closed) {
+      reader.releaseLock();
+      closed = close().catch(() => undefined);
+    }
+    return closed;
+  };
+  const body = new ReadableStream<Uint8Array>({
+    async pull(controller) {
+      try {
+        const { done, value } = await reader.read();
+        if (!done) {
+          controller.enqueue(value);
+          return;
+        }
+        controller.close();
+      } catch (error) {
+        controller.error(error);
+      }
+      await finish();
+    },
+    async cancel(reason) {
+      try {
+        await reader.cancel(reason);
+      } finally {
+        await finish();
+      }
+    },
+  });
+  return new Response(body, response);
+}
+
 export class CahierCorpus extends DurableObject<Environment> {
   private localRuntime: Promise<Runtime> | undefined;
 
@@ -132,11 +168,15 @@ export class CahierCorpus extends DurableObject<Environment> {
       readerToken,
       publicOrigin: this.env.PUBLIC_APP_ORIGIN,
       ingestToken: this.env.CAHIER_INGEST_TOKEN,
+      storageLimit: this.env.CAHIER_CORPUS_STORAGE_LIMIT,
       wakeJob: () => this.wake(),
     });
   }
 
-  private async withRuntime<T>(run: (runtime: Runtime) => Promise<T>) {
+  private async withRuntime<T>(
+    run: (runtime: Runtime) => Promise<T>,
+    keepDownloadConnection = false,
+  ) {
     const engine = this.env.CAHIER_DATABASE_ENGINE || "sqlite";
     if (engine === "sqlite") {
       this.localRuntime ??= this.runtime(
@@ -154,10 +194,17 @@ export class CahierCorpus extends DurableObject<Environment> {
       engine === "postgres"
         ? openPostgresDatabase(url)
         : openMariaDbDatabase(url, { textProtocol: true });
+    let download = false;
     try {
-      return await run(await this.runtime(db));
+      const result = await run(await this.runtime(db));
+      if (keepDownloadConnection && result instanceof Response && result.body) {
+        const response = closeAfterBody(result, () => db.close());
+        download = true;
+        return response as T;
+      }
+      return result;
     } finally {
-      await db.close();
+      if (!download) await db.close();
     }
   }
 
@@ -186,7 +233,10 @@ export class CahierCorpus extends DurableObject<Environment> {
 
   async fetch(request: Request) {
     try {
-      return await this.withRuntime((runtime) => runtime.fetch(request));
+      return await this.withRuntime(
+        (runtime) => runtime.fetch(request),
+        new URL(request.url).pathname === "/api/corpus/file",
+      );
     } catch {
       return unavailable();
     }

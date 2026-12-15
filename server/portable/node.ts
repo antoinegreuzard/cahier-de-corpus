@@ -96,6 +96,7 @@ export async function startPortableNode(options: {
     adminToken,
     readerToken,
     publicOrigin,
+    storageLimit: env.CAHIER_CORPUS_STORAGE_LIMIT,
     wakeJob: async () => tick(),
   }).catch(async (error: unknown) => {
     await db.close();
