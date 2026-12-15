@@ -46,7 +46,10 @@ test("the portable reader protects and navigates versioned originals, archives a
   const records = new Map(
     [
       [note, noteText],
-      [nextNote, "[Récit](récit-2.md#récit)"],
+      [
+        nextNote,
+        `[Récit](#/corpus?${new URLSearchParams({ path: note, fragment: "récit" })})`,
+      ],
       [atlas, atlasText],
       [`${folder}image.png`, image],
       [`${folder}rapport.docx`, sampleWord],
@@ -69,7 +72,12 @@ test("the portable reader protects and navigates versioned originals, archives a
         `${folder}autre-${n}.zip`,
         zipFiles([[`autre-${n}.txt`, "Archives fictives"]]),
       ]),
-      ["ancien.md", "Ancienne note"],
+      [
+        "ancien.md",
+        Array.from({ length: 257 }, (_, i) => `[Note ${i}](note-${i}.md)`).join(
+          "\n",
+        ),
+      ],
     ].map(([path, value]) => [
       path,
       { revision: "1", body: Buffer.from(value) },
@@ -161,6 +169,10 @@ test("the portable reader protects and navigates versioned originals, archives a
         assert.equal(related.partial, partial);
         assert.equal(related.index.partial, 1);
       }
+      const links = await json(get("/api/corpus/relations?path=ancien.md"));
+      assert.equal(links.outgoing.length, 256);
+      assert.equal(links.partial, true);
+      assert.deepEqual(links.coverage.outgoing, ["link-limit"]);
     },
   );
 
@@ -368,6 +380,17 @@ test("the portable reader protects and navigates versioned originals, archives a
         related.incoming.map(({ path }) => path).sort(),
         [atlas, nextNote].sort(),
       );
+      const legacy = await json(
+        get(`/api/corpus/relations?${new URLSearchParams({ path: nextNote })}`),
+      );
+      assert.deepEqual(
+        legacy.outgoing.map(({ path, fragment, state }) => ({
+          path,
+          fragment,
+          state,
+        })),
+        [{ path: note, fragment: "récit", state: "available" }],
+      );
       const binary = await json(
         get(
           `/api/corpus/relations?${new URLSearchParams({ path: `${folder}brut.bin` })}`,
@@ -382,9 +405,27 @@ test("the portable reader protects and navigates versioned originals, archives a
       assert.equal(partial.partial, true);
 
       now = new Date("2030-07-02T18:12:00Z");
+      const previousDocument = {
+        path: "ancien.md",
+        snapshot: first,
+        fragment: anchor,
+      };
+      const previousMember = {
+        path: zip,
+        snapshot: first,
+        member: "preuve.txt",
+        fragment: anchor,
+      };
       records.set(note, {
         revision: "2",
-        body: Buffer.from("# Nouvelle version"),
+        body: Buffer.from(
+          [
+            "# Nouvelle version",
+            `[Note](/corpus?${new URLSearchParams(previousDocument)})`,
+            `[Archive](/#/corpus?${new URLSearchParams(previousMember)})`,
+            "[Indisponible](/corpus?path=missing.md&snapshot=inexistant)",
+          ].join("\n"),
+        ),
       });
       records.delete("ancien.md");
       records.set("nouveau.md", {
@@ -420,6 +461,28 @@ test("the portable reader protects and navigates versioned originals, archives a
         snapshot: first,
         fragment: anchor,
       });
+      const currentRelations = await json(
+        get(`/api/corpus/relations?${new URLSearchParams({ path: note })}`),
+      );
+      for (const target of [previousDocument, previousMember]) {
+        const link = currentRelations.outgoing.find(
+          ({ path }) => path === target.path,
+        );
+        assert.equal(link.state, "available");
+        assert.deepEqual(
+          Object.fromEntries(new URL(link.href, readerOrigin).searchParams),
+          target,
+        );
+      }
+      assert.equal(
+        currentRelations.outgoing.find(({ path }) => path === "missing.md")
+          .state,
+        "missing",
+      );
+      const currentArchiveRelations = await json(
+        get(`/api/corpus/relations?${new URLSearchParams({ path: zip })}`),
+      );
+      assert.deepEqual(currentArchiveRelations.incoming, []);
       const journal = await json(get("/api/publication-catalog"));
       assert.deepEqual(
         journal.items.map(({ id }) => id),
@@ -473,4 +536,19 @@ test("the portable reader protects and navigates versioned originals, archives a
     ),
   );
   assert.equal(historical.index.partial, 1);
+
+  const { changes } = await db.execute(
+    `DELETE FROM cahier_corpus_objects WHERE storage_key=(
+      SELECT storage_key FROM cahier_entries WHERE run_id=? AND path=?
+    )`,
+    [first, "ancien.md"],
+  );
+  assert.equal(changes, 1);
+  const links = await json(
+    get(`/api/corpus/relations?${new URLSearchParams({ path: note })}`),
+  );
+  assert.equal(
+    links.outgoing.find(({ path }) => path === "ancien.md").state,
+    "pruned",
+  );
 });

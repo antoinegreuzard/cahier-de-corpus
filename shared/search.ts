@@ -94,7 +94,11 @@ export type Relations = {
       | "unsupported-format"
     )[];
     incoming: (
-      "processing" | "corpus-partial" | "mentions-limit" | "different-snapshot"
+      | "processing"
+      | "corpus-partial"
+      | "mentions-limit"
+      | "scan-limit"
+      | "different-snapshot"
     )[];
     index: IndexStatus;
   };

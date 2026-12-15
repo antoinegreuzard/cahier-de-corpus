@@ -1,4 +1,4 @@
-import { corpusUrl, resolveCorpusLink } from "../../shared/corpus.ts";
+import { corpusUrl } from "../../shared/corpus.ts";
 import {
   DOCX_PREVIEW_BYTES,
   TEXT_PREVIEW_BYTES,
@@ -10,6 +10,7 @@ import {
   folderOf,
   searchOptions,
   type IndexStatus,
+  type Relations,
 } from "../../shared/search.ts";
 import type {
   CatalogDocument,
@@ -29,6 +30,7 @@ import {
   compareCatalogDocuments,
   documentCategory,
 } from "../document-catalog.ts";
+import { DOCUMENT_LINK_LIMIT, resolveDocumentLink } from "../document-links.ts";
 import { docxPreview, textPreview } from "../file-preview.ts";
 import type { SqlDatabase } from "../portable-db/database.ts";
 import { localDate } from "../schedule.ts";
@@ -57,6 +59,7 @@ const integer = (
 };
 const sequence = (a: string, b: string) =>
   a.localeCompare(b, "fr", { numeric: true });
+const filenameOf = (path: string) => path.slice(path.lastIndexOf("/") + 1);
 const withAttachment = (filename: string) =>
   `attachment; filename*=UTF-8''${encodeURIComponent(filename).replace(/['()]/g, (c) => `%${c.charCodeAt(0).toString(16)}`)}`;
 const indexablePatterns = PORTABLE_INDEX_EXTENSIONS.map(
@@ -166,7 +169,10 @@ export function portableReading(
     const category = query.get("category");
     const files = within.filter(
       (entry) =>
-        (!category || documentCategory(entry.path) === category) &&
+        (!category ||
+          documentCategory(
+            documentMode ? filenameOf(entry.path) : entry.path,
+          ) === category) &&
         (!options.format || fileFormat(entry.path) === options.format) &&
         (q
           ? content
@@ -214,7 +220,7 @@ export function portableReading(
     run: PortableRun,
     snippet?: string,
   ): CatalogDocument {
-    const filename = file.path.split("/").at(-1)!;
+    const filename = filenameOf(file.path);
     return {
       id: sha(`library/${file.libraryId}`).slice(0, 24),
       filename,
@@ -309,12 +315,18 @@ export function portableReading(
   }
   async function inspectArchive(
     row: PortableEntry,
-    ...args: Parameters<typeof inspectCorpusZip>
+    member?: string,
+    limit?: number,
   ) {
     const release = await corpus.storage.pin(row.storage_key!);
     requireCorpus(release, "ARCHIVE_UNAVAILABLE");
     try {
-      return await inspectCorpusZip(...args);
+      return await inspectCorpusZip(
+        { blobs: snapshotBlobs([row]) },
+        { bytes: Number(row.byte_count), sha256: row.content_hash! },
+        member,
+        limit,
+      );
     } finally {
       await release();
     }
@@ -343,14 +355,11 @@ export function portableReading(
       entries,
       member,
       access,
-      archive: { ...file, snapshot: run.id },
     };
   }
   async function info(context: Awaited<ReturnType<typeof fileContext>>) {
-    const { file, path, run, row, entries, member, access, archive } = context;
-    const members = member
-      ? (await inspectArchive(row, access, archive)).members
-      : undefined;
+    const { file, path, run, row, entries, member } = context;
+    const members = member ? (await inspectArchive(row)).members : undefined;
     const item = member
       ? members!.find((item) => item.path === member)
       : undefined;
@@ -390,14 +399,14 @@ export function portableReading(
   }
   async function file(request: Request, query: URLSearchParams) {
     const context = await fileContext(query);
-    const { path, file, member, run, row, access, archive } = context;
+    const { path, file, member, run, row, access } = context;
     const target = member || path;
     const mime = corpusMime(target);
     const mode = query.get("mode") || "info";
     if (mode === "info") return info(context);
     if (mode === "members" || member)
       requireCorpus(corpusMime(path) === "application/zip", "NOT_ARCHIVE");
-    if (mode === "members") return inspectArchive(row, access, archive);
+    if (mode === "members") return inspectArchive(row);
     if (
       mode === "html" &&
       (request.headers.get("sec-fetch-dest") !== "iframe" ||
@@ -434,7 +443,7 @@ export function portableReading(
           "Ce DOCX dépasse la limite d’aperçu. Téléchargez l’original pour le consulter.",
       };
     const content = member
-      ? (await inspectArchive(row, access, archive, member, limit)).content
+      ? (await inspectArchive(row, member, limit)).content
       : undefined;
     if (member) requireCorpus(content, "ARCHIVE_MEMBER_NOT_FOUND");
     if (["text", "html", "preview"].includes(mode)) {
@@ -460,9 +469,7 @@ export function portableReading(
         access,
         member
           ? async (resource) => {
-              const bytes = (
-                await inspectArchive(row, access, archive, resource)
-              ).content;
+              const { content: bytes } = await inspectArchive(row, resource);
               return bytes ? { bytes, mime: corpusMime(resource) } : null;
             }
           : undefined,
@@ -511,7 +518,7 @@ export function portableReading(
     });
   }
   async function locate(query: URLSearchParams) {
-    const { run, entries } = await snapshot(query.get("snapshot"));
+    const { entries } = await snapshot(query.get("snapshot"));
     const path = query.get("path") || "";
     const folder = folderOf(path);
     const offset = integer(query, "offset", 0, 20000);
@@ -522,13 +529,9 @@ export function portableReading(
     const name = path.slice(folder.length);
     const matches = [];
     let unreadable = 0;
-    const access = { blobs: snapshotBlobs(entries) };
     for (const archive of archives.slice(offset, offset + 5)) {
       try {
-        const { members } = await inspectArchive(archive, access, {
-          ...portableFile(archive),
-          snapshot: run?.id,
-        });
+        const { members } = await inspectArchive(archive);
         if (members.some(({ path }) => path === name))
           matches.push({ archivePath: archive.path, member: name });
       } catch {
@@ -541,7 +544,9 @@ export function portableReading(
       nextOffset: offset + 5 < archives.length ? offset + 5 : null,
     };
   }
-  async function relations(query: URLSearchParams) {
+  async function relations(
+    query: URLSearchParams,
+  ): Promise<Relations & { index: IndexStatus }> {
     const { run, path, file, entries } = await fileContext(query);
     const [indexed, references, backlinks] = await Promise.all([
       db.query("SELECT content_hash FROM cahier_search WHERE content_hash=?", [
@@ -559,32 +564,89 @@ export function portableReading(
       ),
     ]);
     const targets = new Set(entries.map((entry) => entry.path));
-    const outgoing = references.flatMap(({ href: link }) => {
-      const ref = resolveCorpusLink(path, link);
-      return ref
-        ? [
-            {
-              ...ref,
-              href:
-                corpusUrl(ref.path, run.id) +
-                (ref.fragment
-                  ? `&fragment=${encodeURIComponent(ref.fragment)}`
-                  : ""),
-              state: targets.has(ref.path) ? "available" : "missing",
-            },
-          ]
-        : [];
+    const resolved = references.flatMap(({ href }) => {
+      const ref = resolveDocumentLink(path, href);
+      return ref ? [ref] : [];
+    });
+    const historical = resolved.flatMap(({ path, snapshot }) =>
+      snapshot && snapshot !== run.id ? [[snapshot, sha(path)]] : [],
+    );
+    const historicalTargets = new Map<
+      string,
+      Relations["outgoing"][number]["state"]
+    >();
+    // Two bindings per reference. Stay under the Worker SQLite limit.
+    for (let offset = 0; offset < historical.length; offset += 40) {
+      const batch = historical.slice(offset, offset + 40);
+      const rows = await db.query<{
+        run_id: string;
+        path_hash: string;
+        storage_key: string | null;
+        object_state: string | null;
+      }>(
+        `SELECT e.run_id,e.path_hash,e.storage_key,o.state AS object_state
+         FROM cahier_entries e JOIN cahier_runs r ON r.id=e.run_id
+         LEFT JOIN cahier_corpus_objects o ON o.storage_key=e.storage_key
+         WHERE r.stage='published' AND (${batch.map(() => "(e.run_id=? AND e.path_hash=?)").join(" OR ")})`,
+        batch.flat(),
+      );
+      for (const { run_id, path_hash, storage_key, object_state } of rows)
+        historicalTargets.set(
+          JSON.stringify([run_id, path_hash]),
+          object_state === "ready"
+            ? "available"
+            : storage_key && !object_state
+              ? "pruned"
+              : "unavailable",
+        );
+    }
+    const outgoing: Relations["outgoing"] = resolved.map((ref) => {
+      const targetSnapshot = ref.snapshot || run.id;
+      const state =
+        targetSnapshot === run.id
+          ? targets.has(ref.path)
+            ? "available"
+            : "missing"
+          : (historicalTargets.get(
+              JSON.stringify([targetSnapshot, sha(ref.path)]),
+            ) ?? "missing");
+      return {
+        ...ref,
+        href:
+          corpusUrl(ref.path, targetSnapshot) +
+          (ref.member ? `&member=${encodeURIComponent(ref.member)}` : "") +
+          (ref.fragment ? `&fragment=${encodeURIComponent(ref.fragment)}` : ""),
+        state,
+      };
     });
     const incoming = [
       ...new Set(
         backlinks
-          .filter(
-            (entry) => resolveCorpusLink(entry.path, entry.href)?.path === path,
-          )
+          .filter((entry) => {
+            const ref = resolveDocumentLink(entry.path, entry.href);
+            return (
+              ref?.path === path && (!ref.snapshot || ref.snapshot === run.id)
+            );
+          })
           .map(({ path }) => path),
       ),
     ];
     const analyzed = indexed.length > 0 && indexablePath(path);
+    const textLimited = analyzed && file.bytes > PORTABLE_INDEX_LIMIT;
+    const linkLimited = analyzed && references.length >= DOCUMENT_LINK_LIMIT;
+    const coverage: NonNullable<Relations["coverage"]> = {
+      outgoing: [],
+      incoming: [],
+      index: await indexStatus(run.id),
+    };
+    if (!analyzed)
+      coverage.outgoing.push(
+        indexablePath(path) ? "not-analyzed" : "unsupported-format",
+      );
+    if (textLimited) coverage.outgoing.push("text-limit");
+    if (linkLimited) coverage.outgoing.push("link-limit");
+    if (incoming.length > 100) coverage.incoming.push("mentions-limit");
+    if (backlinks.length > 5000) coverage.incoming.push("scan-limit");
     return {
       snapshot: run.id,
       outgoing,
@@ -592,9 +654,10 @@ export function portableReading(
         .slice(0, 100)
         .map((path) => ({ path, href: corpusUrl(path, run.id) })),
       analyzed,
-      partial: analyzed && file.bytes > PORTABLE_INDEX_LIMIT,
-      incomingPartial: incoming.length > 100 || backlinks.length > 5000,
-      index: await indexStatus(run.id),
+      partial: textLimited || linkLimited,
+      incomingPartial: coverage.incoming.length > 0,
+      index: coverage.index,
+      coverage,
     };
   }
   async function publication(run: PortableRun) {

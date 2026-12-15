@@ -1,12 +1,39 @@
 import { fromMarkdown } from "mdast-util-from-markdown";
 import { parseFragment, type DefaultTreeAdapterMap } from "parse5";
+import { resolveCorpusLink } from "../shared/corpus.ts";
 import { applicationHref } from "../shared/navigation.ts";
+
+export const DOCUMENT_LINK_LIMIT = 256;
+
+export function resolveDocumentLink(
+  base: string,
+  href: string,
+): {
+  path: string;
+  fragment: string;
+  snapshot?: string;
+  member?: string;
+} | null {
+  const app = applicationHref(href);
+  if (!app) return resolveCorpusLink(base, href);
+  const url = new URL(app, "https://local.invalid");
+  const path = url.searchParams.get("path");
+  return url.pathname === "/corpus" && path
+    ? {
+        path,
+        fragment: url.searchParams.get("fragment") || "",
+        snapshot: url.searchParams.get("snapshot") || undefined,
+        member: url.searchParams.get("member") || undefined,
+      }
+    : null;
+}
+
 // Parse links without executing HTML or document instructions. Parsing input is
 // bounded by the index's per-file byte cap; keep at most 256 distinct references.
 export function extractLinks(body: string, isHtml = false) {
   const links = new Set<string>();
   const add = (href: string) => {
-    if (href.length > 2000 || links.size >= 256) return;
+    if (href.length > 2000 || links.size >= DOCUMENT_LINK_LIMIT) return;
     if (
       applicationHref(href) ||
       (!href.startsWith("#") && !/^(?:[a-z][a-z\d+.-]*:|\/\/)/i.test(href))

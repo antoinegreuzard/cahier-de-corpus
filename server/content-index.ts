@@ -2,14 +2,18 @@ import type { Store } from "./archive.ts";
 import type { CorpusAccess } from "./corpus-blobs.ts";
 import { blobKey } from "./corpus-blobs.ts";
 import { boundedBody } from "./corpus-reader.ts";
-import { corpusUrl, resolveCorpusLink } from "../shared/corpus.ts";
-import { applicationHref } from "../shared/navigation.ts";
+import { corpusUrl } from "../shared/corpus.ts";
 import {
   type ContentResults,
   type IndexStatus,
   type Relations,
 } from "../shared/search.ts";
 import { CORPUS_DATABASE_BUDGET } from "./corpus-retention.ts";
+import {
+  DOCUMENT_LINK_LIMIT,
+  extractLinks,
+  resolveDocumentLink,
+} from "./document-links.ts";
 
 export const INDEX_LIMITS = {
   fileBytes: 256 * 1024,
@@ -39,7 +43,6 @@ type Indexed = {
   links: string;
 };
 export { extractLinks } from "./document-links.ts";
-import { extractLinks } from "./document-links.ts";
 export function contentIndex(
   store: Store,
   access: CorpusAccess,
@@ -258,7 +261,9 @@ export function contentIndex(
         const body = (await boundedBody(object.body, length)).toString("utf8");
         // A concurrent publication cannot expose new content through an older snapshot.
         const links = extractLinks(body, html(file.path));
-        const partial = Number(length < file.bytes || links.length >= 256);
+        const partial = Number(
+          length < file.bytes || links.length >= DOCUMENT_LINK_LIMIT,
+        );
         db.transaction(() => {
           db.prepare(
             "INSERT INTO reading_content(sha,kind,bytes,partial,links) VALUES(?,?,?,?,?)",
@@ -382,32 +387,9 @@ export function contentIndex(
       row =
         file &&
         relationCache.rows.get(file.sha256 + ":" + Number(html(file.path)));
-    const resolve = (
-      base: string,
-      href: string,
-    ): {
-      path: string;
-      fragment: string;
-      snapshot?: string;
-      member?: string;
-    } | null => {
-      const app = applicationHref(href);
-      if (app) {
-        const u = new URL(app, "https://local.invalid");
-        return u.pathname === "/corpus" && u.searchParams.get("path")
-          ? {
-              path: u.searchParams.get("path")!,
-              fragment: u.searchParams.get("fragment") || "",
-              snapshot: u.searchParams.get("snapshot") || undefined,
-              member: u.searchParams.get("member") || undefined,
-            }
-          : null;
-      }
-      return resolveCorpusLink(base, href);
-    };
     const outgoing: Relations["outgoing"] = [];
     for (const href of row?.links || []) {
-      const target = resolve(path, href);
+      const target = resolveDocumentLink(path, href);
       if (
         !target ||
         (target.path === path &&
@@ -480,7 +462,7 @@ export function contentIndex(
         relationCache.rows
           .get(source.sha256 + ":" + Number(html(source.path)))
           ?.links.some((h) => {
-            const ref = resolve(source.path, h);
+            const ref = resolveDocumentLink(source.path, h);
             return (
               ref?.path === path &&
               (!ref.snapshot || ref.snapshot === index.snapshot)
@@ -504,7 +486,8 @@ export function contentIndex(
       );
     else if (row.partial) {
       if (file && row.bytes < file.bytes) coverage.outgoing.push("text-limit");
-      if (row.links.length >= 256) coverage.outgoing.push("link-limit");
+      if (row.links.length >= DOCUMENT_LINK_LIMIT)
+        coverage.outgoing.push("link-limit");
       if (!coverage.outgoing.length) coverage.outgoing.push("legacy-partial");
     }
     if (state.snapshot !== index.snapshot)

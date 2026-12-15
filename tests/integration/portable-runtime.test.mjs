@@ -175,6 +175,8 @@ for (const [engine, url] of [
         await db.close();
         await rm(root, { force: true, recursive: true });
       });
+      let sourceFile = fixture;
+      let sourceBytes = bytes;
       const setup = {
         db,
         blobs: privateFileBlobs(join(root, "blobs")),
@@ -186,10 +188,10 @@ for (const [engine, url] of [
           kind: "google-drive",
           identity: `test-runtime-${engine}`,
           async inventory() {
-            return [fixture];
+            return [sourceFile];
           },
           async open() {
-            return new Response(bytes).body;
+            return new Response(sourceBytes).body;
           },
         },
       };
@@ -288,6 +290,47 @@ for (const [engine, url] of [
         headers: { cookie: viewer },
       });
       assert.equal((await replay.json()).snapshot, snapshot);
+
+      const historicalTarget = new URLSearchParams({
+        path: fixture.path,
+        snapshot,
+        fragment: "édition",
+      });
+      sourceFile = { ...fixture, revision: "v2" };
+      sourceBytes = Buffer.from(
+        `[Ancienne édition](/corpus?${historicalTarget})`,
+      );
+      const changed = await read(restarted, "/api/admin/corpus-sync", {
+        method: "POST",
+        headers: { cookie: admin, origin },
+      });
+      assert.equal(changed.status, 202);
+      await finish(restarted);
+      const relationQuery = new URLSearchParams({ path: fixture.path });
+      const relations = await read(
+        restarted,
+        `/api/corpus/relations?${relationQuery}`,
+        { headers: { cookie: viewer } },
+      );
+      assert.equal(relations.status, 200);
+      const current = await relations.json();
+      assert.notEqual(current.snapshot, snapshot);
+      assert.deepEqual(
+        current.outgoing.map(({ path, snapshot, fragment, state }) => ({
+          path,
+          snapshot,
+          fragment,
+          state,
+        })),
+        [
+          {
+            path: fixture.path,
+            snapshot,
+            fragment: "édition",
+            state: "available",
+          },
+        ],
+      );
     },
   );
   test(
@@ -464,6 +507,7 @@ test("the authorized collector resumes identical chunks and publishes exact orig
 });
 
 test("the portable API preserves administration, private pages and manual notes workflows", async (t) => {
+  const catalogFile = { ...fixture, path: "dossier/rapports/récit.md" };
   const root = await mkdtemp(join(tmpdir(), "cahier-portable-admin-"));
   const db = openLocalSqlite(join(root, "runtime.sqlite"));
   t.after(async () => {
@@ -485,7 +529,7 @@ test("the portable API preserves administration, private pages and manual notes 
       kind: "directory",
       identity: "portable-ui-test",
       async inventory() {
-        return [fixture];
+        return [catalogFile];
       },
       async open() {
         return new Response(bytes).body;
@@ -675,7 +719,7 @@ test("the portable API preserves administration, private pages and manual notes 
   assert.equal(summary.corpusFiles, 1);
   for (const [offset, expected] of [
     archivedPaths[0],
-    fixture.path,
+    catalogFile.path,
     archivedPaths[1],
   ].entries()) {
     const page = await documentPage(`limit=1&offset=${offset}`);
@@ -689,8 +733,18 @@ test("the portable API preserves administration, private pages and manual notes 
   assert.equal(corpusPage.total, 2);
   assert.deepEqual(
     corpusPage.documents.map(({ path }) => path),
-    [fixture.path],
+    [catalogFile.path],
   );
+  assert.equal(corpusPage.documents[0].category, "sources");
+  const categorized = await documentPage("folder=dossier%2F&category=sources");
+  assert.deepEqual(
+    categorized.documents.map(({ path }) => path),
+    [catalogFile.path],
+  );
+  const otherCategory = await documentPage(
+    "folder=dossier%2F&category=resultats",
+  );
+  assert.equal(otherCategory.total, 0);
   assert.ok(corpusPage.folders.includes("notes/"));
   assert.ok(corpusPage.formats.includes("txt"));
   const notePage = await documentPage("format=md&limit=1&offset=1");
@@ -700,7 +754,10 @@ test("the portable API preserves administration, private pages and manual notes 
     [note.sourceKey],
   );
   for (const sort of ["size", "recent"]) {
-    for (const [offset, expected] of [note.sourceKey, fixture.path].entries()) {
+    for (const [offset, expected] of [
+      note.sourceKey,
+      catalogFile.path,
+    ].entries()) {
       const page = await documentPage(
         `format=md&sort=${sort}&limit=1&offset=${offset}`,
       );

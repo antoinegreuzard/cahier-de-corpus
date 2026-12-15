@@ -7,6 +7,7 @@ import { portableCorpus } from "../../server/portable/corpus.ts";
 import { portableReading } from "../../server/portable/reading.ts";
 import { portableRetention } from "../../server/portable/retention.ts";
 import { initializePortableSchema } from "../../server/portable/schema.ts";
+import { zipEntries } from "../helpers/library-bundle.mjs";
 
 const start = new Date("2030-07-01T10:00:00Z");
 const input = (revision, bytes = 4) => ({
@@ -243,6 +244,97 @@ for (const [engine, url] of [
     },
   );
 }
+
+test("archive reads use the retained original when an identical copy was pruned", async (t) => {
+  const db = openLocalSqlite();
+  t.after(() => db.close());
+  const blobs = fixture();
+  const retained = "inventaire-a.zip";
+  const replaced = "inventaire-z.zip";
+  const member = "preuve.txt";
+  const archive = (value) =>
+    zipEntries([[member, Buffer.from(value).toString("base64")]]);
+  const original = archive("Pièce fictive");
+  const newer = archive("Nouvelle pièce");
+  let now = start;
+  const entries = new Map(
+    [retained, replaced].map((path) => [
+      path,
+      { revision: "1", body: original },
+    ]),
+  );
+  const corpus = portableCorpus(
+    db,
+    blobs,
+    {
+      kind: "google-drive",
+      identity: "portable-retention-archives",
+      async inventory() {
+        return [...entries].map(([path, { revision, body }]) => ({
+          id: path,
+          path,
+          revision,
+          bytes: body.length,
+          mime: "application/zip",
+          modifiedAt: null,
+        }));
+      },
+      async open({ id }) {
+        return new Response(entries.get(id).body).body;
+      },
+    },
+    { fileLimit: original.length * 2 + newer.length, clock: () => now },
+  );
+  await initializePortableSchema(db);
+  await corpus.initialize();
+
+  async function publish(files) {
+    const snapshot = await corpus.queue(now);
+    for (let step = 0; step <= files; step++)
+      assert.equal(await corpus.tick(now), true);
+    assert.equal(await corpus.tick(now), false);
+    await corpus.publish(now, snapshot);
+    return snapshot;
+  }
+
+  const snapshot = await publish(2);
+  const [first, second] = await corpus.rows(snapshot);
+  assert.equal(first.content_hash, second.content_hash);
+  assert.notEqual(first.storage_key, second.storage_key);
+  assert.equal(second.path, replaced);
+  now = new Date(start.getTime() + 1000);
+  entries.set(replaced, { revision: "2", body: newer });
+  await publish(1);
+  await corpus.storage.reserve("originals/pressure", 1, now);
+  assert.ok(blobs.data.has(first.storage_key));
+  assert.equal(blobs.data.has(second.storage_key), false);
+
+  const reading = portableReading(db, corpus);
+  const file = (path, query) =>
+    reading.file(
+      new Request("https://example.test/"),
+      new URLSearchParams({ path, snapshot, ...query }),
+    );
+  const listing = await file(retained, { mode: "members" });
+  assert.deepEqual(
+    listing.members.map(({ path }) => path),
+    [member],
+  );
+  assert.deepEqual(await file(retained, { mode: "text", member }), {
+    body: "Pièce fictive",
+  });
+  await assert.rejects(() => file(replaced, { mode: "members" }), {
+    message: "ARCHIVE_UNAVAILABLE",
+  });
+  assert.deepEqual(
+    await reading.locate(new URLSearchParams({ path: member, snapshot })),
+    {
+      matches: [{ archivePath: retained, member }],
+      unreadable: 1,
+      nextOffset: null,
+    },
+  );
+});
 
 test("abandoned collector fragments and reservations are reclaimable across restarts without freeing unconfirmed deletions", async (t) => {
   const db = openLocalSqlite();
