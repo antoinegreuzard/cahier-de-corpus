@@ -120,6 +120,7 @@ export type PortableRuntimeOptions = {
   previousImportOrigin?: string;
   linkRoots?: string;
   publicOrigin: string;
+  publicDemo?: boolean;
   ingestToken?: string;
   storageLimit?: string;
   wakeJob?: () => Promise<void>;
@@ -148,6 +149,7 @@ export async function createPortableRuntime(
     blobs,
     source,
     publicOrigin,
+    publicDemo = false,
     adminToken,
     readerToken,
     previousNamespace,
@@ -187,9 +189,10 @@ export async function createPortableRuntime(
   });
 
   const scope = (role: Role | null): Access => ({
-    private: true,
+    private: !publicDemo,
     allowed: Boolean(role),
     role,
+    ...(publicDemo ? { demo: true as const } : {}),
     providers: [],
     uploadLimits,
   });
@@ -469,7 +472,7 @@ export async function createPortableRuntime(
       "INVALID_PAGE",
     );
     const seeds: Seeds = {};
-    if (role)
+    if (role && !(publicDemo && view === "administration"))
       for (const path of pagePaths(
         view as PageView,
         new URLSearchParams(raw),
@@ -633,6 +636,15 @@ export async function createPortableRuntime(
         await setting(db, "schemaVersion");
         return json({ ok: true });
       }
+      if (
+        publicDemo &&
+        (request.method !== "GET" ||
+          url.pathname === "/api/session" ||
+          url.pathname === "/api/export" ||
+          url.pathname.startsWith("/api/admin/") ||
+          url.pathname.startsWith("/api/corpus-ingest/"))
+      )
+        return json({ error: "La démonstration est en lecture seule." }, 401);
       if (url.pathname.startsWith("/api/corpus-ingest/"))
         return await collector(request, url);
       if (["/api/admin/session", "/api/session"].includes(url.pathname)) {
@@ -643,7 +655,7 @@ export async function createPortableRuntime(
         if (request.method === "DELETE")
           return safeResponse(await auth.logout(request));
       }
-      const role = await auth.role(request);
+      const role = publicDemo ? "reader" : await auth.role(request);
       if (url.pathname === "/api/access" && request.method === "GET")
         return json(scope(role));
       if (url.pathname === "/api/page-data" && request.method === "GET")

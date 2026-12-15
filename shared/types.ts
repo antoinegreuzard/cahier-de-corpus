@@ -132,6 +132,7 @@ export type Access = {
   private: boolean;
   allowed: boolean;
   role: Role | null;
+  demo?: true;
   providers?: ("github" | "google")[];
   uploadLimits: UploadLimits;
 };

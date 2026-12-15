@@ -21,8 +21,9 @@ import {
 import { usePathname } from "next/navigation";
 import { SITE_MONOGRAM, SITE_NAME } from "../shared/branding.ts";
 import { AppLink, LinkProgress } from "./AppLink.tsx";
-import { api, endSession } from "./data.tsx";
+import { api, endSession, usePublicDemo } from "./data.tsx";
 export function Shell({ children }: { children: ReactNode }) {
+  const demo = usePublicDemo();
   const [menuOpen, setMenuOpen] = useState(false);
   const menuButton = useRef<HTMLButtonElement>(null);
   const page = usePathname();
@@ -67,7 +68,9 @@ export function Shell({ children }: { children: ReactNode }) {
             </span>
             <span>
               {SITE_NAME}
-              <small>ARCHIVES PRIVÉES</small>
+              <small>
+                {demo ? "DÉMO · LECTURE SEULE" : "ARCHIVES PRIVÉES"}
+              </small>
             </span>
           </AppLink>
           <button
@@ -149,46 +152,54 @@ export function Shell({ children }: { children: ReactNode }) {
             <br />
             conservées et mises en perspective.
           </p>
-          <AppLink
-            className={
-              page === "/administration" ? "admin-link selected" : "admin-link"
-            }
-            href="/administration"
-            progress={false}
-          >
-            <Settings2 size={16} />
-            Gérer les archives
-            <span className="nav-indicator">
-              <LinkProgress>
-                <ArrowUpRight size={15} />
-              </LinkProgress>
-            </span>
-          </AppLink>
+          {!demo && (
+            <AppLink
+              className={
+                page === "/administration"
+                  ? "admin-link selected"
+                  : "admin-link"
+              }
+              href="/administration"
+              progress={false}
+            >
+              <Settings2 size={16} />
+              Gérer les archives
+              <span className="nav-indicator">
+                <LinkProgress>
+                  <ArrowUpRight size={15} />
+                </LinkProgress>
+              </span>
+            </AppLink>
+          )}
         </div>
       </aside>
       <main id="main" tabIndex={-1}>
         <header className="topbar">
           <span>ARCHIVES & RECHERCHE</span>
           <span className="topbar-right">
-            <button
-              className="icon-button"
-              aria-label="Fermer la session"
-              onClick={async () => {
-                await api("/api/session", { method: "DELETE" });
-                endSession();
-              }}
-            >
-              <LogOut size={15} />
-            </button>
+            {!demo && (
+              <button
+                className="icon-button"
+                aria-label="Fermer la session"
+                onClick={async () => {
+                  await api("/api/session", { method: "DELETE" });
+                  endSession();
+                }}
+              >
+                <LogOut size={15} />
+              </button>
+            )}
             <span className="live-dot" />
             Journal de recherche{" "}
-            <AppLink
-              href="/administration"
-              title="Administration"
-              aria-label="Administration"
-            >
-              <Settings2 size={16} />
-            </AppLink>
+            {!demo && (
+              <AppLink
+                href="/administration"
+                title="Administration"
+                aria-label="Administration"
+              >
+                <Settings2 size={16} />
+              </AppLink>
+            )}
           </span>
         </header>
         <div className="content">{children}</div>

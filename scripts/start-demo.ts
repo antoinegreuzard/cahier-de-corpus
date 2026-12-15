@@ -5,7 +5,10 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { directorySource } from "../server/corpus-sources/directory.ts";
 import { openLocalSqlite } from "../server/portable-db/sqlite.ts";
-import { privateFileBlobs } from "../server/portable/node.ts";
+import {
+  privateFileBlobs,
+  startPortableNode,
+} from "../server/portable/node.ts";
 import { createPortableRuntime } from "../server/portable/runtime.ts";
 import { previewFiles } from "../server/preview-fixtures.ts";
 
@@ -36,14 +39,10 @@ if (
     "L’origine de la démo doit être une origine HTTPS ou locale.",
   );
 
-const readerToken = process.env.CAHIER_DEMO_READER_TOKEN?.trim();
-if (!readerToken || readerToken.length < 32 || readerToken.length > 512)
-  throw new Error(
-    "CAHIER_DEMO_READER_TOKEN doit contenir de 32 à 512 caractères.",
-  );
 const adminToken = randomBytes(32).toString("hex");
+const readerToken = randomBytes(32).toString("hex");
 
-async function seed(sourceDir: string, dataDir: string, readerToken: string) {
+async function seed(sourceDir: string, dataDir: string) {
   const files = previewFiles();
   await mkdir(dataDir, { mode: 0o700 });
   for (const [path, content] of files) {
@@ -114,36 +113,51 @@ const root = await mkdtemp(join(tmpdir(), "cahier-demo-"));
 try {
   const sourceDir = join(root, "source");
   const dataDir = join(root, "data");
-  await seed(sourceDir, dataDir, readerToken);
-  const child = spawn(process.execPath, ["scripts/start.ts", "--production"], {
-    stdio: "inherit",
-    // The demo only receives the directory and keys created or selected above.
+  await seed(sourceDir, dataDir);
+  const backend = await startPortableNode({
+    engine: "sqlite",
+    dataDir,
+    source: directorySource(sourceDir, dataDir),
+    adminToken,
+    readerToken,
+    publicDemo: true,
     env: {
-      NODE_ENV: "production",
-      HOST: url.protocol === "https:" ? "0.0.0.0" : "127.0.0.1",
-      PORT: String(port),
-      API_PORT: String(apiPort),
+      HOST: "127.0.0.1",
+      PORT: String(apiPort),
       PUBLIC_APP_ORIGIN: origin,
-      DATA_DIR: dataDir,
-      CORPUS_SOURCE: "directory",
-      CORPUS_SOURCE_DIR: sourceDir,
-      CAHIER_DATABASE_ENGINE: "sqlite",
-      CAHIER_RUNTIME: "portable",
-      CAHIER_ADMIN_TOKEN: adminToken,
-      CAHIER_VIEWER_TOKEN: readerToken,
     },
   });
-  const stop = () => child.kill("SIGTERM");
-  process.on("SIGTERM", stop);
-  process.on("SIGINT", stop);
   try {
-    process.exitCode = await new Promise<number>((resolve, reject) => {
-      child.once("error", reject);
-      child.once("exit", (code) => resolve(code ?? 1));
-    });
+    const child = spawn(
+      process.execPath,
+      ["scripts/start.ts", "--production"],
+      {
+        stdio: "inherit",
+        env: {
+          NODE_ENV: "production",
+          HOST: url.protocol === "https:" ? "0.0.0.0" : "127.0.0.1",
+          PORT: String(port),
+          API_PORT: String(apiPort),
+          PUBLIC_APP_ORIGIN: origin,
+          CAHIER_BACKEND_URL: `http://127.0.0.1:${apiPort}`,
+          CAHIER_LOCAL_BACKEND: "true",
+        },
+      },
+    );
+    const stop = () => child.kill("SIGTERM");
+    process.on("SIGTERM", stop);
+    process.on("SIGINT", stop);
+    try {
+      process.exitCode = await new Promise<number>((resolve, reject) => {
+        child.once("error", reject);
+        child.once("exit", (code) => resolve(code ?? 1));
+      });
+    } finally {
+      process.off("SIGTERM", stop);
+      process.off("SIGINT", stop);
+    }
   } finally {
-    process.off("SIGTERM", stop);
-    process.off("SIGINT", stop);
+    await backend.stop();
   }
 } finally {
   await rm(root, { recursive: true, force: true });

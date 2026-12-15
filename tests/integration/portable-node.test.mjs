@@ -233,6 +233,119 @@ test("portable Node serves private originals and sessions after restarting witho
   assert.equal(await archived.text(), sourceText);
 });
 
+test("the public Node demo serves anonymous readers and disables privileged HTTP routes", async (t) => {
+  const dataDir = await temporary(t, "cahier-portable-demo-");
+  const options = {
+    engine: "sqlite",
+    dataDir,
+    source,
+    adminToken,
+    readerToken,
+    env: { HOST: "127.0.0.1", PORT: "0", PUBLIC_APP_ORIGIN: origin },
+  };
+  const call = (node, path, init) =>
+    fetch(`http://127.0.0.1:${node.server.address().port}${path}`, init);
+  const adminHeaders = {
+    authorization: `Bearer ${adminToken}`,
+    "content-type": "application/json",
+    origin,
+  };
+  const privateNode = await startPortableNode(options);
+  try {
+    assert.equal((await call(privateNode, "/api/corpus")).status, 401);
+    const queued = await call(privateNode, "/api/admin/corpus-sync", {
+      method: "POST",
+      headers: adminHeaders,
+    });
+    assert.equal(queued.status, 202);
+    for (let attempt = 0; attempt < 75; attempt++) {
+      const current = await call(privateNode, "/api/corpus", {
+        headers: adminHeaders,
+      });
+      if ((await current.json()).snapshot) break;
+      const status = await call(privateNode, "/api/admin/status", {
+        headers: adminHeaders,
+      });
+      const { corpusPending } = await status.json();
+      if (corpusPending) {
+        const published = await call(privateNode, "/api/admin/publish", {
+          method: "POST",
+          headers: adminHeaders,
+          body: JSON.stringify({ corpusRunId: corpusPending.runId }),
+        });
+        assert.equal(published.status, 200);
+        break;
+      }
+      await delay(50);
+    }
+  } finally {
+    await privateNode.stop();
+  }
+
+  const demo = await startPortableNode({ ...options, publicDemo: true });
+  t.after(() => demo.stop());
+  const access = await call(demo, "/api/access");
+  assert.equal(access.status, 200);
+  const permissions = await access.json();
+  assert.equal(permissions.allowed, true);
+  assert.equal(permissions.role, "reader");
+  assert.equal(permissions.demo, true);
+  assert.equal(access.headers.has("set-cookie"), false);
+
+  const catalog = await call(demo, "/api/corpus");
+  assert.equal(catalog.status, 200);
+  assert.deepEqual(
+    (await catalog.json()).files.map(({ path }) => path),
+    ["test.md"],
+  );
+  const original = "/api/corpus/file?path=test.md&mode=download";
+  const download = await call(demo, original);
+  assert.equal(download.status, 200);
+  assert.equal(await download.text(), sourceText);
+  const head = await call(demo, original, { method: "HEAD" });
+  assert.equal(head.status, 200);
+  assert.equal(await head.text(), "");
+
+  const page = await call(demo, "/api/page-data?view=corpus");
+  assert.equal(page.status, 200);
+  assert.equal(
+    (await call(demo, "/api/page-data?view=corpus", { method: "HEAD" })).status,
+    200,
+  );
+  const data = await page.json();
+  assert.equal(data.access.role, "reader");
+  assert.equal(data.access.demo, true);
+  assert.equal(Object.values(data.seeds)[0].data.files[0].path, "test.md");
+  const administration = await call(
+    demo,
+    "/api/page-data?view=administration",
+    { headers: adminHeaders },
+  );
+  assert.equal(administration.status, 200);
+  assert.deepEqual((await administration.json()).seeds, {});
+
+  for (const [method, path] of [
+    ["GET", "/api/admin/status"],
+    ["HEAD", "/api/export"],
+    ["POST", "/api/session"],
+    ["POST", "/api/admin/session"],
+    ["DELETE", "/api/session"],
+    ["POST", "/api/admin/corpus-sync"],
+    ["POST", "/api/corpus-ingest/begin"],
+    ["POST", "/api/corpus"],
+  ]) {
+    const refused = await call(demo, path, {
+      method,
+      headers: adminHeaders,
+      ...(method === "POST"
+        ? { body: JSON.stringify({ token: adminToken }) }
+        : {}),
+    });
+    assert.equal(refused.status, 401, `${method} ${path}`);
+    assert.equal(refused.headers.has("set-cookie"), false);
+  }
+});
+
 test("portable Node rejects invalid configuration and an absent SQL endpoint", async (t) => {
   const dataDir = await temporary(t, "cahier-portable-invalid-");
   const options = { dataDir, source, adminToken, readerToken };
