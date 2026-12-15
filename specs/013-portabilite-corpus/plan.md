@@ -10,13 +10,14 @@ La configuration des quatre sources et des trois moteurs est vérifiée localeme
 
 - Les profils portables appliquent un budget configurable aux originaux et aux fragments. Le nettoyage reprend après interruption, récupère les fragments des lots abandonnés et préserve le corpus publié, les versions protégées et les lectures en cours. Node avec le schéma SQLite historique utilise sa politique existante.
 - La recette isolée sur Cloudflare et Vercel couvre le dossier, SQLite et les stockages privés des deux hébergeurs. Les deux profils ont repris un transfert interrompu de 256 Mio et conservé l’original lors d’un refus de dépassement du budget. Les preuves figurent dans la [recette](validation.md).
+- Sur le projet Vercel de recette, le cron quotidien est actif. L’appel manuel a créé deux attentes Workflow aux heures de réception et de publication prévues. [Recette de la planification](validation.md#planification-vercel)
 - Le connecteur Work reste disponible pour les installations qui l’activent. Les racines de liens, les limites de stockage et les seuils de l’index historique suivent la configuration de l’instance. La mise à niveau suit la [procédure de migration](../../docs/migration-installation.md).
 
 ## Vérifications restantes
 
 - Tester PostgreSQL et MariaDB sur des projets de recette Cloudflare et Vercel avec des bases dédiées accessibles depuis les hébergeurs.
 - Tester Google Drive, OneDrive et Amazon S3 sur les projets de recette avec des comptes et des fichiers fictifs dédiés.
-- Observer le déclenchement automatique du cron Vercel à 16 h UTC, puis vérifier les réveils Workflow aux horaires de réception et de publication en heure de Paris.
+- Relever l’appel automatique à `/api/internal/corpus-cron` dans le créneau de 16 h à 16 h 59 UTC du projet Vercel de recette (forfait Hobby), puis les événements `Wait Completed` et le démarrage de `tickCorpus` pour les réveils de 19 h 30 et 20 h en heure de Paris. [Précision des crons Vercel](https://vercel.com/docs/schedules/cron-jobs/usage-and-pricing#hobby-scheduling-limits)
 
 ## Constitution
 
