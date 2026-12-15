@@ -1,6 +1,6 @@
 import type { Database } from "./database.ts";
 import type { Session, SessionStore } from "../shared/types.ts";
-import { createHash } from "node:crypto";
+import { createHash, randomBytes, scryptSync } from "node:crypto";
 
 export function sqliteSessions(
   db: Database,
@@ -13,11 +13,20 @@ export function sqliteSessions(
   db.exec(
     "CREATE TABLE IF NOT EXISTS reader_sessions (id TEXT PRIMARY KEY, epoch TEXT NOT NULL, grant_id TEXT NOT NULL, expiry INTEGER NOT NULL)",
   );
-  // Session IDs come from crypto.randomBytes(32). The epoch incorporates the
-  // service keys so rotating them invalidates sessions at the next lookup.
+  // Session IDs have 256 bits of entropy. The credential epoch also includes
+  // operator-supplied values, so derive it with a persistent per-database salt.
   const digest = (value: string) =>
     createHash("sha256").update(value).digest("hex");
-  const epoch = digest(credentialEpoch);
+  const saltKey = "portableSessionEpochSalt";
+  db.prepare("INSERT OR IGNORE INTO settings(key,value) VALUES (?,?)").run(
+    saltKey,
+    randomBytes(32).toString("hex"),
+  );
+  const salt = db
+    .prepare<{ value: string }>("SELECT value FROM settings WHERE key=?")
+    .get(saltKey)?.value;
+  if (!salt) throw new Error("SESSION_EPOCH_SALT_MISSING");
+  const epoch = scryptSync(credentialEpoch, salt, 32).toString("hex");
   return {
     set(id, value) {
       db.transaction(() => {
