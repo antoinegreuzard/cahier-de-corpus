@@ -1,7 +1,10 @@
 import { createHash } from "node:crypto";
-import { crc32 } from "node:zlib";
+import { crc32, deflateRawSync } from "node:zlib";
 import { sourceKey, sourceUrl } from "../../scripts/library-sync/scope.ts";
-import { CORPUS_FOLDER } from "../../shared/corpus.ts";
+import {
+  DEMO_CORPUS_FOLDER_ID,
+  DEMO_CORPUS_FOLDER_PATH,
+} from "../../shared/corpus.ts";
 
 export const SCOPE = [
   {
@@ -45,14 +48,14 @@ export function fixture(
   const manifest = {
     schema_version: 2,
     folder: {
-      id: CORPUS_FOLDER,
-      name: "Lettre Maria",
-      path: "/Lettre Maria",
+      id: DEMO_CORPUS_FOLDER_ID,
+      name: DEMO_CORPUS_FOLDER_PATH.slice(1),
+      path: DEMO_CORPUS_FOLDER_PATH,
     },
     files: SCOPE.map((s, i) => {
       const metadata = {
         name: s.filename,
-        path: `/Lettre Maria/${s.filename}`,
+        path: `${DEMO_CORPUS_FOLDER_PATH}/${s.filename}`,
         library_file_id: s.libraryId,
         file_id: `file_transport_${i}`,
         version_id: revision,
@@ -92,7 +95,7 @@ export function fixture(
       ]),
   };
 }
-export function zipEntries(entries) {
+export function zipEntries(entries, { compress = false } = {}) {
   const files = [],
     directory = [];
   let offset = 0;
@@ -100,25 +103,29 @@ export function zipEntries(entries) {
     const path = Buffer.from(name),
       data = Buffer.from(encoded, "base64"),
       crc = crc32(data);
+    const body = compress ? deflateRawSync(data) : data;
+    const method = compress ? 8 : 0;
     const local = Buffer.alloc(30);
     local.writeUInt32LE(0x04034b50);
     local.writeUInt16LE(20, 4);
+    local.writeUInt16LE(method, 8);
     local.writeUInt32LE(crc, 14);
-    local.writeUInt32LE(data.length, 18);
+    local.writeUInt32LE(body.length, 18);
     local.writeUInt32LE(data.length, 22);
     local.writeUInt16LE(path.length, 26);
     const central = Buffer.alloc(46);
     central.writeUInt32LE(0x02014b50);
     central.writeUInt16LE(20, 4);
     central.writeUInt16LE(20, 6);
+    central.writeUInt16LE(method, 10);
     central.writeUInt32LE(crc, 16);
-    central.writeUInt32LE(data.length, 20);
+    central.writeUInt32LE(body.length, 20);
     central.writeUInt32LE(data.length, 24);
     central.writeUInt16LE(path.length, 28);
     central.writeUInt32LE(offset, 42);
-    files.push(local, path, data);
+    files.push(local, path, body);
     directory.push(central, path);
-    offset += local.length + path.length + data.length;
+    offset += local.length + path.length + body.length;
   }
   const end = Buffer.alloc(22),
     central = Buffer.concat(directory);

@@ -1,4 +1,4 @@
-# Publier le code de Lettre Maria
+# Publier le code de Cahier de corpus
 
 Préparer la version publique à partir d'un commit validé sur la branche de
 préparation. Initialiser un dépôt Git indépendant pour publier les fichiers de

@@ -22,10 +22,14 @@ import {
   sourceKey,
   sourceUrl,
 } from "../../scripts/library-sync/scope.ts";
-import { CORPUS_FOLDER } from "../../shared/corpus.ts";
+import {
+  DEMO_CORPUS_FOLDER_ID,
+  DEMO_CORPUS_FOLDER_PATH,
+} from "../../shared/corpus.ts";
+import { LEGACY_LIBRARY_IMPORT_ORIGIN } from "../../shared/branding.ts";
 import { SCOPE } from "../helpers/library-bundle.mjs";
 
-const FOLDER_URL = folderUrl(CORPUS_FOLDER);
+const FOLDER_URL = folderUrl(DEMO_CORPUS_FOLDER_ID);
 const BACKEND_URL = "https://worker.example.test";
 const storage = {
   backendUrl: BACKEND_URL,
@@ -36,7 +40,7 @@ const storage = {
 };
 
 function fixture(t) {
-  const directory = mkdtempSync(join(tmpdir(), "maria-sync-"));
+  const directory = mkdtempSync(join(tmpdir(), "cahier-library-sync-"));
   const registryPath = join(directory, "registry.json");
   const store = openStore(":memory:");
   t.after(() => {
@@ -50,7 +54,7 @@ function fixture(t) {
     category: s.category,
     status: "a_verifier",
     sourceUrl: sourceUrl(s.libraryId),
-    origin: "Librairie · Lettre Maria",
+    origin: LEGACY_LIBRARY_IMPORT_ORIGIN,
     content: `# Document ${i}\nOriginal ${i}`,
   }));
   store.import(records);
@@ -61,7 +65,7 @@ function fixture(t) {
     originals: SCOPE.map((s, i) => ({
       libraryId: s.libraryId,
       filename: s.filename,
-      path: `/Lettre Maria/${s.filename}`,
+      path: `${DEMO_CORPUS_FOLDER_PATH}/${s.filename}`,
       bytes: Buffer.from(records[i].content),
       size: Buffer.byteLength(records[i].content),
       revision: null,
@@ -284,7 +288,7 @@ test("whole snapshot is validated before writing: wrong folder, paths, IDs, miss
       s.folderUrl = "https://chatgpt.com/library/share/a-different-folder";
     },
     (s) => {
-      s.originals[3].path = "/Lettre Maria/Archives/old.md";
+      s.originals[3].path = "/Corpus/Archives/old.md";
     },
     (s) => {
       s.originals[3].libraryId = s.originals[0].libraryId;
@@ -406,8 +410,8 @@ test("CLI requires the injected admin secret and never falls back to a local tok
       encoding: "utf8",
       env: {
         ...process.env,
-        MARIA_ADMIN_TOKEN: "",
-        MARIA_ADMIN_TOKEN_FILE: "/does-not-exist/obsolete-token",
+        CAHIER_ADMIN_TOKEN: "",
+        CAHIER_ADMIN_TOKEN_FILE: "/does-not-exist/obsolete-token",
       },
     },
   );

@@ -27,7 +27,7 @@ Sur GitHub Actions, le tableau est ajouté au résumé du job. L’artefact **`c
 | Backend Node         | `server/**`                                      | V8, suites Node et parcours navigateur                               |
 | Modules partagés     | `shared/**`                                      | V8, Node, Next et navigateur                                         |
 | Scripts et livraison | `scripts/**`                                     | V8, suites de livraison et processus de test                         |
-| Worker Cloudflare    | les cinq modules `worker/**`                     | Istanbul, suites Miniflare et parcours Chromium sur Cloudflare local |
+| Worker Cloudflare    | `worker/**`, dont `worker/portable.ts`           | Istanbul, suites Miniflare et parcours Chromium sur Cloudflare local |
 
 L’inventaire inclut tous les fichiers JavaScript, TypeScript et TSX de ces répertoires, même jamais chargés par un test. Les cartes de sources ramènent les mesures aux fichiers d’origine. Les fichiers contenant uniquement des types n’ajoutent pas de lignes exécutables. Les dépendances, déclarations générées, tests, outils de collecte, styles et utilitaires Python sont hors de cette mesure JavaScript. Les rapports ne prétendent donc pas mesurer le CSS ou Python.
 
@@ -37,12 +37,12 @@ Les différents processus V8 sont fusionnés par source, pas additionnés comme 
 
 La transformation des fichiers TS/TSX jamais exécutés et des modules Worker instrumentés utilise esbuild 0.28.2, avec une cible ES2022, des modules ESM et la transformation JSX automatique. Les cartes de sources conservent le chemin absolu et le texte original ; l’élimination des fonctions inutilisées est désactivée. Cette étape ne dépend plus de l’API TypeScript 6. La vérification des types reste assurée séparément par TypeScript 7. Un changement de transformateur peut modifier les totaux de branches et de fonctions générées : comparer les rapports avec cette réserve, sans interpréter une variation comme un gain de tests.
 
-Les tests du rapport vérifient notamment qu’un fichier TypeScript ou TSX jamais exécuté apparaît à zéro. La génération échoue si un collecteur manque, si l’inventaire est incomplet ou si les modules témoins du navigateur, du serveur Next, du proxy et du backend n’ont aucune fonction exécutée. Les pourcentages des nouveaux périmètres sont des mesures observées ; aucun seuil arbitraire n’est ajouté avant d’avoir établi leur référence.
+Les tests du rapport vérifient notamment qu’un fichier TypeScript ou TSX jamais exécuté apparaît à zéro. La génération échoue si un collecteur manque, si l’inventaire est incomplet ou si les modules témoins du navigateur, du serveur Next, du proxy, du backend Node ou de l’un des deux Workers n’ont aucune fonction exécutée. Les pourcentages des nouveaux périmètres sont des mesures observées ; aucun seuil arbitraire n’est ajouté avant d’avoir établi leur référence.
 
 ## Isolation
 
 La collecte utilise exclusivement des données fictives et des clés temporaires. La commande retire les jetons et secrets hérités de l’environnement avant de lancer les tests. Aucun accès au corpus de production ni appel de déploiement n’est nécessaire.
 
-Les cartes de sources Next sont activées seulement avec `MARIA_COVERAGE=true` ; cette option est refusée sur Vercel. Les scripts de compilation ne sont pas comptés comme exécution des composants qu’ils compilent. Playwright termine les serveurs avec `SIGTERM` pour permettre l’écriture des mesures et la fermeture de Miniflare.
+Les cartes de sources Next sont activées seulement avec `CAHIER_COVERAGE=true` ; cette option est refusée sur Vercel. Les scripts de compilation ne sont pas comptés comme exécution des composants qu’ils compilent. Playwright termine les serveurs avec `SIGTERM` pour permettre l’écriture des mesures et la fermeture de Miniflare.
 
-Le Worker instrumenté est construit séparément dans `.local/coverage-worker/` et ses compteurs sont récupérés par son inspecteur local. Aucun endpoint de couverture n’est ajouté à l’application. Le Worker ordinaire est aussi testé, et `.local/worker-bundle/index.js` reste le seul bundle envoyé aux aperçus. La construction vérifie qu’il ne contient pas les compteurs d’instrumentation. Les constructions de production et d’aperçu restent sans instrumentation.
+Les Workers instrumentés sont construits à partir des sources de test dans `.local/coverage-src/`. Le bundle historique est généré dans `.local/coverage-worker/` et les bundles du Worker portable sont compilés dans les répertoires temporaires de ses tests. Les compteurs des deux Workers sont récupérés par leurs inspecteurs locaux. `.local/worker-bundle/index.js` est le seul bundle envoyé aux aperçus et la construction vérifie qu’il ne contient pas les compteurs d’instrumentation. Les suites Miniflare sont aussi exécutées avec les Workers sans instrumentation.

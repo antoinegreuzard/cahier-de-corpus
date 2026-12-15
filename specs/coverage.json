@@ -137,7 +137,6 @@
         "server/corpus-retention.ts",
         "server/corpus-reader.ts",
         "shared/corpus.ts",
-        "src/CorpusStorageAdmin.tsx",
         "worker/corpus-r2.ts",
         "worker/corpus-transfer.ts",
         "worker/index.ts"
@@ -238,7 +237,7 @@
           "task": "T008",
           "tests": [
             "tests/integration/corpus-retention.test.mjs",
-            "tests/browser/reading.spec.mjs"
+            "tests/cloud/corpus.test.mjs"
           ],
           "manual": null
         },
@@ -1134,6 +1133,63 @@
           "task": "T007",
           "tests": ["tests/unit/botid.test.mjs"],
           "manual": "Recette Preview BotID"
+        }
+      ]
+    },
+    {
+      "directory": "specs/013-portabilite-corpus",
+      "title": "Portabilité du corpus et renommage",
+      "sources": [
+        "shared/branding.ts",
+        "shared/backend.ts",
+        "server/source-sync.ts",
+        "server/node-corpus.ts",
+        "docs/hosting.md"
+      ],
+      "requirements": [
+        {
+          "id": "FR-001",
+          "story": "US1",
+          "acceptance": "AC-001",
+          "task": "T001",
+          "tests": [
+            "tests/browser/application.spec.mjs",
+            "tests/cloud/connection.test.mjs"
+          ]
+        },
+        {
+          "id": "FR-002",
+          "story": "US2",
+          "acceptance": "AC-002",
+          "task": "T002",
+          "tests": [
+            "tests/integration/corpus-sources.test.mjs",
+            "tests/integration/source-sync.test.mjs"
+          ]
+        },
+        {
+          "id": "FR-003",
+          "story": "US3",
+          "acceptance": "AC-003",
+          "task": "T003",
+          "tests": [
+            "tests/unit/backend.test.mjs",
+            "tests/integration/source-sync.test.mjs"
+          ]
+        },
+        {
+          "id": "FR-004",
+          "story": "US3",
+          "acceptance": "AC-004",
+          "task": "T004",
+          "tests": [
+            "tests/integration/portable-database.test.mjs",
+            "tests/integration/portable-runtime.test.mjs",
+            "tests/integration/portable-retention.test.mjs",
+            "tests/cloud/portable-worker.test.mjs",
+            "tests/deployment/vercel-native.test.mjs"
+          ],
+          "manual": "La recette sur un déploiement réel reste distincte"
         }
       ]
     }

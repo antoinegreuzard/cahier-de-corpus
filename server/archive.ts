@@ -11,6 +11,10 @@ import type {
   PublicationResult,
 } from "../shared/types.ts";
 import { createHash, randomUUID } from "node:crypto";
+import {
+  FILE_IMPORT_ORIGIN,
+  LEGACY_LIBRARY_IMPORT_ORIGIN,
+} from "../shared/branding.ts";
 import { localDate } from "./schedule.ts";
 
 export const CATEGORIES = [
@@ -29,7 +33,7 @@ const hash = (value: string | Uint8Array) =>
 const clean = (s: unknown, max = 500) =>
   typeof s === "string" ? s.trim().slice(0, max) : "";
 
-export function validateRecord(input: unknown) {
+export function validateRecord(input: unknown, previousImportOrigin?: string) {
   if (!input || typeof input !== "object" || Array.isArray(input))
     throw new Error("Document invalide.");
   const record = input as Record<string, unknown>;
@@ -113,17 +117,49 @@ export function validateRecord(input: unknown) {
     origin,
     filename,
   };
+  const fingerprint = (label: string) =>
+    createHash("sha256")
+      .update(JSON.stringify({ ...metadata, origin: label }))
+      .update(blob)
+      .digest("hex");
+  const recordHash = fingerprint(origin);
+  const importOrigins = [
+    ...new Set(
+      [
+        FILE_IMPORT_ORIGIN,
+        LEGACY_LIBRARY_IMPORT_ORIGIN,
+        clean(previousImportOrigin, 200),
+      ].filter(Boolean),
+    ),
+  ];
+  let equivalents: string[] | undefined;
+  // The actual provenance remains part of the stored fingerprint. A configured
+  // historical label is equivalent only for file import deduplication.
+  const hashesForComparison = () =>
+    (equivalents ??= [
+      recordHash,
+      ...(importOrigins.includes(origin)
+        ? importOrigins.filter((label) => label !== origin).map(fingerprint)
+        : []),
+    ]);
   return {
     sourceKey,
     sourceRevision,
     ...metadata,
     blob,
     body,
-    hash: hash(Buffer.concat([Buffer.from(JSON.stringify(metadata)), blob])),
+    hash: recordHash,
+    hashesForComparison,
+    matchesHash(previous: string | undefined) {
+      return previous !== undefined && hashesForComparison().includes(previous);
+    },
   };
 }
 
-export function createStore(db: Database) {
+export function createStore(db: Database, previousImportOrigin?: string) {
+  const previousOrigin = clean(previousImportOrigin, 200);
+  const displayOrigin = (origin: string) =>
+    previousOrigin && origin === previousOrigin ? FILE_IMPORT_ORIGIN : origin;
   db.exec(`
     CREATE TABLE IF NOT EXISTS settings (key TEXT PRIMARY KEY, value TEXT NOT NULL);
     CREATE TABLE IF NOT EXISTS documents (id TEXT PRIMARY KEY, source_key TEXT NOT NULL UNIQUE);
@@ -198,7 +234,9 @@ export function createStore(db: Database) {
       if (!Array.isArray(records) || !records.length || records.length > 1000)
         throw new Error("Importer entre 1 et 1 000 documents.");
       // Validate everything before writing: a malformed batch never partially replaces history.
-      const validated = records.map(validateRecord);
+      const validated = records.map((record) =>
+        validateRecord(record, previousOrigin),
+      );
       if (
         validated.reduce((sum, r) => sum + r.blob.length, 0) >
         100 * 1024 * 1024
@@ -215,7 +253,7 @@ export function createStore(db: Database) {
                 "SELECT hash FROM revisions WHERE document_id=? AND source_revision=?",
               )
               .get(id, r.sourceRevision);
-          if (knownSource && knownSource.hash !== r.hash)
+          if (knownSource && !r.matchesHash(knownSource.hash))
             throw new Error(
               "Cette version source existe déjà avec un contenu différent.",
             );
@@ -227,13 +265,16 @@ export function createStore(db: Database) {
           if (
             knownSource ||
             (!r.sourceRevision &&
-              (previous?.hash === r.hash ||
+              (r.matchesHash(previous?.hash) ||
                 (historical &&
                   db
                     .prepare(
-                      "SELECT 1 FROM revisions WHERE document_id=? AND hash=?",
+                      `SELECT 1 FROM revisions WHERE document_id=? AND hash IN (${r
+                        .hashesForComparison()
+                        .map(() => "?")
+                        .join(",")})`,
                     )
-                    .get(id, r.hash))))
+                    .get(id, ...r.hashesForComparison()))))
           ) {
             result.unchanged++;
             continue;
@@ -316,6 +357,7 @@ export function createStore(db: Database) {
           continue;
         found.push({
           ...r,
+          origin: displayOrigin(r.origin),
           bytes: data.length,
           excerpt: body
             .replace(/^#+\s.*$/gm, "")
@@ -348,6 +390,7 @@ export function createStore(db: Database) {
       const blob = payload(r);
       return {
         ...record,
+        origin: displayOrigin(record.origin),
         body: isText(record.filename) ? blob.toString("utf8") : "",
         bytes: blob.length,
         versions: db

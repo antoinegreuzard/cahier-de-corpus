@@ -18,8 +18,8 @@ const pr = {
     repo: { id: targets.repoId },
   },
 };
-const origin = "https://lettre-maria-fixture-fixture-team.vercel.app";
-const backend = "https://lettre-maria-pr-42.maria-fixture.workers.dev";
+const origin = "https://cahier-de-corpus-fixture-fixture-team.vercel.app";
+const backend = "https://cahier-de-corpus-pr-42.cahier-fixture.workers.dev";
 function fixture() {
   const state = {
     project: {
@@ -32,7 +32,7 @@ function fixture() {
     envs: [
       {
         id: "flag",
-        key: "MARIA_BOTID_ENABLED",
+        key: "CAHIER_BOTID_ENABLED",
         type: "plain",
         value: "true",
         target: ["preview"],
@@ -40,7 +40,7 @@ function fixture() {
       },
       {
         id: "secret",
-        key: "MARIA_BOTID_SECRET",
+        key: "CAHIER_BOTID_SECRET",
         type: "sensitive",
         target: ["preview"],
         gitBranch: pr.head.ref,
@@ -51,10 +51,10 @@ function fixture() {
       {
         name: "ARCHIVE",
         type: "durable_object_namespace",
-        class_name: "MariaArchive",
+        class_name: "CahierArchive",
       },
-      { name: "MARIA_BOTID_REQUIRED", type: "plain_text", text: "true" },
-      { name: "MARIA_BOTID_SECRET", type: "secret_text" },
+      { name: "CAHIER_BOTID_REQUIRED", type: "plain_text", text: "true" },
+      { name: "CAHIER_BOTID_SECRET", type: "secret_text" },
     ],
     calls: [],
     uploads: [],
@@ -77,7 +77,7 @@ function fixture() {
         projectId,
         target: null,
         readyState: "READY",
-        url: `lettre-maria-fixture${state.deployments.length}-fixture-team.vercel.app`,
+        url: `cahier-de-corpus-fixture${state.deployments.length}-fixture-team.vercel.app`,
         meta: body.meta,
       };
       state.deployments.push(deployment);
@@ -91,7 +91,7 @@ function fixture() {
   };
   const cf = async (path, method = "GET", body) => {
     state.calls.push({ service: "cf", path, method });
-    assert.ok(path.startsWith("/workers/scripts/lettre-maria-pr-42"));
+    assert.ok(path.startsWith("/workers/scripts/cahier-de-corpus-pr-42"));
     if (path.endsWith("/settings")) return { bindings: state.bindings };
     if (body instanceof FormData) {
       const metadata = JSON.parse(await body.get("metadata").text());
@@ -124,11 +124,11 @@ test("two successive deployments preserve the BotID secret, both flags and the n
     assert.equal(result.botIdEnabled, true);
     const upload = state.uploads[i];
     assert.deepEqual(
-      upload.bindings.find((b) => b.name === "MARIA_BOTID_SECRET"),
-      { name: "MARIA_BOTID_SECRET", type: "inherit" },
+      upload.bindings.find((b) => b.name === "CAHIER_BOTID_SECRET"),
+      { name: "CAHIER_BOTID_SECRET", type: "inherit" },
     );
     assert.equal(
-      upload.bindings.find((b) => b.name === "MARIA_BOTID_REQUIRED").text,
+      upload.bindings.find((b) => b.name === "CAHIER_BOTID_REQUIRED").text,
       "true",
     );
     assert.equal(
@@ -141,12 +141,12 @@ test("two successive deployments preserve the BotID secret, both flags and the n
   }
   for (const call of state.calls.filter((c) => c.path === "/v13/deployments")) {
     assert.deepEqual(call.body.env, {
-      MARIA_BACKEND_URL: backend,
-      MARIA_BOTID_ENABLED: "true",
+      CAHIER_BACKEND_URL: backend,
+      CAHIER_BOTID_ENABLED: "true",
     });
     assert.deepEqual(call.body.build.env, call.body.env);
-    assert.equal(call.body.meta.mariaPreviewBotId, "true");
-    assert.ok(!JSON.stringify(call.body).includes("MARIA_BOTID_SECRET"));
+    assert.equal(call.body.meta.cahierPreviewBotId, "true");
+    assert.ok(!JSON.stringify(call.body).includes("CAHIER_BOTID_SECRET"));
   }
   assert.ok(
     !state.calls.some(
@@ -160,7 +160,7 @@ test("resuming a build with a stale BotID flag rebuilds it; a matching build is 
   const first = await deploy();
   await deploy(first.id);
   assert.equal(state.deployments.length, 1);
-  delete state.deployments[0].meta.mariaPreviewBotId;
+  delete state.deployments[0].meta.cahierPreviewBotId;
   await deploy(first.id);
   assert.equal(state.deployments.length, 2);
 });
@@ -171,12 +171,13 @@ test("a disabled Preview preserves a provisioned secret without activating BotID
   state.bindings[2].text = "false";
   assert.equal((await deploy()).botIdEnabled, false);
   assert.equal(
-    state.uploads[0].bindings.find((b) => b.name === "MARIA_BOTID_REQUIRED")
+    state.uploads[0].bindings.find((b) => b.name === "CAHIER_BOTID_REQUIRED")
       .text,
     "false",
   );
   assert.equal(
-    state.uploads[0].bindings.find((b) => b.name === "MARIA_BOTID_SECRET").type,
+    state.uploads[0].bindings.find((b) => b.name === "CAHIER_BOTID_SECRET")
+      .type,
     "inherit",
   );
 });
@@ -223,7 +224,7 @@ test("incomplete, shared or inconsistent BotID settings fail before any mutation
       s.bindings[0].text = "production";
     },
     (s) => {
-      s.bindings[1].script_name = "lettre-maria";
+      s.bindings[1].script_name = "cahier-de-corpus";
     },
     (s) => {
       s.bindings[2].text = "invalid";
@@ -291,30 +292,32 @@ test("cleanup removes only the closed branch's Preview BotID settings, including
   for (const branch of [pr.head.ref, undefined]) {
     const removed = [];
     const envs = [
-      ...["MARIA_BOTID_ENABLED", "MARIA_BOTID_SECRET", "MARIA_BACKEND_URL"].map(
-        (key) => ({
-          id: key,
-          key,
-          gitBranch: pr.head.ref,
-          target: ["preview"],
-        }),
-      ),
+      ...[
+        "CAHIER_BOTID_ENABLED",
+        "CAHIER_BOTID_SECRET",
+        "CAHIER_BACKEND_URL",
+      ].map((key) => ({
+        id: key,
+        key,
+        gitBranch: pr.head.ref,
+        target: ["preview"],
+      })),
       {
         id: "other",
-        key: "MARIA_BOTID_SECRET",
+        key: "CAHIER_BOTID_SECRET",
         gitBranch: "other/pr",
         target: ["preview"],
       },
       {
         id: "prod",
-        key: "MARIA_BOTID_SECRET",
+        key: "CAHIER_BOTID_SECRET",
         gitBranch: pr.head.ref,
         target: ["preview", "production"],
       },
-      { id: "shared", key: "MARIA_BOTID_SECRET", target: ["preview"] },
+      { id: "shared", key: "CAHIER_BOTID_SECRET", target: ["preview"] },
       {
         id: "custom",
-        key: "MARIA_BOTID_SECRET",
+        key: "CAHIER_BOTID_SECRET",
         gitBranch: pr.head.ref,
         target: ["preview"],
         customEnvironmentIds: ["env_other"],
@@ -337,7 +340,7 @@ test("cleanup removes only the closed branch's Preview BotID settings, including
     assert.deepEqual(
       removed,
       branch
-        ? ["MARIA_BOTID_ENABLED", "MARIA_BOTID_SECRET", "MARIA_BACKEND_URL"]
+        ? ["CAHIER_BOTID_ENABLED", "CAHIER_BOTID_SECRET", "CAHIER_BACKEND_URL"]
         : [],
     );
   }

@@ -1,11 +1,14 @@
 import type { Store } from "./archive.ts";
 import { requireCorpus } from "./corpus.ts";
 import { corpusStorageBytes, corpusStorageUsage } from "./corpus-counters.ts";
+import {
+  CORPUS_DATABASE_BUDGET,
+  CORPUS_STORAGE_BUDGET,
+} from "./corpus-limits.ts";
 import { isDailyCorpusQuota, transferFailure } from "./transfer-failure.ts";
 import type { CorpusStorageStatus } from "../shared/corpus.ts";
 
-export const CORPUS_STORAGE_BUDGET = 3 * 1024 ** 3;
-export const CORPUS_DATABASE_BUDGET = 4 * 1024 ** 3;
+export { CORPUS_DATABASE_BUDGET, CORPUS_STORAGE_BUDGET };
 const MAX_PURGE_CONTENTS = 32;
 const MAX_PURGE_BYTES = 32 * 1024 ** 2;
 const PASS_DELAY = 2000;

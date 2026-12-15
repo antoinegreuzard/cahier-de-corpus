@@ -75,7 +75,7 @@ export async function cleanupPreviewEnvironments(
             assert.match(
               status.environment_url,
               new RegExp(
-                `^https://lettre-maria-(?:[a-z0-9]{9}|git-[a-z0-9]+(?:-[a-z0-9]+)*)-${targets.teamSlug}\\.vercel\\.app/?$`,
+                `^https://cahier-de-corpus-(?:[a-z0-9]{9}|git-[a-z0-9]+(?:-[a-z0-9]+)*)-${targets.teamSlug}\\.vercel\\.app/?$`,
               ),
             );
             identified = true;

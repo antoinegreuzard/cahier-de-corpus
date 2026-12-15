@@ -14,7 +14,7 @@ const origin = await stageVercel(
     token: required("VERCEL_TOKEN"),
     commit: required("GITHUB_SHA"),
     repoId: required("GITHUB_REPOSITORY_ID"),
-    backend: required("MARIA_BACKEND_URL"),
+    backend: required("CAHIER_BACKEND_URL"),
     publicOrigin: process.env.PUBLIC_APP_ORIGIN,
   },
   undefined,

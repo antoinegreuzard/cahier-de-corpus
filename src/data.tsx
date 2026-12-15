@@ -12,9 +12,9 @@ export type { DataState, Seeds } from "../shared/page-data.ts";
 const InitialData = createContext<Seeds>({});
 const Refresh = createContext({ refresh: 0, changed: () => {} });
 export function endSession() {
-  window.dispatchEvent(new Event("maria-session-ended"));
+  window.dispatchEvent(new Event("cahier-session-ended"));
   try {
-    localStorage.setItem("maria-logout", String(Date.now()));
+    localStorage.setItem("cahier-logout", String(Date.now()));
   } catch {
     /* Navigation still clears this tab when storage is unavailable. */
   }

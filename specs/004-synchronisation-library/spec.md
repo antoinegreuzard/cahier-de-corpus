@@ -18,7 +18,7 @@ décrivent le contrat actuel ; un état historique ne devient pas une preuve act
 
 La revue du 31 octobre confirme que l’adaptateur CLI n’est **pas nécessaire** à
 la synchronisation active : Work utilise les téléchargements natifs Library et
-les outils `maria_corpus_*` du corpus v3. Aucun workflow de livraison du dépôt
+les outils `cahier_corpus_*` du corpus v3. Aucun workflow de livraison du dépôt
 n’appelle `sync:library`. FR-007 reste une condition à satisfaire uniquement si
 l’on décide de réactiver ce chemin historique, et non un prérequis de Work v3.
 L’absence d’adaptateur n’est pas présentée comme une recette CLI réussie.

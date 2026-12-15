@@ -13,7 +13,13 @@ import { createCloud } from "../tests/helpers/cloud.mjs";
 import { zipEntries } from "../tests/helpers/library-bundle.mjs";
 import { previewFiles } from "../server/preview-fixtures.ts";
 import { sha } from "../server/corpus.ts";
-import { CORPUS_FOLDER } from "../shared/corpus.ts";
+import {
+  DEMO_CORPUS_FOLDER_ID,
+  DEMO_CORPUS_FOLDER_PATH,
+} from "../shared/corpus.ts";
+
+const accessKind = "cahier-de-corpus-dev-corpus-v1";
+const namedAccessKind = /^([a-z0-9][a-z0-9-]*)-dev-corpus-v1$/;
 
 export function localCorpusSettings(environment: NodeJS.ProcessEnv) {
   const portOf = (value: string | undefined, fallback: number) => {
@@ -33,17 +39,17 @@ export function localCorpusSettings(environment: NodeJS.ProcessEnv) {
   if (port === apiPort)
     throw new Error("PORT et API_PORT doivent être distincts.");
   const backend = `http://127.0.0.1:${apiPort}`;
-  if (environment.MARIA_BACKEND_URL) {
+  if (environment.CAHIER_BACKEND_URL) {
     let supplied: URL;
     try {
-      supplied = new URL(environment.MARIA_BACKEND_URL);
+      supplied = new URL(environment.CAHIER_BACKEND_URL);
     } catch {
       throw new Error(
-        "MARIA_BACKEND_URL doit désigner l’API locale de ce mode.",
+        "CAHIER_BACKEND_URL doit désigner l’API locale de ce mode.",
       );
     }
     if (
-      supplied.origin !== environment.MARIA_BACKEND_URL ||
+      supplied.origin !== environment.CAHIER_BACKEND_URL ||
       supplied.protocol !== "http:" ||
       !["127.0.0.1", "localhost"].includes(supplied.hostname) ||
       Number(supplied.port || 80) !== apiPort ||
@@ -57,7 +63,7 @@ export function localCorpusSettings(environment: NodeJS.ProcessEnv) {
   if (environment.VERCEL)
     throw new Error("dev:corpus est réservé à l’ordinateur de développement.");
   const directory = path.resolve(
-    environment.MARIA_DEV_CORPUS_DIR || ".local/dev-corpus",
+    environment.CAHIER_DEV_CORPUS_DIR || ".local/dev-corpus",
   );
   if (
     existsSync(directory) &&
@@ -78,7 +84,7 @@ export function localCorpusSettings(environment: NodeJS.ProcessEnv) {
       keysPath,
       JSON.stringify(
         {
-          kind: "lettre-maria-dev-corpus-v1",
+          kind: accessKind,
           admin: randomBytes(32).toString("hex"),
           reader: randomBytes(32).toString("hex"),
         },
@@ -96,10 +102,12 @@ export function localCorpusSettings(environment: NodeJS.ProcessEnv) {
   } catch {
     throw new Error("Fichier d’accès dev:corpus invalide ; il est conservé.");
   }
+  const configuredObject =
+    typeof keys?.kind === "string"
+      ? namedAccessKind.exec(keys.kind)?.[1]
+      : undefined;
   if (
-    !keys ||
-    typeof keys !== "object" ||
-    keys.kind !== "lettre-maria-dev-corpus-v1" ||
+    !configuredObject ||
     typeof keys.admin !== "string" ||
     keys.admin.length < 32 ||
     typeof keys.reader !== "string" ||
@@ -109,6 +117,30 @@ export function localCorpusSettings(environment: NodeJS.ProcessEnv) {
     throw new Error(
       "Clés de développement invalides ; aucun remplacement automatique.",
     );
+  const objectState = path.join(directory, "state", "do");
+  const persisted = existsSync(objectState)
+    ? readdirSync(objectState, { withFileTypes: true })
+        .filter((entry) => entry.isDirectory())
+        .map(({ name }) => name)
+    : [];
+  const namespaces = persisted.filter((name) =>
+    name.startsWith(`${configuredObject}-`),
+  );
+  // An intermediate release wrote the current marker before renaming the archive.
+  const previous = new Map<string, string>();
+  if (!namespaces.length && keys.kind === accessKind)
+    for (const namespace of persisted) {
+      const owner = /^([a-z0-9][a-z0-9-]*)-(?:[A-Z][A-Za-z0-9]*)?Archive$/.exec(
+        namespace,
+      )?.[1];
+      if (owner) previous.set(namespace, owner);
+    }
+  namespaces.push(...previous.keys());
+  if (namespaces.length > 1)
+    throw new Error(
+      "Plusieurs espaces de données correspondent à ce corpus local.",
+    );
+
   return {
     directory,
     keysPath,
@@ -118,6 +150,8 @@ export function localCorpusSettings(environment: NodeJS.ProcessEnv) {
     apiPort,
     backend,
     origin: `http://127.0.0.1:${port}`,
+    archiveObject: previous.get(namespaces[0]) ?? configuredObject,
+    archiveNamespace: namespaces[0],
   };
 }
 
@@ -129,7 +163,7 @@ export function localCorpusEnvironment(
   return Object.fromEntries(
     Object.entries(environment).filter(
       ([key]) =>
-        !/TOKEN|SECRET|PASSWORD|API_KEY|^(MARIA_|CLOUDFLARE_|VERCEL(?:_|$)|E2E_|OAUTH_|GITHUB_|GOOGLE_)|^(DATA_DIR|LIBRARY_DIR|PUBLIC_APP_ORIGIN|NODE_OPTIONS|NODE_V8_COVERAGE)$/.test(
+        !/TOKEN|SECRET|PASSWORD|API_KEY|^(CAHIER_|CLOUDFLARE_|VERCEL(?:_|$)|E2E_|OAUTH_|GITHUB_|GOOGLE_)|^(DATA_DIR|LIBRARY_DIR|PUBLIC_APP_ORIGIN|NODE_OPTIONS|NODE_V8_COVERAGE)$/.test(
           key,
         ),
     ),
@@ -169,7 +203,7 @@ export function createLocalCorpus(settings: LocalCorpusSettings) {
   }));
   const manifest = {
     schema_version: 3,
-    folder: { id: CORPUS_FOLDER, path: "/Lettre Maria" },
+    folder: { id: DEMO_CORPUS_FOLDER_ID, path: DEMO_CORPUS_FOLDER_PATH },
     complete: true,
     files,
   };
@@ -179,6 +213,8 @@ export function createLocalCorpus(settings: LocalCorpusSettings) {
     coverage: false,
     port: settings.apiPort,
     persistence: path.join(settings.directory, "state"),
+    archiveObject: settings.archiveObject,
+    archiveNamespace: settings.archiveNamespace,
     admin: settings.admin,
     reader: settings.reader,
     oauth: { APP_ENV: "development", PUBLIC_APP_ORIGIN: settings.origin },
@@ -217,7 +253,7 @@ export function createLocalCorpus(settings: LocalCorpusSettings) {
     if (existing.snapshot)
       return { snapshot: existing.snapshot, seeded: false };
     const ns = await mf.getDurableObjectNamespace("ARCHIVE");
-    const stub = ns.get(ns.idFromName("lettre-maria"));
+    const stub = ns.getByName(settings.archiveObject);
     const corpusOperation: unknown = Reflect.get(stub, "corpusOperation");
     if (typeof corpusOperation !== "function")
       throw new Error("Le Worker local n’expose pas les opérations du corpus.");

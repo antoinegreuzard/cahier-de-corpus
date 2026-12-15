@@ -11,7 +11,7 @@ initié par le JavaScript autorisé ; les ressources restent de même origine.
 Les routes techniques BotID sont exclues du proxy CSP de pages pour conserver
 leurs propres en-têtes (notamment les cadres de même origine).
 
-`MARIA_BOTID_ENABLED=true` à la construction et à l'exécution active le client
+`CAHIER_BOTID_ENABLED=true` à la construction et à l'exécution active le client
 et `checkBotId` Basic côté serveur. Le SDK ne peut pas utiliser son contournement
 de développement quand le contrôle est activé. Un refus ou une erreur n'est
 jamais relayé au Worker.
@@ -24,8 +24,8 @@ en 30 secondes avec une tolérance d'horloge future de 5 secondes. Elle n'est pa
 à usage unique : un rejeu pendant ce délai reste lié à la même clé et route et
 requiert encore la clé valide. Aucune preuve n'est envoyée au navigateur.
 
-Le Worker exige cette preuve avec `MARIA_BOTID_REQUIRED=true`. Le secret
-`MARIA_BOTID_SECRET` est distinct des clés de consultation/administration,
+Le Worker exige cette preuve avec `CAHIER_BOTID_REQUIRED=true`. Le secret
+`CAHIER_BOTID_SECRET` est distinct des clés de consultation/administration,
 partagé uniquement entre les serveurs du même environnement. Aucun `NEXT_PUBLIC`
 ne contient de secret. Le flag public est dérivé de la configuration serveur.
 La rotation du secret invalide immédiatement les preuves précédentes.

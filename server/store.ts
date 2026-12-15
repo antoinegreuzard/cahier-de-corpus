@@ -10,7 +10,10 @@ export {
   validateRecord,
 } from "./archive.ts";
 
-export function openStore(path = ":memory:") {
+export function openStore(
+  path = ":memory:",
+  previousImportOrigin = process.env.CAHIER_PREVIOUS_IMPORT_ORIGIN,
+) {
   if (path !== ":memory:")
     mkdirSync(dirname(path), { recursive: true, mode: 0o700 });
   const connection = new DatabaseSync(path);
@@ -40,5 +43,5 @@ export function openStore(path = ":memory:") {
       }
     },
   };
-  return createStore(db);
+  return createStore(db, previousImportOrigin);
 }

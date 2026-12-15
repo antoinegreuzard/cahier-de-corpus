@@ -2,6 +2,7 @@ import type { Express, Request, Response } from "express";
 import type { Database } from "./database.ts";
 import { createHash, randomBytes } from "node:crypto";
 import * as oauth from "oauth4webapi";
+import { SITE_MONOGRAM, SITE_NAME } from "../shared/branding.ts";
 import { oauthState } from "./oauth-state.ts";
 import { requestLimit } from "./login-limit.ts";
 import type { ReaderAccess } from "./reader-access.ts";
@@ -82,6 +83,7 @@ export function mountAccountLogin(
     db,
     config,
     publicOrigin,
+    siteName = SITE_NAME,
     clientAddress,
     issueSession,
     readers,
@@ -91,6 +93,7 @@ export function mountAccountLogin(
     db: Database;
     config?: AccountLogin;
     publicOrigin?: string;
+    siteName?: string;
     clientAddress: (request: Request) => string;
     issueSession: (req: Request, res: Response, grantId?: string) => void;
     readers: ReaderAccess;
@@ -108,6 +111,10 @@ export function mountAccountLogin(
       "PUBLIC_APP_ORIGIN doit être une origine HTTPS pour OAuth.",
     );
   const origin = publicOrigin;
+  const htmlSiteName = siteName.replace(
+    /[&<>"']/g,
+    (char) => `&#${char.charCodeAt(0)};`,
+  );
   const sealed = oauthState(stateSecret);
   db.exec(`CREATE TABLE IF NOT EXISTS oauth_states (
     state TEXT PRIMARY KEY, provider TEXT NOT NULL, verifier TEXT NOT NULL,
@@ -166,7 +173,7 @@ export function mountAccountLogin(
       binding: hash(binding),
       expires: Date.now() + 600000,
     });
-    res.cookie("maria_oauth", binding, {
+    res.cookie("cahier_oauth", binding, {
       httpOnly: true,
       secure: true,
       sameSite: "lax",
@@ -194,7 +201,7 @@ export function mountAccountLogin(
 
   app.get("/api/auth/:provider/callback", async (req, res) => {
     if (!allowCallback(clientAddress(req))) return tooManyAttempts(res);
-    res.clearCookie("maria_oauth", {
+    res.clearCookie("cahier_oauth", {
       httpOnly: true,
       secure: true,
       sameSite: "lax",
@@ -207,7 +214,7 @@ export function mountAccountLogin(
       const provider = name as Provider;
       const url = new URL(req.originalUrl, origin),
         state = url.searchParams.get("state");
-      const binding = requestCookie(req, "maria_oauth");
+      const binding = requestCookie(req, "cahier_oauth");
       if (!state || state.length > 1024 || !binding)
         throw new Error("Session OAuth absente.");
       const capsule = state.startsWith("v1.");
@@ -277,7 +284,7 @@ export function mountAccountLogin(
         const headers = {
           authorization: `Bearer ${tokens.access_token}`,
           accept: "application/vnd.github+json",
-          "user-agent": "LettreMaria-AccountLogin/1.0",
+          "user-agent": "CahierDeCorpus-AccountLogin/1.0",
           "x-github-api-version": "2022-11-28",
         };
         const userResponse = await safeFetch("https://api.github.com/user", {
@@ -354,9 +361,9 @@ export function mountAccountLogin(
       res.type("html").send(`<!doctype html>
 <html lang="fr"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
 <meta http-equiv="refresh" content="0;url=${origin}/">
-<title>Connexion — Lettre Maria</title><link rel="stylesheet" href="/connection.css"></head>
+<title>Connexion — ${htmlSiteName}</title><link rel="stylesheet" href="/connection.css"></head>
 <body class="connection-return"><main class="connection-card" aria-labelledby="connection-title">
-<p class="connection-brand"><span aria-hidden="true">m.</span> Lettre Maria</p>
+<p class="connection-brand"><span aria-hidden="true">${SITE_MONOGRAM}</span> ${htmlSiteName}</p>
 <p class="connection-confirmation">Connexion validée</p>
 <h1 id="connection-title">Ouverture du carnet…</h1>
 <p role="status" class="connection-progress"><span aria-hidden="true"></span>Vous allez accéder à vos archives.</p>

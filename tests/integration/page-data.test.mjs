@@ -51,7 +51,7 @@ test("page-data checks each session once, isolates roles, returns metadata and p
   const url = `http://127.0.0.1:${server.address().port}`;
   const get = (path, role = "") =>
     fetch(url + path, {
-      headers: role ? { cookie: `maria_session=${role}` } : {},
+      headers: role ? { cookie: `cahier_session=${role}` } : {},
     });
   for (const role of ["", "expired", "reader", "admin"])
     for (const view of pageViews) {

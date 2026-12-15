@@ -1,0 +1,21 @@
+services:
+  cahier:
+    environment:
+      CORPUS_SOURCE: directory
+      CORPUS_SOURCE_DIR: /corpus
+      CORPUS_SOURCE_ID: ${CAHIER_CORPUS_DIR:?Set CAHIER_CORPUS_DIR to an existing corpus directory}
+      CAHIER_RUNTIME: ${CAHIER_RUNTIME:-}
+      CAHIER_DATABASE_ENGINE: ${CAHIER_DATABASE_ENGINE:-sqlite}
+      CAHIER_DATABASE_URL: ${CAHIER_DATABASE_URL:-}
+      CAHIER_CORPUS_STORAGE_LIMIT: ${CAHIER_CORPUS_STORAGE_LIMIT:-}
+      CAHIER_CORPUS_DATABASE_LIMIT: ${CAHIER_CORPUS_DATABASE_LIMIT:-}
+      CAHIER_INDEX_TEXT_LIMIT: ${CAHIER_INDEX_TEXT_LIMIT:-}
+      CAHIER_INDEX_DAILY_READ_LIMIT: ${CAHIER_INDEX_DAILY_READ_LIMIT:-}
+      CAHIER_INDEX_DAILY_WRITE_LIMIT: ${CAHIER_INDEX_DAILY_WRITE_LIMIT:-}
+    volumes:
+      - type: bind
+        source: ${CAHIER_CORPUS_DIR:?Set CAHIER_CORPUS_DIR to an existing corpus directory}
+        target: /corpus
+        read_only: true
+        bind:
+          create_host_path: false

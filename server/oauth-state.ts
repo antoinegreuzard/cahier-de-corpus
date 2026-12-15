@@ -21,7 +21,7 @@ export type SealedLoginState = z.infer<typeof shape>;
 // leaves this backend. Rotating it invalidates pending states, as for sessions.
 export function oauthState(secret: string) {
   const key = createHash("sha256")
-    .update("lettre-maria:oauth-state:v1\0")
+    .update("cahier-de-corpus:oauth-state:v1\0")
     .update(secret)
     .digest();
   return {

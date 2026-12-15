@@ -8,7 +8,7 @@ Cette référence décrit le CLI historique à quatre documents. Pour le transfe
 
 ## Source exacte et périmètre
 
-`MARIA_CORPUS_FOLDER_ID` désigne le dossier Library de l’installation. `MARIA_LIBRARY_SCOPE` est un tableau JSON de quatre objets avec les champs `libraryId`, `filename` et `category`. Utiliser les identités et catégories issues de l’environnement cible, et conserver les exemples publics fictifs. L’adaptateur doit assurer la lecture du dossier et le téléchargement des octets originaux.
+`CAHIER_CORPUS_FOLDER_ID` désigne le dossier Library de l’installation. `CAHIER_LIBRARY_SCOPE` est un tableau JSON de quatre objets avec les champs `libraryId`, `filename` et `category`. Utiliser les identités et catégories issues de l’environnement cible, et conserver les exemples publics fictifs. L’adaptateur doit assurer la lecture du dossier et le téléchargement des octets originaux.
 
 ## Composants prêts
 
@@ -43,9 +43,9 @@ implémentant `LibrarySource` dans `core.ts`. Sa méthode `readCurrent()` doit :
 
 1. Accéder au dossier exact avec une connexion supportée, dans le contexte qui
    exécutera réellement la tâche.
-2. Vérifier ID, nom et chemin `/Lettre Maria/<nom canonique>` pour chacun des
-   quatre fichiers courants. Ne pas utiliser les archives ni résoudre un nom
-   ambigu automatiquement.
+2. Vérifier l’identifiant, le nom canonique et le chemin complet de chaque
+   fichier courant sous le dossier racine du protocole Work. En cas de doublon
+   ou de fichier présent uniquement dans les archives, interrompre la réception.
 3. Télécharger les octets originaux. Garantir la cohérence entre métadonnées et
    contenu, par téléchargement versionné ou contrôle de version avant/après ;
    si le connecteur ne permet pas cette garantie, arrêter.
@@ -61,7 +61,7 @@ ne démontrent pas un accès à Library.
 
 ## Exécution et secrets
 
-Utiliser la version de Node indiquée dans [`.node-version`](../../.node-version). Configurer `MARIA_BACKEND_URL`, `CLOUDFLARE_ACCOUNT_ID`, `MARIA_LIBRARY_NAMESPACE_ID` et `MARIA_LIBRARY_OBJECT_ID` pour la propre instance. Fournir `MARIA_ADMIN_TOKEN` et `CLOUDFLARE_API_TOKEN` via le gestionnaire de secrets. Le CLI adresse la clé administrative au backend configuré et le jeton Cloudflare à `api.cloudflare.com`.
+Utiliser la version de Node indiquée dans [`.node-version`](../../.node-version). Configurer `CAHIER_BACKEND_URL`, `CLOUDFLARE_ACCOUNT_ID`, `CAHIER_LIBRARY_NAMESPACE_ID` et `CAHIER_LIBRARY_OBJECT_ID` pour la propre instance. Fournir `CAHIER_ADMIN_TOKEN` et `CLOUDFLARE_API_TOKEN` via le gestionnaire de secrets. Le CLI adresse la clé administrative au backend configuré et le jeton Cloudflare à `api.cloudflare.com`.
 
 `--registry` pointe vers un fichier JSON sur un volume persistant, réservé aux exécutions de cette synchronisation et exclu de Git.
 
@@ -70,8 +70,8 @@ Utiliser la version de Node indiquée dans [`.node-version`](../../.node-version
 npm run sync:library -- --inspect
 
 # Après création et examen d'un véritable adaptateur supporté :
-npm run sync:library -- --dry-run --adapter /integration/library-adapter.ts --registry /persistent/maria-sync/registry.json
-npm run sync:library -- --apply --adapter /integration/library-adapter.ts --registry /persistent/maria-sync/registry.json
+npm run sync:library -- --dry-run --adapter /integration/library-adapter.ts --registry /persistent/corpus-sync/registry.json
+npm run sync:library -- --apply --adapter /integration/library-adapter.ts --registry /persistent/corpus-sync/registry.json
 ```
 
 Le mode `--apply` sans adaptateur s'arrête avant tout accès au backend. Une

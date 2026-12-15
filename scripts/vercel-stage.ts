@@ -166,7 +166,7 @@ export async function stageVercel(
         outputDirectory: null,
       },
       env: {
-        MARIA_BACKEND_URL: backend,
+        CAHIER_BACKEND_URL: backend,
         ...(publicOrigin ? { PUBLIC_APP_ORIGIN: publicOrigin } : {}),
       },
       gitSource: {

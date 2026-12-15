@@ -50,9 +50,9 @@ références cassées et routes absentes de la matrice ; il exécute aussi les p
 Spec Kit pour chaque domaine sans changer la sélection locale. Il ne remplace pas
 la revue sémantique ni les tests applicatifs de `npm run verify`.
 
-La prochaine nouvelle fonctionnalité prend le numéro 012. Pour une évolution,
-sélectionner son dossier selon [le guide](../docs/spec-kit.md), actualiser la
-spécification et ses critères, puis ajouter de nouvelles tâches au plan sans
-modifier rétroactivement les tâches de formalisation terminées.
+Pour une évolution, sélectionner son dossier selon [le guide](../docs/spec-kit.md),
+actualiser la spécification et ses critères, puis ajouter de nouvelles tâches au
+plan sans modifier rétroactivement les tâches de formalisation terminées.
 
 - [012 — BotID pour les connexions par clé](012-botid-login/spec.md) : intégration optionnelle et activation coordonnée.
+- [013 — Portabilité du corpus](013-portabilite-corpus/spec.md) · [Plan](013-portabilite-corpus/plan.md) · [Tâches](013-portabilite-corpus/tasks.md) · [Validation](013-portabilite-corpus/validation.md)

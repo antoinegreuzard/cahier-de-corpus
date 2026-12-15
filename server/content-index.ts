@@ -2,21 +2,22 @@ import type { Store } from "./archive.ts";
 import type { CorpusAccess } from "./corpus-blobs.ts";
 import { blobKey } from "./corpus-blobs.ts";
 import { boundedBody } from "./corpus-reader.ts";
-import { corpusUrl, resolveCorpusLink } from "../shared/corpus.ts";
-import { applicationHref } from "../shared/navigation.ts";
+import { corpusUrl } from "../shared/corpus.ts";
 import {
   type ContentResults,
   type IndexStatus,
   type Relations,
 } from "../shared/search.ts";
-import { CORPUS_DATABASE_BUDGET } from "./corpus-retention.ts";
+import { CORPUS_DATABASE_BUDGET, INDEX_LIMITS } from "./corpus-limits.ts";
+import {
+  DOCUMENT_LINK_LIMIT,
+  extractLinks,
+  resolveDocumentLink,
+} from "./document-links.ts";
 
-export const INDEX_LIMITS = {
-  fileBytes: 256 * 1024,
-  textBytes: 384 * 1024 * 1024,
-  dailyReads: 100000,
-  dailyWrites: 20000,
-};
+export { INDEX_LIMITS };
+const dailyThreshold = (limit: number, reserve: number) =>
+  limit - Math.min(reserve, Math.floor(limit / 2));
 const eligible = (path: string) =>
   /\.(md|markdown|txt|csv|json|jsonl|html|htm)$/i.test(path);
 const html = (path: string) => /\.html?$/i.test(path);
@@ -39,11 +40,11 @@ type Indexed = {
   links: string;
 };
 export { extractLinks } from "./document-links.ts";
-import { extractLinks } from "./document-links.ts";
 export function contentIndex(
   store: Store,
   access: CorpusAccess,
   databaseBytes = () => 0,
+  { limits = INDEX_LIMITS, databaseLimit = CORPUS_DATABASE_BUDGET } = {},
 ) {
   const db = store.db;
   db.exec(`CREATE TABLE IF NOT EXISTS reading_content (id INTEGER PRIMARY KEY, sha TEXT NOT NULL, kind INTEGER NOT NULL, bytes INTEGER NOT NULL, partial INTEGER NOT NULL, links TEXT NOT NULL, UNIQUE(sha,kind));
@@ -77,6 +78,7 @@ export function contentIndex(
     };
   const status = (): IndexStatus => ({
     enabled: state.enabled,
+    mode: "background",
     snapshot: state.snapshot,
     cursor: state.cursor,
     total: state.total,
@@ -87,7 +89,7 @@ export function contentIndex(
     day: state.day,
     reads: state.reads,
     writes: state.writes,
-    limits: INDEX_LIMITS,
+    limits,
     snapshotCurrent:
       !!state.snapshot &&
       state.snapshot === store.getSetting("corpusPublished"),
@@ -124,8 +126,8 @@ export function contentIndex(
         if (state.paused === "daily-budget") state.paused = "";
       }
       if (
-        state.reads >= INDEX_LIMITS.dailyReads - 15000 ||
-        state.writes >= INDEX_LIMITS.dailyWrites - 1500
+        state.reads >= dailyThreshold(limits.dailyReads, 15000) ||
+        state.writes >= dailyThreshold(limits.dailyWrites, 1500)
       ) {
         state.paused = "daily-budget";
         return status();
@@ -208,9 +210,9 @@ export function contentIndex(
         const measured = metrics();
         if (
           state.reads + measured.reads - before.reads >=
-            INDEX_LIMITS.dailyReads - 1000 ||
+            dailyThreshold(limits.dailyReads, 1000) ||
           state.writes + measured.writes - before.writes >=
-            INDEX_LIMITS.dailyWrites - 1000
+            dailyThreshold(limits.dailyWrites, 1000)
         ) {
           state.paused = "daily-budget";
           break;
@@ -237,11 +239,10 @@ export function contentIndex(
           state.cursor++;
           continue;
         }
-        const length = Math.min(file.bytes, INDEX_LIMITS.fileBytes);
+        const length = Math.min(file.bytes, limits.fileBytes);
         if (
-          state.bytes + length > INDEX_LIMITS.textBytes ||
-          databaseBytes() + length * 5 + 8 * 1024 * 1024 >=
-            CORPUS_DATABASE_BUDGET
+          state.bytes + length > limits.textBytes ||
+          databaseBytes() + length * 5 + 8 * 1024 * 1024 >= databaseLimit
         ) {
           state.paused = "storage-budget";
           break;
@@ -258,7 +259,9 @@ export function contentIndex(
         const body = (await boundedBody(object.body, length)).toString("utf8");
         // A concurrent publication cannot expose new content through an older snapshot.
         const links = extractLinks(body, html(file.path));
-        const partial = Number(length < file.bytes || links.length >= 256);
+        const partial = Number(
+          length < file.bytes || links.length >= DOCUMENT_LINK_LIMIT,
+        );
         db.transaction(() => {
           db.prepare(
             "INSERT INTO reading_content(sha,kind,bytes,partial,links) VALUES(?,?,?,?,?)",
@@ -382,32 +385,10 @@ export function contentIndex(
       row =
         file &&
         relationCache.rows.get(file.sha256 + ":" + Number(html(file.path)));
-    const resolve = (
-      base: string,
-      href: string,
-    ): {
-      path: string;
-      fragment: string;
-      snapshot?: string;
-      member?: string;
-    } | null => {
-      const app = applicationHref(href);
-      if (app) {
-        const u = new URL(app, "https://local.invalid");
-        return u.pathname === "/corpus" && u.searchParams.get("path")
-          ? {
-              path: u.searchParams.get("path")!,
-              fragment: u.searchParams.get("fragment") || "",
-              snapshot: u.searchParams.get("snapshot") || undefined,
-              member: u.searchParams.get("member") || undefined,
-            }
-          : null;
-      }
-      return resolveCorpusLink(base, href);
-    };
     const outgoing: Relations["outgoing"] = [];
+    const roots = access.corpus.linkRoots();
     for (const href of row?.links || []) {
-      const target = resolve(path, href);
+      const target = resolveDocumentLink(path, href, roots);
       if (
         !target ||
         (target.path === path &&
@@ -480,7 +461,7 @@ export function contentIndex(
         relationCache.rows
           .get(source.sha256 + ":" + Number(html(source.path)))
           ?.links.some((h) => {
-            const ref = resolve(source.path, h);
+            const ref = resolveDocumentLink(source.path, h, roots);
             return (
               ref?.path === path &&
               (!ref.snapshot || ref.snapshot === index.snapshot)
@@ -504,7 +485,8 @@ export function contentIndex(
       );
     else if (row.partial) {
       if (file && row.bytes < file.bytes) coverage.outgoing.push("text-limit");
-      if (row.links.length >= 256) coverage.outgoing.push("link-limit");
+      if (row.links.length >= DOCUMENT_LINK_LIMIT)
+        coverage.outgoing.push("link-limit");
       if (!coverage.outgoing.length) coverage.outgoing.push("legacy-partial");
     }
     if (state.snapshot !== index.snapshot)

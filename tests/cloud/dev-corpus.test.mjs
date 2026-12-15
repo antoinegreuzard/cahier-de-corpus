@@ -18,10 +18,10 @@ import {
 } from "../../scripts/dev-corpus.ts";
 
 test("local corpus refuses remote backends before creating data and preserves dedicated credentials", (t) => {
-  const parent = mkdtempSync(path.join(tmpdir(), "maria-dev-settings-"));
+  const parent = mkdtempSync(path.join(tmpdir(), "cahier-dev-settings-"));
   t.after(() => rmSync(parent, { recursive: true, force: true }));
   const directory = path.join(parent, "dedicated");
-  const env = { MARIA_DEV_CORPUS_DIR: directory };
+  const env = { CAHIER_DEV_CORPUS_DIR: directory };
   for (const backend of [
     "https://example.workers.dev",
     "http://192.0.2.10:3001",
@@ -30,25 +30,50 @@ test("local corpus refuses remote backends before creating data and preserves de
     "invalid",
   ])
     assert.throws(
-      () => localCorpusSettings({ ...env, MARIA_BACKEND_URL: backend }),
+      () => localCorpusSettings({ ...env, CAHIER_BACKEND_URL: backend }),
       /backend distant|API locale/,
     );
+  assert.throws(
+    () =>
+      localCorpusSettings({
+        ...env,
+        CAHIER_BACKEND_URL: "https://archives.example.test",
+      }),
+    /backend distant/,
+  );
   assert.equal(existsSync(directory), false);
   const settings = localCorpusSettings({
     ...env,
-    MARIA_BACKEND_URL: "http://localhost:3001",
+    CAHIER_BACKEND_URL: "http://localhost:3001",
     PUBLIC_APP_ORIGIN: "https://example.invalid",
   });
   assert.equal(settings.origin, "http://127.0.0.1:3000");
   assert.notEqual(settings.admin, settings.reader);
   assert.ok(settings.admin.length >= 32 && settings.reader.length >= 32);
   assert.equal(statSync(settings.keysPath).mode & 0o777, 0o600);
+  const keys = JSON.parse(readFileSync(settings.keysPath, "utf8"));
+  assert.equal(keys.kind, "cahier-de-corpus-dev-corpus-v1");
   assert.deepEqual(localCorpusSettings(env), settings);
+  const legacyKeys = JSON.stringify({
+    ...keys,
+    kind: "instance-existante-dev-corpus-v1",
+  });
+  writeFileSync(settings.keysPath, legacyKeys);
+  const archiveNamespace = "instance-existante-ExistingArchive";
+  mkdirSync(path.join(directory, "state", "do", archiveNamespace), {
+    recursive: true,
+  });
+  assert.deepEqual(localCorpusSettings({ CAHIER_DEV_CORPUS_DIR: directory }), {
+    ...settings,
+    archiveObject: "instance-existante",
+    archiveNamespace,
+  });
+  assert.equal(readFileSync(settings.keysPath, "utf8"), legacyKeys);
   const unknown = path.join(parent, "unknown");
   mkdirSync(unknown);
   writeFileSync(path.join(unknown, "keep.txt"), "local data");
   assert.throws(
-    () => localCorpusSettings({ MARIA_DEV_CORPUS_DIR: unknown }),
+    () => localCorpusSettings({ CAHIER_DEV_CORPUS_DIR: unknown }),
     /rien n’est remplacé/,
   );
   assert.equal(
@@ -68,7 +93,7 @@ test("local corpus child environment excludes inherited production configuration
       HTTPS_PROXY: "http://proxy.test",
       NODE_EXTRA_CA_CERTS: "/fixture/ca",
       CODEX_SANDBOX_NETWORK_DISABLED: "1",
-      MARIA_ADMIN_TOKEN: "fixture",
+      CAHIER_ADMIN_TOKEN: "fixture",
       E2E_ADMIN_TOKEN: "fixture",
       CLOUDFLARE_API_TOKEN: "fixture",
       VERCEL_TOKEN: "fixture",
@@ -88,10 +113,17 @@ test("local corpus child environment excludes inherited production configuration
   );
 });
 
-test("local Cloudflare corpus stores originals, preserves roles, searches, and reopens without reseeding or losing local data", async (t) => {
-  const parent = mkdtempSync(path.join(tmpdir(), "maria-dev-cloud-"));
+test("local Cloudflare corpus reopens a previous namespace without reseeding or losing data", async (t) => {
+  const parent = mkdtempSync(path.join(tmpdir(), "cahier-dev-cloud-"));
+  const environment = { CAHIER_DEV_CORPUS_DIR: path.join(parent, "data") };
+  const initial = localCorpusSettings(environment);
+  const archiveObject = "instance-existante";
+  const archiveNamespace = `${archiveObject}-PreviousArchive`;
+  const keys = readFileSync(initial.keysPath, "utf8");
   const settings = {
-    ...localCorpusSettings({ MARIA_DEV_CORPUS_DIR: path.join(parent, "data") }),
+    ...initial,
+    archiveObject,
+    archiveNamespace,
     apiPort: 0,
   };
   let cloud = createLocalCorpus(settings);
@@ -101,6 +133,10 @@ test("local Cloudflare corpus stores originals, preserves roles, searches, and r
   });
   const first = await cloud.ready;
   assert.equal(first.seeded, true);
+  const namespace = await cloud.mf.getDurableObjectNamespace("ARCHIVE");
+  assert.deepEqual(await cloud.mf.listDurableObjectIds("CahierArchive"), [
+    namespace.idFromName(settings.archiveObject).toString(),
+  ]);
   const request = (route, options = {}) =>
     cloud.mf.dispatchFetch("http://localhost" + route, {
       redirect: "manual",
@@ -234,7 +270,11 @@ test("local Cloudflare corpus stores originals, preserves roles, searches, and r
     403,
   );
   await cloud.mf.dispose();
-  cloud = createLocalCorpus(settings);
+  const migrated = localCorpusSettings(environment);
+  assert.equal(readFileSync(initial.keysPath, "utf8"), keys);
+  assert.equal(migrated.archiveObject, archiveObject);
+  assert.equal(migrated.archiveNamespace, archiveNamespace);
+  cloud = createLocalCorpus({ ...migrated, apiPort: 0 });
   const reopened = await cloud.ready;
   assert.equal(reopened.seeded, false);
   assert.equal(reopened.snapshot, first.snapshot);

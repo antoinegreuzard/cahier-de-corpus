@@ -39,7 +39,7 @@ const record = {
 
 test("Vercel origin can authenticate; unrelated origins, malformed origins and reader writes are refused", async (t) => {
   const { post, token, request, viewerToken } = await fixture(t, {
-    publicOrigin: "https://maria.example.test",
+    publicOrigin: "https://cahier.example.test",
     secureCookies: true,
   });
   const login = await post(
@@ -47,7 +47,7 @@ test("Vercel origin can authenticate; unrelated origins, malformed origins and r
     { token },
     {
       "content-type": "application/json",
-      origin: "https://maria.example.test",
+      origin: "https://cahier.example.test",
     },
   );
   assert.equal(login.status, 200);
@@ -56,7 +56,7 @@ test("Vercel origin can authenticate; unrelated origins, malformed origins and r
   assert.match(login.headers.get("set-cookie"), /SameSite=Strict/);
   for (const origin of [
     "null",
-    "https://maria.example.test.attacker.example",
+    "https://cahier.example.test.attacker.example",
     "https://other.vercel.app",
   ])
     assert.equal(
@@ -153,7 +153,7 @@ test("session and admin request limits precede storage and parsing without block
   });
   let now = Date.now();
   t.mock.method(Date, "now", () => now);
-  const cookie = "maria_session=" + randomBytes(32).toString("hex");
+  const cookie = "cahier_session=" + randomBytes(32).toString("hex");
   const sessionProbe = () =>
     request("/api/admin/session", { headers: { cookie } });
 

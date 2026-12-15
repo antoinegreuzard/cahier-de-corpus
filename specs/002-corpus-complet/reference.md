@@ -4,7 +4,7 @@
 > Les états et preuves datés ci-dessous sont conservés ; cette migration ne valide
 > ni une nouvelle implémentation ni une mise en service. Voir [le catalogue](../README.md).
 
-Le transfert parcourt récursivement le dossier configuré par `MARIA_CORPUS_FOLDER_ID`. Il conserve le carnet et ses versions antérieures. Le lecteur « Tout le corpus » expose les dossiers, les originaux, les liens relatifs et les atlas HTML. Le [connecteur à quatre fichiers](../003-connecteur-work/spec.md) décrit le contrat historique. Une pièce d’archive est consultable depuis son ZIP et garde une identité distincte d’un fichier Library individuel.
+Le transfert parcourt récursivement le dossier configuré par `CAHIER_CORPUS_FOLDER_ID`. Il conserve le carnet et ses versions antérieures. Le lecteur « Tout le corpus » expose les dossiers, les originaux, les liens relatifs et les atlas HTML. Le [connecteur à quatre fichiers](../003-connecteur-work/spec.md) décrit le contrat historique. Une pièce d’archive est consultable depuis son ZIP et garde une identité distincte d’un fichier Library individuel.
 
 ## Stockage et publication
 
@@ -33,10 +33,10 @@ sont 100 000 lignes écrites et 5 millions lues. Un dépassement du plan gratuit
 bloque les opérations plutôt que de déclencher une facturation automatique.
 Le code ne change aucun abonnement ou réglage de facturation du compte.
 
-Le corpus est limité à **3 Gio d’originaux uniques**, en incluant les réservations
-d’envoi. Une seconde garde porte sur **4 Gio pour la base SQLite** et conserve
-une marge pour l’inventaire. Les métadonnées, index, anciennes versions et autres
-services du compte consomment aussi du stockage.
+Par défaut, le plafond est de **3 Gio d’originaux uniques**, réservations d’envoi
+incluses, et de **4 Gio pour la base SQLite** des profils historiques. Chaque
+installation peut régler ces limites. Les métadonnées, index, anciennes versions
+et autres services du compte consomment aussi du stockage.
 
 Lors de la préparation du lot, le serveur estime le volume à recevoir à partir
 des fichiers manquants. Cette estimation peut dépasser le volume réellement stocké
@@ -46,7 +46,7 @@ Worker `CORPUS_RETENTION_TRIGGER_PERCENT` et `CORPUS_RETENTION_TARGET_PERCENT`
 permettent de régler ces seuils, avec `0 < cible < déclenchement ≤ 100`. Toute
 variable absente prend sa valeur par défaut. Si la paire résultante est
 invalide, les deux seuils reprennent leurs valeurs par défaut. Les plafonds de
-3 et 4 Gio restent les limites d’admission. Le nettoyage traite les **anciens
+l’installation fixent les limites d’admission. Le nettoyage traite les **anciens
 contenus remplacés**, du plus ancien au plus récent.
 Une copie n'est supprimable que si **chaque fichier qui l'utilise possède une
 version plus récente, vérifiée, conservée et déjà publiée**. Sont toujours protégés :
@@ -60,7 +60,7 @@ version plus récente, vérifiée, conservée et déjà publiée**. Sont toujour
 
 Les métadonnées, empreintes et numéros des versions purgées restent conservés
 pour la traçabilité et les contrôles de cohérence. Les octets sont supprimés
-transactionnellement, avec un bilan `storage.lastPrune` dans `maria_corpus_status`
+transactionnellement, avec un bilan `storage.lastPrune` dans `cahier_corpus_status`
 (`at`, `contents`, `bytes` pour la dernière passe de nettoyage). Une ancienne
 publication peut donc contenir des versions devenues indisponibles. Leur lien
 renvoie HTTP 410 avec un message explicite ; elles ne sont plus proposées dans
@@ -71,10 +71,10 @@ est durable et le nettoyage continue après interruption, sans que la tâche Wor
 relance les envois pour déclencher chaque passe. Le serveur s’arrête lorsque la
 cible est atteinte ou lorsqu’il ne reste plus de copie éligible. Un même blob
 peut être référencé par plusieurs versions et compte pour son seul volume réel.
-Le panneau administratif **Stockage du corpus** affiche les octets stockés,
-réservés, libres, récupérables et protégés, le volume SQLite, le résultat de la
-dernière passe et le cumul des passes automatiques depuis la mise à jour. Le
-nettoyage réservé aux ZIP retirés de la racine dispose de son propre bilan.
+Le champ `corpusStorage` de l’API privée `GET /api/admin/status` indique les octets
+stockés, réservés, libres, récupérables et protégés, le volume SQLite, le résultat
+de la dernière passe et le cumul des passes automatiques depuis la mise à jour.
+Le nettoyage réservé aux ZIP retirés de la racine dispose de son propre bilan.
 
 `CORPUS_RETENTION_RETRY_REQUIRED` indique à Work d’attendre l’évolution du statut.
 Après une erreur de capacité transitoire, la tâche peut reprendre le même envoi
@@ -220,7 +220,7 @@ n’importe rien et n’exécute aucun contenu du corpus :
 ```sh
 python scripts/corpus-export.py inventaire.json export/
 python scripts/corpus-export.py inventaire.json export/ \
-  --files miroir/Lettre-Maria --after inventaire-apres.json --missing statut.json
+  --files miroir/corpus --after inventaire-apres.json --missing statut.json
 ```
 
 Le second inventaire doit être fraîchement relu, pas recopié. Les contrôles
@@ -236,26 +236,26 @@ la référence interne `{download_url, file_id, mime_type?, file_name?}`. Ne pas
 fabriquer cette référence, fournir un lien de consultation Library ou conserver
 les liens temporaires dans le prompt ou les logs.
 
-1. `maria_corpus_begin(manifest)` valide l’inventaire et retourne `run.id`,
+1. `cahier_corpus_begin(manifest)` valide l’inventaire et retourne `run.id`,
    `counts` et les 100 premiers `missing`. Refaire l’appel avec le même inventaire
    reprend la session ; les octets déjà validés avec les mêmes métadonnées sont
    réutilisés. Cette réutilisation exige une date source non nulle.
-2. `maria_corpus_status(runId, offset=0)` donne les fichiers restant à envoyer.
+2. `cahier_corpus_status(runId, offset=0)` donne les fichiers restant à envoyer.
    Après chaque envoi, **relire la page zéro** : la liste des manquants rétrécit.
    Une pagination avec offsets croissants pendant les mutations sauterait des fichiers.
-3. Pour chaque original : `maria_corpus_file(runId, libraryId, file, sha256,
+3. Pour chaque original : `cahier_corpus_file(runId, libraryId, file, sha256,
 metadataAfter)`. `metadataAfter` reprend exactement les sept champs du fichier
    dans l’inventaire, relus après son téléchargement. SHA-256 est calculé sur les
    octets originaux. Le stockage contrôle la taille réelle du flux et son SHA-256
    avant de rendre les morceaux lisibles.
-4. Pour les petits fichiers : `maria_corpus_pack(runId, archive)`. Un ZIP contient
+4. Pour les petits fichiers : `cahier_corpus_pack(runId, archive)`. Un ZIP contient
    `manifest.json` et `files/<libraryId>` ; le manifeste est
    `{"files":[{"libraryId":"...","metadataAfter":{...},"sha256":"..."}]}`.
    Maximum 100 fichiers, 8 Mio compressés, 16 Mio décompressés, 8 Mio par entrée,
    1 Mio de manifeste. Tous les octets sont vérifiés avant d’enregistrer les reçus.
    L’exporteur garde une marge avec des lots de 7 Mio de fichiers bruts.
 5. Quand `received == total`, relire **toute** l’arborescence et la pagination.
-   `maria_corpus_commit(runId, manifest)` valide ce manifeste final. Un reçu
+   `cahier_corpus_commit(runId, manifest)` valide ce manifeste final. Un reçu
    indique `changed`, `releaseAt`, `notify` et `published: false` : l’alarme publie.
    Rejouer un commit déjà confirmé retourne `replayed: true`, `notify: false`.
 
@@ -266,8 +266,9 @@ du même envoi, jamais en inventant un reçu.
 
 ## Lecteur et liens
 
-Les liens Markdown relatifs et `/Lettre Maria/...` se résolvent dans la même
-publication, y compris fragments, espaces et accents. Les Markdown, textes,
+Les liens Markdown relatifs et ceux ancrés dans le dossier Work d’origine se
+résolvent dans la même publication, y compris avec des fragments, des espaces
+et des accents. Les Markdown, textes,
 JSON, CSV, images et PDF ont un lecteur ; tous les formats gardent un téléchargement.
 Les scripts du corpus restent du texte et ne sont pas exécutés par l’importeur.
 
@@ -301,8 +302,8 @@ autorisé ne sont pas réécrits comme s’ils en faisaient partie.
 ## Mise en service
 
 1. Exécuter `npm run verify`. Le [corpus fictif local](../../README.md#essayer-en-local) permet de contrôler les lecteurs et les formats.
-2. Configurer `MARIA_CORPUS_FOLDER_ID` avec les 32 caractères hexadécimaux minuscules fournis par Library, sur le Worker et, le cas échéant, dans l’environnement de `scripts/corpus-export.py`. Configurer `OAUTH_KV` pour le connecteur Work, avec le namespace de sa propre installation.
-3. Dans une instance de test, autoriser le connecteur avec le scope `maria.corpus`, vérifier un transfert complet et confirmer le rejeu sans doublon. Contrôler la conservation des liens relatifs, des titres et des originaux.
+2. Configurer `CAHIER_CORPUS_FOLDER_ID` avec les 32 caractères hexadécimaux minuscules fournis par Library, sur le Worker et, le cas échéant, dans l’environnement de `scripts/corpus-export.py`. Configurer `OAUTH_KV` pour le connecteur Work, avec le namespace de sa propre installation.
+3. Dans une instance de test, autoriser le connecteur avec le scope `cahier.corpus`, vérifier un transfert complet et confirmer le rejeu sans doublon. Contrôler la conservation des liens relatifs, des titres et des originaux.
 4. Vérifier la réception et la publication séparément sur le corpus fictif. Le [protocole de démonstration](../../docs/work-corpus-prompt.txt) résume les contrôles à exercer.
 
 Conserver le point de reprise et le dernier lot publié lorsque le transfert échoue. Préparer le retour arrière avant d’activer une purge des copies stockées.

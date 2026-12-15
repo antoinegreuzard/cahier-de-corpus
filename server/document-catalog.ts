@@ -10,7 +10,7 @@ import {
   type SearchOptions,
 } from "../shared/search.ts";
 import type { ContentIndex } from "./content-index.ts";
-function category(path: string): Category {
+export function documentCategory(path: string): Category {
   const name = fold(path);
   return /veille/.test(name)
     ? "veille"
@@ -25,6 +25,26 @@ function category(path: string): Category {
             : /suivi|atlas|releve|audit/.test(name)
               ? "travaux"
               : "sources";
+}
+
+type CatalogOrder = Pick<
+  CatalogDocument,
+  "path" | "bytes" | "imported_at" | "modifiedAt"
+>;
+
+export function compareCatalogDocuments(
+  a: CatalogOrder,
+  b: CatalogOrder,
+  sort = "name",
+) {
+  const primary =
+    sort === "recent"
+      ? Date.parse(b.modifiedAt || b.imported_at) -
+        Date.parse(a.modifiedAt || a.imported_at)
+      : sort === "size"
+        ? b.bytes - a.bytes
+        : Number(a.path.includes("/")) - Number(b.path.includes("/"));
+  return primary || a.path.localeCompare(b.path, "fr", { numeric: true });
 }
 
 // Build cards from indexed metadata, never by loading thousands of originals.
@@ -66,7 +86,7 @@ export function documentCatalog(store: Store, corpus?: Corpus) {
         title:
           original?.title ||
           filename.replace(/\.[^.]+$/, "").replace(/[_-]+/g, " "),
-        category: original?.category || category(filename),
+        category: original?.category || documentCategory(filename),
         excerpt: f.path,
         filename,
         version: f.version,
@@ -86,11 +106,7 @@ export function documentCatalog(store: Store, corpus?: Corpus) {
         path: d.source_key,
       })),
     );
-    documents.sort(
-      (a, b) =>
-        Number(a.path.includes("/")) - Number(b.path.includes("/")) ||
-        a.path.localeCompare(b.path, "fr", { numeric: true }),
-    );
+    documents.sort(compareCatalogDocuments);
     const value = {
       documents,
       remaining,
@@ -140,19 +156,9 @@ export function documentCatalog(store: Store, corpus?: Corpus) {
             : fold(d.title + " " + d.path).includes(search)) ||
           textMatches?.has(d.id)),
     );
-    if (options?.sort === "recent")
-      documents.sort(
-        (a, b) =>
-          Date.parse(b.modifiedAt || b.imported_at) -
-            Date.parse(a.modifiedAt || a.imported_at) ||
-          a.path.localeCompare(b.path, "fr", { numeric: true }),
-      );
-    if (options?.sort === "size")
-      documents.sort(
-        (a, b) =>
-          b.bytes - a.bytes ||
-          a.path.localeCompare(b.path, "fr", { numeric: true }),
-      );
+    const sort = options?.sort;
+    if (sort === "recent" || sort === "size")
+      documents.sort((a, b) => compareCatalogDocuments(a, b, sort));
     return {
       documents: documents.slice(offset, offset + limit).map((d) => ({
         ...d,

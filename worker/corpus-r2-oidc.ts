@@ -1,7 +1,7 @@
 import { z } from "zod";
 
 const issuer = "https://token.actions.githubusercontent.com";
-const audience = "lettre-maria-r2-copy";
+const audience = "cahier-de-corpus-r2-copy";
 export type CorpusR2GitHubEnvironment = {
   CORPUS_R2_GITHUB_REPOSITORY?: string;
   CORPUS_R2_GITHUB_REPOSITORY_ID?: string;

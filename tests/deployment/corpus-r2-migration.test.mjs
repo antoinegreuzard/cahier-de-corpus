@@ -5,7 +5,7 @@ import { migrate } from "../../scripts/corpus-r2-migration.mjs";
 const now = Date.parse("2026-12-14T13:00:00Z");
 const env = {
   CLOUDFLARE_ACCOUNT_ID: "a".repeat(32),
-  MARIA_BACKEND_URL: "https://fixture.workers.dev",
+  CAHIER_BACKEND_URL: "https://fixture.workers.dev",
   CORPUS_R2_BUCKET: "fixture-private-corpus",
   CLOUDFLARE_API_TOKEN: "fixture-account-token",
   ACTIONS_ID_TOKEN_REQUEST_URL: "https://example.actions.githubusercontent.com",
@@ -63,11 +63,14 @@ function fixture({
     }
     if (url.hostname.endsWith(".actions.githubusercontent.com")) {
       calls.push("oidc");
-      assert.equal(url.searchParams.get("audience"), "lettre-maria-r2-copy");
+      assert.equal(
+        url.searchParams.get("audience"),
+        "cahier-de-corpus-r2-copy",
+      );
       return Response.json({ value: "header.payload.signature" });
     }
     assert.equal(url.pathname, "/api/ops/corpus-r2-batch");
-    const index = Number(init.headers["x-maria-r2-batch"]);
+    const index = Number(init.headers["x-cahier-r2-batch"]);
     calls.push(index);
     assert.equal(index, preflights);
     assert.equal(init.body, undefined);

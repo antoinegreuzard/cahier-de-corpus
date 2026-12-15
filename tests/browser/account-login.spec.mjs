@@ -34,7 +34,7 @@ for (const javaScriptEnabled of [true, false]) {
           const started = await f.start(provider);
           await page.context().addCookies([
             {
-              name: "maria_oauth",
+              name: "cahier_oauth",
               value: started.cookie.split("=")[1],
               domain: new URL(origin).hostname,
               path: "/api/auth",
@@ -110,7 +110,7 @@ for (const javaScriptEnabled of [true, false]) {
               { allowed: true, role },
             ]);
             const session = (await page.context().cookies(origin)).find(
-              (cookie) => cookie.name === "maria_session",
+              (cookie) => cookie.name === "cahier_session",
             );
             expect(session).toMatchObject({
               httpOnly: true,

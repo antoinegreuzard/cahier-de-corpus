@@ -71,7 +71,7 @@ test("SSR renders metadata on direct routes; anonymous HTML/RSC never include pr
   expect(requests).toHaveLength(1);
   expect(requests[0].path).toMatch(/^\/api\/page-data\?/);
   for (const req of requests) {
-    expect(req.cookies).toEqual(["maria_session"]);
+    expect(req.cookies).toEqual(["cahier_session"]);
     expect(req.authorization).toBe(false);
   }
   const fresh = await page.request.get("/documents");

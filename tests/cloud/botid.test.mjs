@@ -9,8 +9,8 @@ test("Vercel relay contract to real Worker: valid browser proof, direct bypass d
   const secret = randomBytes(32).toString("hex");
   const { mf, reader, admin } = createCloud({
     oauth: {
-      MARIA_BOTID_REQUIRED: "true",
-      MARIA_BOTID_SECRET: secret,
+      CAHIER_BOTID_REQUIRED: "true",
+      CAHIER_BOTID_SECRET: secret,
     },
   });
   t.after(() => mf.dispose());
@@ -28,12 +28,12 @@ test("Vercel relay contract to real Worker: valid browser proof, direct bypass d
     assert.equal(direct.status, 403);
     assert.equal(direct.headers.has("set-cookie"), false);
     const response = await keyLogin(
-      new Request("https://maria.example.test/auth/key", {
+      new Request("https://cahier.example.test/auth/key", {
         method: "POST",
         body,
         headers: {
           "content-type": "application/json",
-          origin: "https://maria.example.test",
+          origin: "https://cahier.example.test",
         },
       }),
       "/api/session",

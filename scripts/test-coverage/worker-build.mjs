@@ -6,7 +6,7 @@ import { createInstrumenter } from "istanbul-lib-instrument";
 import { root, coverageDir, inventory, compile } from "./scope.mjs";
 
 assert.equal(
-  process.env.MARIA_COVERAGE,
+  process.env.CAHIER_COVERAGE,
   "true",
   "Construction réservée aux tests de couverture.",
 );
@@ -41,6 +41,8 @@ const result = spawnSync(
     "deploy",
     ".local/coverage-src/worker/index.ts",
     "--dry-run",
+    "--config",
+    "wrangler.jsonc",
     "--outdir",
     ".local/coverage-worker",
   ],
@@ -50,7 +52,8 @@ const result = spawnSync(
     env: {
       ...process.env,
       WRANGLER_SEND_METRICS: "false",
-      XDG_CONFIG_HOME: process.env.XDG_CONFIG_HOME || "/tmp/maria-cloud-config",
+      XDG_CONFIG_HOME:
+        process.env.XDG_CONFIG_HOME || "/tmp/cahier-cloud-config",
     },
   },
 );

@@ -1,5 +1,9 @@
 import { test, expect } from "../helpers/browser-fixtures.mjs";
 import AxeBuilder from "@axe-core/playwright";
+import {
+  FILE_IMPORT_ORIGIN,
+  LEGACY_LIBRARY_IMPORT_ORIGIN,
+} from "../../shared/branding.ts";
 
 async function readerLogin(page) {
   await page.getByLabel("Clé d’accès").fill(process.env.E2E_VIEWER_TOKEN);
@@ -51,6 +55,43 @@ test("Work receipt status never implies a live connection and keeps the last suc
   ).toHaveCount(0);
 });
 
+test("an administrator can start and monitor the configured corpus source", async ({
+  page,
+  fixtures,
+}) => {
+  await fixtures([
+    { path: "/api/admin/status", merge: { corpusSyncAvailable: true } },
+  ]);
+  let state = null;
+  await page.route("**/api/admin/corpus-sync", (route) => {
+    const start = route.request().method() === "POST";
+    if (start) state = "running";
+    return route.fulfill({
+      status: start ? 202 : 200,
+      json: {
+        source: "s3",
+        job: state ? { state, at: "2026-10-25T06:52:51.749Z" } : null,
+      },
+    });
+  });
+  await page.goto("/");
+  await readerLogin(page);
+  await page.getByRole("link", { name: "Gérer les archives" }).first().click();
+  await page
+    .getByLabel("Clé d’administration")
+    .fill(process.env.E2E_ADMIN_TOKEN);
+  await page.getByRole("button", { name: "Se connecter" }).click();
+
+  const start = page.getByRole("button", { name: "Lancer la synchronisation" });
+  await expect(page.getByText("Source configurée · Amazon S3")).toBeVisible();
+  await start.click();
+  await expect(start).toBeDisabled();
+  await expect(page.getByText(/Synchronisation en cours/)).toBeVisible();
+  state = "complete";
+  await expect(page.getByText(/Synchronisation terminée/)).toBeVisible();
+  await expect(start).toBeEnabled();
+});
+
 test("configured account providers are accessible and the key remains a fallback", async ({
   page,
   fixtures,
@@ -97,11 +138,11 @@ test("session restoration never displays the login form and header actions have 
   await fixtures([{ path: "/api/access", delay: 300 }]);
   const response = await page.reload({ waitUntil: "domcontentloaded" });
   const html = await response.text();
-  expect(html).toContain("Une lettre.");
+  expect(html).toContain("Archives de recherche");
   expect(html).not.toContain('id="access-key"');
   await expect(page.getByLabel("Clé d’accès")).toHaveCount(0);
   await expect(
-    page.getByRole("heading", { name: "Une lettre. Une recherche ouverte." }),
+    page.getByRole("heading", { name: "Archives de recherche" }),
   ).toBeVisible();
   await expect(
     page
@@ -138,7 +179,7 @@ test("reader and administrator can import, publish, search, compare and download
   await page.goto("/");
   await readerLogin(page);
   await expect(
-    page.getByRole("heading", { name: "Une lettre. Une recherche ouverte." }),
+    page.getByRole("heading", { name: "Archives de recherche" }),
   ).toBeVisible();
 
   await page.getByRole("link", { name: "Gérer les archives" }).first().click();
@@ -200,6 +241,15 @@ test("reader and administrator can import, publish, search, compare and download
   await expect(
     page.getByText("Observation corrigée, toujours indécidable."),
   ).toBeVisible();
+  const original = await page
+    .getByRole("link", { name: "Fichier original", exact: true })
+    .getAttribute("href");
+  expect(original).toMatch(/^\/api\/documents\/[a-f0-9]+\/download\/2$/u);
+  const detail = await page.request.get(
+    original.replace(/\/download\/2$/u, ""),
+  );
+  expect(detail.ok()).toBe(true);
+  expect((await detail.json()).origin).toBe(FILE_IMPORT_ORIGIN);
   await page.getByRole("button", { name: "Comparer à la précédente" }).click();
   await expect(
     page.getByRole("heading", { name: "Différences avec la version 1" }),
@@ -248,7 +298,7 @@ test("mobile navigation and reading do not overflow", async ({ page }) => {
   await page.goto("/");
   await readerLogin(page);
   await expect(
-    page.getByRole("heading", { name: "Une lettre. Une recherche ouverte." }),
+    page.getByRole("heading", { name: "Archives de recherche" }),
   ).toBeVisible();
   expect(
     await page.evaluate(
@@ -269,11 +319,13 @@ test("mobile navigation and reading do not overflow", async ({ page }) => {
   ).toBe(true);
 });
 
-async function seed(page, sourceKey, title, content) {
+async function seed(page, sourceKey, title, content, origin) {
   const headers = { authorization: `Bearer ${process.env.E2E_ADMIN_TOKEN}` };
   const result = await page.request.post("/api/admin/import", {
     headers,
-    data: { documents: [{ sourceKey, filename: sourceKey, title, content }] },
+    data: {
+      documents: [{ sourceKey, filename: sourceKey, title, content, origin }],
+    },
   });
   expect(result.ok()).toBe(true);
   expect(
@@ -281,7 +333,7 @@ async function seed(page, sourceKey, title, content) {
   ).toBe(true);
 }
 async function accessible(page) {
-  await expect(page).toHaveTitle(/Lettre Maria/);
+  await expect(page).toHaveTitle("Cahier de corpus");
   const result = await new AxeBuilder({ page })
     .withTags(["wcag2a", "wcag2aa", "wcag21aa"])
     .analyze();
@@ -311,7 +363,7 @@ test("private login, logout and session renewal work without exposing archives",
   await readerLogin(page);
   await page.reload();
   await expect(
-    page.getByRole("heading", { name: "Une lettre. Une recherche ouverte." }),
+    page.getByRole("heading", { name: "Archives de recherche" }),
   ).toBeVisible();
   await page.getByRole("button", { name: "Fermer la session" }).click();
   await expect(page.getByLabel("Clé d’accès")).toBeVisible();
@@ -326,11 +378,12 @@ test("accessible overview, document search and reading, including an empty searc
     "accessibility.md",
     "Contrôle de lecture",
     "Observation destinée aux tests navigateur.",
+    LEGACY_LIBRARY_IMPORT_ORIGIN,
   );
   await page.goto("/");
   await readerLogin(page);
   await expect(
-    page.getByRole("heading", { name: "Une lettre. Une recherche ouverte." }),
+    page.getByRole("heading", { name: "Archives de recherche" }),
   ).toBeVisible();
   await accessible(page);
   await page.getByRole("link", { name: "Les documents", exact: true }).click();
@@ -349,6 +402,14 @@ test("accessible overview, document search and reading, including an empty searc
   await expect(
     page.getByText("Observation destinée aux tests navigateur."),
   ).toBeVisible();
+  await expect(
+    page.getByText(FILE_IMPORT_ORIGIN, { exact: true }),
+  ).toBeVisible();
+  await expect(
+    page.getByText(LEGACY_LIBRARY_IMPORT_ORIGIN, { exact: true }),
+  ).toHaveCount(0);
+  const detail = await page.request.get(`/api${new URL(page.url()).pathname}`);
+  expect((await detail.json()).origin).toBe(LEGACY_LIBRARY_IMPORT_ORIGIN);
   await accessible(page);
 });
 

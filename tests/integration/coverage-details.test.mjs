@@ -176,4 +176,11 @@ test("coverage wording handles legacy responses and every pause without promisin
     relationCoverageMessages({ incomingPartial: false }, "incoming"),
     [],
   );
+  assert.match(
+    relationCoverageMessages(
+      { coverage: { incoming: ["scan-limit"], index: status } },
+      "incoming",
+    )[0],
+    /références parcourues/,
+  );
 });

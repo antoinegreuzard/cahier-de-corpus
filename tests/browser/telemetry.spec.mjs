@@ -1,5 +1,5 @@
 import { test, expect } from "../helpers/browser-fixtures.mjs";
-const origin = "https://maria.example.test";
+const origin = "https://cahier-de-corpus.example.test";
 test("Next SDK hooks sanitize outgoing URLs under the nonce CSP; local visits never load collectors", async ({
   page,
 }) => {

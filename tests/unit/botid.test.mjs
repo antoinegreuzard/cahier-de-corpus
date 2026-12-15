@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { randomBytes } from "node:crypto";
+import { createHash, createHmac, randomBytes } from "node:crypto";
 import {
   signBotIdProof,
   verifyBotIdProof,
@@ -48,11 +48,30 @@ test("BotID proof is bound to key, endpoint, secret and short validity", () => {
   assert.throws(() => signBotIdProof("invalid", path, token));
 });
 
+test("an installation can validate a short-lived proof from its previous relay", () => {
+  const digest = createHash("sha256").update(token).digest("hex");
+  const signature = createHmac("sha256", Buffer.from(secret, "hex"))
+    .update(
+      JSON.stringify(["ancien-botid-v1", "POST", path, digest, String(now)]),
+    )
+    .digest("hex");
+  const proof = `${now}.${signature}`;
+  assert.equal(verifyBotIdProof(secret, path, token, proof, now), false);
+  assert.equal(
+    verifyBotIdProof(secret, path, token, proof, now, "ancien"),
+    true,
+  );
+  assert.equal(
+    verifyBotIdProof(secret, path, token, proof, now + 30_001, "ancien"),
+    false,
+  );
+});
+
 test("BotID relay signs only a verified submission and preserves session cookies without leaking proof", async () => {
   let checks = 0;
   const response = await keyLogin(
     request(undefined, {
-      cookie: "maria_session=previous",
+      cookie: "cahier_session=previous",
       [BOTID_PROOF_HEADER]: "forged",
       authorization: "Bearer do-not-forward",
       "x-forwarded-for": "forged",
@@ -67,7 +86,7 @@ test("BotID relay signs only a verified submission and preserves session cookies
       assert.equal(url.href, "https://test.workers.dev/api/session");
       assert.equal(init.redirect, "error");
       assert.equal(init.cache, "no-store");
-      assert.equal(init.headers.get("cookie"), "maria_session=previous");
+      assert.equal(init.headers.get("cookie"), "cahier_session=previous");
       assert.equal(init.headers.has("authorization"), false);
       assert.equal(init.headers.has("x-forwarded-for"), false);
       assert.deepEqual(JSON.parse(init.body), { token });
@@ -86,7 +105,7 @@ test("BotID relay signs only a verified submission and preserves session cookies
       });
       headers.append(
         "set-cookie",
-        "maria_session=new; HttpOnly; Secure; SameSite=Strict; Path=/",
+        "cahier_session=new; HttpOnly; Secure; SameSite=Strict; Path=/",
       );
       headers.append("set-cookie", "old=; Max-Age=0; Path=/");
       return Response.json({ authenticated: true }, { headers });
@@ -178,10 +197,10 @@ test("configured SDK uses Basic and a real check even under NODE_ENV=development
   const contextKey = Symbol.for("@vercel/request-context");
   const previousContext = globalThis[contextKey];
   const keys = [
-    "MARIA_BOTID_ENABLED",
-    "MARIA_BOTID_SECRET",
-    "MARIA_BACKEND_URL",
-    "MARIA_LOCAL_BACKEND",
+    "CAHIER_BOTID_ENABLED",
+    "CAHIER_BOTID_SECRET",
+    "CAHIER_BACKEND_URL",
+    "CAHIER_LOCAL_BACKEND",
     "VERCEL_ENV",
     "NODE_ENV",
     "PUBLIC_APP_ORIGIN",
@@ -198,10 +217,10 @@ test("configured SDK uses Basic and a real check even under NODE_ENV=development
     }
   });
   Object.assign(process.env, {
-    MARIA_BOTID_ENABLED: "true",
-    MARIA_BOTID_SECRET: secret,
-    MARIA_BACKEND_URL: "https://test.workers.dev",
-    MARIA_LOCAL_BACKEND: "false",
+    CAHIER_BACKEND_URL: "https://archives.example.test",
+    CAHIER_BOTID_ENABLED: "true",
+    CAHIER_BOTID_SECRET: secret,
+    CAHIER_LOCAL_BACKEND: "false",
     VERCEL_ENV: "production",
     NODE_ENV: "development",
     PUBLIC_APP_ORIGIN: "https://test.vercel.app",
@@ -229,7 +248,7 @@ test("configured SDK uses Basic and a real check even under NODE_ENV=development
       return Response.json({ isBot, isVerifiedBot: false, bypassed: false });
     }
     backendCalls++;
-    assert.equal(String(url), "https://test.workers.dev/api/session");
+    assert.equal(String(url), "https://archives.example.test/api/session");
     assert.equal(init.headers.has("x-vercel-oidc-token"), false);
     assert.equal(
       verifyBotIdProof(

@@ -7,9 +7,12 @@ import { join } from "node:path";
 import { openStore } from "../../server/store.ts";
 import { createCorpus, sha } from "../../server/corpus.ts";
 import { createCorpusBlobs } from "../../server/corpus-storage.ts";
-import { createCorpusRetention } from "../../server/corpus-retention.ts";
+import {
+  CORPUS_DATABASE_BUDGET,
+  createCorpusRetention,
+} from "../../server/corpus-retention.ts";
 import { blobKey } from "../../server/corpus-blobs.ts";
-import { CORPUS_FOLDER } from "../../shared/corpus.ts";
+import { DEMO_CORPUS_FOLDER_ID } from "../../shared/corpus.ts";
 import { createApp } from "../../server/app.ts";
 
 const file = (id, content, revision = 1) => ({
@@ -26,10 +29,30 @@ const file = (id, content, revision = 1) => ({
 });
 const manifest = (files) => ({
   schema_version: 3,
-  folder: { id: CORPUS_FOLDER, path: "/Lettre Maria" },
+  folder: { id: DEMO_CORPUS_FOLDER_ID, path: "/Corpus" },
   complete: true,
   files: files.map((f) => f.metadata),
 });
+
+test("the SQLite writer uses the configured database limit", async (t) => {
+  const store = openStore();
+  t.after(() => store.close());
+  const databaseBytes = CORPUS_DATABASE_BUDGET + 10;
+  const blobs = createCorpusBlobs(
+    store.db,
+    undefined,
+    () => databaseBytes,
+    undefined,
+    undefined,
+    databaseBytes + 6,
+  );
+  await blobs.put(blobKey(sha("ample")), new Response("ample").body, 5);
+  await assert.rejects(
+    blobs.put(blobKey(sha("bordé")), new Response("bordé").body, 6),
+    /CORPUS_STORAGE_BUDGET_REACHED/,
+  );
+});
+
 function setup(t, { store: existingStore, background = false } = {}) {
   const store = existingStore ?? openStore();
   if (!existingStore) t.after(() => store.close());
@@ -433,7 +456,7 @@ test("background cleanup waits for an active reader before pruning its old versi
 });
 
 test("background cleanup persists partial progress and defers daily quota failures until reset", async (t) => {
-  const directory = mkdtempSync(join(tmpdir(), "maria-retention-"));
+  const directory = mkdtempSync(join(tmpdir(), "cahier-retention-"));
   const database = join(directory, "store.sqlite");
   let connection = openStore(database);
   t.after(() => {

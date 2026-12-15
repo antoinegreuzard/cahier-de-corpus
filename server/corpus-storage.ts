@@ -47,6 +47,7 @@ export function createCorpusBlobs(
     pinned: ReadonlySet<string>,
   ) => void,
   onRelease?: () => void,
+  databaseLimit = CORPUS_DATABASE_BUDGET,
 ): WritableCorpusBlobs {
   const active = new Map<string, number>();
   const pendingWrites = new Map<string, number>();
@@ -134,8 +135,7 @@ export function createCorpusBlobs(
           const used = corpusStorageBytes(db);
           requireCorpus(
             used + bytes <= budget &&
-              databaseBytes() + databaseReserved() + bytes <
-                CORPUS_DATABASE_BUDGET,
+              databaseBytes() + databaseReserved() + bytes < databaseLimit,
             "CORPUS_STORAGE_BUDGET_REACHED",
           );
           db.prepare("INSERT INTO corpus_blob_uploads VALUES (?,?)").run(

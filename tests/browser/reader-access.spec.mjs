@@ -25,7 +25,7 @@ test("administrators prepare Google and individual key access; readers stay read
   const field = panel.getByLabel("Nouvelle clé de consultation");
   await expect(field).toBeVisible();
   const key = await field.inputValue();
-  expect(key).toMatch(/^lm_read_/);
+  expect(key).toMatch(/^cahier_read_/);
   await expect(
     panel.getByRole("button", { name: "Créer une clé" }),
   ).toBeDisabled();

@@ -10,13 +10,13 @@ function key(path: string) {
   return readFileSync(path, "utf8").trim();
 }
 const secrets = {
-  MARIA_ADMIN_TOKEN: key(".local/admin-token"),
-  MARIA_VIEWER_TOKEN: key(".local/viewer-token"),
+  CAHIER_ADMIN_TOKEN: key(".local/admin-token"),
+  CAHIER_VIEWER_TOKEN: key(".local/viewer-token"),
 };
 if (
-  secrets.MARIA_ADMIN_TOKEN.length < 32 ||
-  secrets.MARIA_VIEWER_TOKEN.length < 32 ||
-  secrets.MARIA_ADMIN_TOKEN === secrets.MARIA_VIEWER_TOKEN
+  secrets.CAHIER_ADMIN_TOKEN.length < 32 ||
+  secrets.CAHIER_VIEWER_TOKEN.length < 32 ||
+  secrets.CAHIER_ADMIN_TOKEN === secrets.CAHIER_VIEWER_TOKEN
 )
   throw new Error(
     "Les clés privées doivent être distinctes et contenir au moins 32 caractères.",

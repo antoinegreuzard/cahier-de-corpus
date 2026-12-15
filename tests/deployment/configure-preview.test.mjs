@@ -7,7 +7,7 @@ import { targets } from "../../scripts/preview-deploy.ts";
 const projectId = "prj_fixturePreview";
 const environment = {
   ...process.env,
-  MARIA_PREVIEW_VERCEL_PROJECT_ID: projectId,
+  CAHIER_PREVIEW_VERCEL_PROJECT_ID: projectId,
   VERCEL_PREVIEW_TOKEN: "fixture-preview-only",
   VERCEL_TOKEN: "fixture-production-must-not-be-used",
 };
@@ -71,7 +71,7 @@ test("preview setup rejects production IDs and never falls back to the productio
   for (const id of [undefined, "../../production", targets.project])
     await assert.rejects(
       configurePreview(
-        { ...environment, MARIA_PREVIEW_VERCEL_PROJECT_ID: id },
+        { ...environment, CAHIER_PREVIEW_VERCEL_PROJECT_ID: id },
         request,
       ),
     );

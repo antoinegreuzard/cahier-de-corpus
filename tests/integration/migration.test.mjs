@@ -5,7 +5,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { openStore } from "../../server/store.ts";
 test("legacy inline documents remain readable after the chunked-storage migration", (t) => {
-  const root = mkdtempSync(join(tmpdir(), "maria-legacy-"));
+  const root = mkdtempSync(join(tmpdir(), "cahier-legacy-"));
   t.after(() => rmSync(root, { recursive: true, force: true }));
   const path = join(root, "legacy.sqlite");
   let s = openStore(path);

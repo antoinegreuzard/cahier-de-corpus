@@ -1,10 +1,11 @@
 import path from "node:path";
 import { MCR } from "monocart-coverage-reports";
+import { SITE_NAME } from "../../shared/branding.ts";
 import { canonicalPath, coverageDir } from "./scope.mjs";
 
 export function v8Report(options = {}) {
   return MCR({
-    name: "Lettre Maria — JavaScript / TypeScript",
+    name: `${SITE_NAME} — JavaScript / TypeScript`,
     outputDir: path.join(coverageDir, "v8"),
     clean: false,
     logging: "error",

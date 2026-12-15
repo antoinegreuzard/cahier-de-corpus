@@ -1,9 +1,5 @@
 import type { Request, Response } from "express";
-import {
-  mountAccountLogin,
-  requestCookie,
-  type AccountLogin,
-} from "./account-login.ts";
+import { mountAccountLogin, type AccountLogin } from "./account-login.ts";
 import type { Store } from "./archive.ts";
 import type { Access, Role, Session, SessionStore } from "../shared/types.ts";
 import { errorMessage } from "../shared/errors.ts";
@@ -22,22 +18,33 @@ import {
   type Seeds,
 } from "../shared/page-data.ts";
 import { searchOptions } from "../shared/search.ts";
+import { previousInstallationNamespace } from "../shared/installation-names.ts";
+import {
+  SESSION_COOKIE_NAME,
+  sessionCookieNames,
+  sessionCookieValues,
+} from "../shared/session-cookie.ts";
 import { ReaderAccess } from "./reader-access.ts";
+import type { CorpusSync } from "./source-sync.ts";
 interface AppOptions {
   store: Store;
   token: string;
   viewerToken?: string;
   clock?: () => Date;
   libraryConfigured?: boolean;
+  workSourceConfigured?: boolean;
   secureCookies?: boolean;
+  previousNamespace?: string;
   privateMode?: boolean;
   sessionStore?: SessionStore;
   botId?: { required: boolean; secret?: string };
   zipLimits?: { archiveBytes: number; totalBytes: number };
   publicOrigin?: string;
+  siteName?: string;
   accountLogin?: AccountLogin;
   oauthFetch?: typeof fetch;
   corpusAccess?: CorpusAccess;
+  corpusSync?: CorpusSync;
   writeBudget?: { used: () => number; limit: number };
   clientAddress?: (request: Request) => string;
 }
@@ -71,16 +78,20 @@ export function createApp({
   token,
   clock = () => new Date(),
   libraryConfigured = false,
+  workSourceConfigured = false,
   secureCookies = false,
+  previousNamespace,
   privateMode = true,
   viewerToken,
   sessionStore,
   botId,
   zipLimits,
   publicOrigin,
+  siteName,
   accountLogin,
   oauthFetch,
   corpusAccess,
+  corpusSync,
   writeBudget,
   clientAddress = (req) => req.socket.remoteAddress || "unknown",
 }: AppOptions) {
@@ -93,6 +104,10 @@ export function createApp({
   const app = express();
   app.set("case sensitive routing", true);
   const sessions = sessionStore || new Map<string, Session>();
+  const cookieNames = sessionCookieNames(previousNamespace);
+  const previous = previousInstallationNamespace(previousNamespace);
+  const presentedSessions = (req: Request) =>
+    sessionCookieValues(req.headers.cookie, cookieNames);
   const readers = new ReaderAccess(store.db, accountLogin?.email);
   const allowFailedLogin = loginLimit();
   const allowSessionProbe = requestLimit(60);
@@ -148,11 +163,7 @@ export function createApp({
   const roles = new WeakMap<Request, Role | null>();
   const lookupRole = (req: Request): Role | null => {
     if (hasAdminKey(req)) return "admin";
-    const cookie = req.headers.cookie
-      ?.split(";")
-      .map((c) => c.trim())
-      .find((c) => c.startsWith("maria_session="))
-      ?.split("=")[1];
+    const [cookie] = presentedSessions(req);
     const session = cookie && sessions.get(cookie);
     if (!session || session.expiry <= Date.now()) return null;
     if (session.grantId)
@@ -176,15 +187,14 @@ export function createApp({
     else
       for (const [key, value] of sessions)
         if (value.expiry < Date.now()) sessions.delete(key);
-    const previous = requestCookie(req, "maria_session");
-    if (previous) sessions.delete(previous);
+    for (const previous of presentedSessions(req)) sessions.delete(previous);
     const session = randomBytes(32).toString("hex");
     sessions.set(session, {
       expiry: Date.now() + 8 * 3600000,
       role: sessionRole,
       ...(grantId ? { grantId } : {}),
     });
-    res.cookie("maria_session", session, {
+    res.cookie(SESSION_COOKIE_NAME, session, {
       httpOnly: true,
       sameSite: "strict",
       secure: secureCookies,
@@ -195,6 +205,7 @@ export function createApp({
     db: store.db,
     config: accountLogin,
     publicOrigin,
+    siteName,
     request: oauthFetch,
     clientAddress,
     readers,
@@ -320,7 +331,11 @@ export function createApp({
       res.status(400).json({ error: errorMessage(error) });
     }
   });
-  const publications = publicationCatalog(store, !!corpusAccess);
+  const publications = publicationCatalog(
+    store,
+    !!corpusAccess,
+    corpusAccess?.corpus.visible,
+  );
   const catalogPage = (query: URLSearchParams) => {
     const offset = Number(query.get("offset") || 0),
       limit = Number(query.get("limit") || 24);
@@ -378,6 +393,8 @@ export function createApp({
       store,
       corpusAccess?.corpus,
       libraryConfigured,
+      workSourceConfigured,
+      Boolean(corpusSync),
     );
     return {
       documents: documents.documents.length,
@@ -394,7 +411,11 @@ export function createApp({
         totalBytes: zipLimits?.totalBytes || 100 * 1024 * 1024,
       },
       lastCheck: store.getSetting("lastPublicationCheck"),
-      libraryConnected: libraryConfigured || !!librarySync.lastCompletedAt,
+      libraryConnected:
+        libraryConfigured ||
+        workSourceConfigured ||
+        Boolean(corpusSync) ||
+        !!librarySync.lastCompletedAt,
       libraryLastSync: librarySync.lastCompletedAt,
       librarySyncFailed:
         librarySync.lastAttempt?.outcome === "failed" ||
@@ -456,7 +477,12 @@ export function createApp({
           version,
         );
         if (!doc) throw new Error("Document publié introuvable.");
-        return { ...doc, body: "" };
+        const linkRoots = corpusAccess?.corpus.linkRoots();
+        return {
+          ...doc,
+          ...(linkRoots?.length ? { linkRoots } : {}),
+          body: "",
+        };
       }
     }
   };
@@ -474,9 +500,14 @@ export function createApp({
     if (version !== null && (!Number.isSafeInteger(version) || version < 1))
       return res.status(400).json({ error: "Version invalide." });
     const doc = store.document(String(req.params.id), version);
-    return doc
-      ? res.json(req.query.metadata === "1" ? { ...doc, body: "" } : doc)
-      : res.status(404).json({ error: "Document publié introuvable." });
+    if (!doc)
+      return res.status(404).json({ error: "Document publié introuvable." });
+    const linkRoots = corpusAccess?.corpus.linkRoots();
+    return res.json({
+      ...doc,
+      ...(linkRoots?.length ? { linkRoots } : {}),
+      body: req.query.metadata === "1" ? "" : doc.body,
+    });
   });
   app.get("/api/documents/:id/download/:version", (req, res) => {
     const version = Number(req.params.version);
@@ -514,7 +545,7 @@ export function createApp({
       });
     exporting = true;
     try {
-      res.attachment("lettre-maria-archives.json").type("application/json");
+      res.attachment("cahier-de-corpus-archives.json").type("application/json");
       await pipeline(
         Readable.from(archiveExport(store, clock()), {
           objectMode: false,
@@ -548,6 +579,17 @@ export function createApp({
           path,
           req.body?.token,
           req.get(BOTID_PROOF_HEADER),
+        ) &&
+        !(
+          previous &&
+          verifyBotIdProof(
+            botId.secret,
+            path,
+            req.body?.token,
+            req.get(`x-${previous}-botid-proof`),
+            Date.now(),
+            previous,
+          )
         )
       )
         return res
@@ -577,13 +619,8 @@ export function createApp({
     res.json({ authenticated: true });
   });
   app.delete(["/api/admin/session", "/api/session"], (req, res) => {
-    const cookie = req.headers.cookie
-      ?.split(";")
-      .map((c) => c.trim())
-      .find((c) => c.startsWith("maria_session="))
-      ?.split("=")[1];
-    if (cookie) sessions.delete(cookie);
-    res.clearCookie("maria_session");
+    for (const id of presentedSessions(req)) sessions.delete(id);
+    for (const name of cookieNames) res.clearCookie(name);
     res.json({ authenticated: false });
   });
   const adminStatus = () => ({
@@ -592,9 +629,18 @@ export function createApp({
     librarySyncError: store.getSetting("librarySyncError"),
     corpusPending: corpusAccess?.corpus.pending() || null,
     corpusAvailable: !!corpusAccess,
+    ...(corpusSync ? { corpusSyncAvailable: true } : {}),
     ...(corpusAccess?.storage ? { corpusStorage: corpusAccess.storage() } : {}),
   });
   app.get("/api/admin/status", (_req, res) => res.json(adminStatus()));
+  if (corpusSync) {
+    app.get("/api/admin/corpus-sync", (_req, res) =>
+      res.json(corpusSync.status()),
+    );
+    app.post("/api/admin/corpus-sync", (_req, res) => {
+      res.status(202).json(corpusSync.queue());
+    });
+  }
   app.get("/api/admin/corpus-r2", (_req, res) => {
     if (!corpusAccess?.r2Status) return res.json({ phase: "disabled" });
     res.json(corpusAccess.r2Status());

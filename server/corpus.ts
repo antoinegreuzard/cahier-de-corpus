@@ -8,7 +8,7 @@ import {
 import { localDate, localParts, nextPublication } from "./schedule.ts";
 import { fold, fileFormat, type SearchOptions } from "../shared/search.ts";
 import {
-  CORPUS_FOLDER,
+  isCorpusRoot,
   isRootArchive,
   type CorpusFile,
   type CorpusEntry,
@@ -45,35 +45,76 @@ const fileSchema = z.object({
   modifiedAt: z.string().datetime({ offset: true }).nullable(),
   mime: z.string().max(200).nullable(),
 });
-export function parseCorpusManifest(raw: unknown, folderId = CORPUS_FOLDER) {
+const sourceFileSchema = fileSchema.extend({
+  revision: z.string().min(1).max(2048).nullable(),
+});
+
+function uniqueFiles(files: CorpusFile[]) {
+  files.sort((a, b) => a.libraryId.localeCompare(b.libraryId));
+  requireCorpus(
+    new Set(files.map((f) => f.libraryId)).size === files.length &&
+      new Set(files.map((f) => f.path.normalize("NFC"))).size === files.length,
+    "DUPLICATE_CORPUS_ID_OR_PATH",
+  );
+  return files;
+}
+
+export function parseCorpusManifest(
+  raw: unknown,
+  folderId?: string,
+  folderPath?: string,
+) {
   const result = z
     .object({
       schema_version: z.literal(3),
       folder: z.object({
-        id: z.literal(folderId),
-        path: z.literal("/Lettre Maria"),
+        id: z.string().regex(/^[a-f0-9]{32}$/),
+        path: z.string().refine(isCorpusRoot),
       }),
       complete: z.literal(true),
       files: z.array(fileSchema).min(1).max(20000),
     })
     .safeParse(raw);
   requireCorpus(result.success, "INVALID_CORPUS_MANIFEST");
-  const files = result.data.files.sort((a, b) =>
-    a.libraryId.localeCompare(b.libraryId),
-  );
   requireCorpus(
-    new Set(files.map((f) => f.libraryId)).size === files.length &&
-      new Set(files.map((f) => f.path.normalize("NFC"))).size === files.length,
-    "DUPLICATE_CORPUS_ID_OR_PATH",
+    (!folderId || result.data.folder.id === folderId) &&
+      (!folderPath || result.data.folder.path === folderPath),
+    "INVALID_CORPUS_MANIFEST",
   );
-  return { ...result.data, files };
+  return { ...result.data, files: uniqueFiles(result.data.files) };
 }
-function siteManifest(raw: unknown, folderId: string) {
-  const manifest = parseCorpusManifest(raw, folderId);
+function siteManifest(raw: unknown, folderId?: string, folderPath?: string) {
+  const manifest = parseCorpusManifest(raw, folderId, folderPath);
   return {
     ...manifest,
     files: manifest.files.filter((f) => !isRootArchive(f.path)),
   };
+}
+
+function sourceManifest(raw: unknown, sourceId: string) {
+  const parsed = z
+    .object({
+      schema_version: z.literal(4),
+      sourceId: z.literal(sourceId),
+      complete: z.literal(true),
+      files: z.array(sourceFileSchema).min(1).max(20000),
+    })
+    .safeParse(raw);
+  requireCorpus(parsed.success, "INVALID_CORPUS_MANIFEST");
+  const files = uniqueFiles(parsed.data.files);
+  const paths = new Set(files.map((file) => file.path.normalize("NFC")));
+  for (const path of paths) {
+    for (
+      let end = path.indexOf("/");
+      end !== -1;
+      end = path.indexOf("/", end + 1)
+    )
+      requireCorpus(
+        !paths.has(path.slice(0, end)),
+        "DUPLICATE_CORPUS_ID_OR_PATH",
+      );
+  }
+  return { ...parsed.data, files };
 }
 type EntryRow = {
   library_id: string;
@@ -94,8 +135,30 @@ type Run = {
   published_at: string | null;
 };
 const fingerprint = (f: CorpusFile) => sha(JSON.stringify(f));
-export function createCorpus(store: Store, folderId = CORPUS_FOLDER) {
+export function createCorpus(
+  store: Store,
+  source?: string | { sourceId: string },
+  options: { folderPath?: string; linkRoots?: readonly string[] } = {},
+) {
   const db = store.db;
+  const legacy = typeof source !== "object";
+  const parseManifest =
+    typeof source === "object"
+      ? (raw: unknown) => sourceManifest(raw, source.sourceId)
+      : (raw: unknown) => siteManifest(raw, source, options.folderPath);
+  const rootsSetting = "corpusLinkRoots";
+  const savedLinkRoots = () =>
+    JSON.parse(store.getSetting(rootsSetting) || "[]") as string[];
+  const linkRoots = (): readonly string[] => [
+    ...new Set([
+      ...(options.linkRoots || []),
+      ...(options.folderPath ? [options.folderPath] : []),
+      ...savedLinkRoots(),
+    ]),
+  ];
+  const visible = (path: string) => !legacy || !isRootArchive(path);
+  const canReuse = (file: CorpusFile) =>
+    Boolean(file.modifiedAt || (!legacy && file.revision));
   db.exec(`CREATE TABLE IF NOT EXISTS corpus_runs (
     id TEXT PRIMARY KEY, base TEXT, manifest_hash TEXT NOT NULL, state TEXT NOT NULL,
     created_at TEXT NOT NULL, release_at TEXT, receipt TEXT, published_at TEXT);
@@ -146,19 +209,29 @@ export function createCorpus(store: Store, folderId = CORPUS_FOLDER) {
     };
   }
   function begin(raw: unknown, now = new Date()) {
-    const m = siteManifest(raw, folderId),
+    const m = parseManifest(raw),
       digest = sha(JSON.stringify(m));
+    const rememberRoot = () => {
+      if (!("folder" in m) || options.folderPath) return;
+      const saved = savedLinkRoots();
+      if (!saved.includes(m.folder.path))
+        store.setSetting(
+          rootsSetting,
+          JSON.stringify([...saved, m.folder.path]),
+        );
+    };
     const base = head(),
       id = sha(JSON.stringify([base, digest]));
-    if (
-      base &&
-      run(base).manifest_hash === digest &&
-      m.files.every((f) => f.modifiedAt)
-    )
+    if (base && run(base).manifest_hash === digest && m.files.every(canReuse)) {
+      rememberRoot();
       return status(base);
-    if (db.prepare("SELECT id FROM corpus_runs WHERE id=?").get(id))
+    }
+    if (db.prepare("SELECT id FROM corpus_runs WHERE id=?").get(id)) {
+      rememberRoot();
       return status(id);
+    }
     db.transaction(() => {
+      rememberRoot();
       db.prepare(
         "INSERT INTO corpus_runs(id,base,manifest_hash,state,created_at) VALUES (?,?,?,'staging',?)",
       ).run(id, base, digest, now.toISOString());
@@ -181,7 +254,7 @@ export function createCorpus(store: Store, folderId = CORPUS_FOLDER) {
       const rows: (string | number | null)[][] = [];
       for (const f of m.files) {
         const prior = previous.get(f.libraryId);
-        if (prior) {
+        if (prior && legacy) {
           const p = JSON.parse(prior.metadata) as CorpusFile;
           requireCorpus(
             !(
@@ -205,7 +278,7 @@ export function createCorpus(store: Store, folderId = CORPUS_FOLDER) {
         const fp = fingerprint(f);
         // A null Library version is not an invented revision. Reuse requires
         // stable transport identity, size, path and an actual source timestamp.
-        const old = f.modifiedAt
+        const old = canReuse(f)
           ? prior?.fingerprint === fp &&
             prior.sha256 &&
             !pruned.has(prior.sha256)
@@ -243,7 +316,7 @@ export function createCorpus(store: Store, folderId = CORPUS_FOLDER) {
   function expected(runId: string, id: string, after: unknown) {
     requireCorpus(run(runId).state === "staging", "CORPUS_RUN_CLOSED");
     const e = entry(runId, id);
-    const parsed = fileSchema.safeParse(after);
+    const parsed = (legacy ? fileSchema : sourceFileSchema).safeParse(after);
     requireCorpus(
       parsed.success && fingerprint(parsed.data) === e.fingerprint,
       "SOURCE_CHANGED_REINVENTORY_REQUIRED",
@@ -293,7 +366,7 @@ export function createCorpus(store: Store, folderId = CORPUS_FOLDER) {
       "CORPUS_BASE_CHANGED_REINVENTORY_REQUIRED",
     );
     requireCorpus(
-      sha(JSON.stringify(siteManifest(after, folderId))) === r.manifest_hash,
+      sha(JSON.stringify(parseManifest(after))) === r.manifest_hash,
       "SOURCE_CHANGED_REINVENTORY_REQUIRED",
     );
     const entries = db
@@ -314,7 +387,7 @@ export function createCorpus(store: Store, folderId = CORPUS_FOLDER) {
     );
     const present = new Set(entries.map((e) => e.library_id));
     let changed = [...previous.values()].filter(
-      (e) => !isRootArchive(e.path) && !present.has(e.library_id),
+      (e) => visible(e.path) && !present.has(e.library_id),
     ).length;
     const releaseAt =
       Number(localParts(now).hour) >= 20
@@ -482,7 +555,7 @@ export function createCorpus(store: Store, folderId = CORPUS_FOLDER) {
             version: e.version,
           }) as CorpusEntry,
       )
-      .filter((e) => !isRootArchive(e.path));
+      .filter((e) => visible(e.path));
     // This aggregate spans publication history. Persist it across Durable
     // Object sleeps; only a publication or retention pass can change it.
     const summary = JSON.parse(
@@ -495,7 +568,7 @@ export function createCorpus(store: Store, folderId = CORPUS_FOLDER) {
             .prepare<{ n: number }>(
               `SELECT count(*) n FROM (
       SELECT e.library_id,e.version FROM corpus_entries e JOIN corpus_runs r ON r.id=e.run_id
-      WHERE r.state='published' AND NOT (instr(e.path,'/')=0 AND lower(e.path) LIKE '%.zip')
+      WHERE r.state='published' ${legacy ? "AND NOT (instr(e.path,'/')=0 AND lower(e.path) LIKE '%.zip')" : ""}
       AND NOT EXISTS (SELECT 1 FROM corpus_pruned_content p WHERE p.sha256=e.sha256)
       GROUP BY e.library_id,e.version)`,
             )
@@ -564,7 +637,7 @@ export function createCorpus(store: Store, folderId = CORPUS_FOLDER) {
     };
   }
   function find(path: string, id?: string) {
-    if (isRootArchive(path)) return null;
+    if (!visible(path)) return null;
     const key = snapshot(id);
     if (!key) return null;
     const e = db
@@ -596,8 +669,7 @@ export function createCorpus(store: Store, folderId = CORPUS_FOLDER) {
     const seen = new Set<number>();
     return rows
       .filter((r) => {
-        if (isRootArchive((JSON.parse(r.metadata) as CorpusFile).path))
-          return false;
+        if (!visible((JSON.parse(r.metadata) as CorpusFile).path)) return false;
         if (seen.has(r.version)) return false;
         seen.add(r.version);
         return true;
@@ -609,6 +681,8 @@ export function createCorpus(store: Store, folderId = CORPUS_FOLDER) {
       }));
   }
   return {
+    visible,
+    linkRoots,
     begin,
     status,
     expected,

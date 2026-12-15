@@ -49,7 +49,11 @@ export type DocumentSummary = Omit<
   bytes: number;
   excerpt: string;
 };
-export type DocumentDetail = Revision & { bytes: number; versions: Version[] };
+export type DocumentDetail = Revision & {
+  bytes: number;
+  versions: Version[];
+  linkRoots?: readonly string[];
+};
 export type CatalogDocument = Pick<
   DocumentSummary,
   | "id"
@@ -119,7 +123,7 @@ export type SyncAttempt = {
   code?: string;
 };
 export type LibrarySync = {
-  method: "work" | "folder" | "manual";
+  method: "work" | "folder" | "source" | "collector" | "manual";
   lastCompletedAt: string | null;
   active: { runId: string; total: number; received: number } | null;
   lastAttempt: SyncAttempt | null;
@@ -151,6 +155,7 @@ export type Overview = {
 export type AdminStatus = {
   pending: number;
   corpusAvailable: boolean;
+  corpusSyncAvailable?: boolean;
   corpusPending: { runId: string; files: number; releaseAt: string } | null;
   corpusStorage?: CorpusStorageStatus | null;
   documents: DocumentSummary[];

@@ -1,6 +1,6 @@
 import { readFile } from "node:fs/promises";
-import { resolve, join } from "node:path";
 import { openStore } from "../server/store.ts";
+import { archiveDatabasePath } from "../server/archive-database.ts";
 import { readDirectory, readZip } from "../server/importer.ts";
 
 const path = process.argv[2];
@@ -13,9 +13,7 @@ if (/\.json$/i.test(path))
   records = JSON.parse(await readFile(path, "utf8")).documents;
 else if (/\.zip$/i.test(path)) records = await readZip(await readFile(path));
 else records = await readDirectory(path);
-const store = openStore(
-  join(resolve(process.env.DATA_DIR || ".local"), "maria.sqlite"),
-);
+const store = openStore(archiveDatabasePath());
 try {
   console.log(
     JSON.stringify(

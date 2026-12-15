@@ -10,7 +10,7 @@ type Verdict = { isBot: boolean; isHuman: boolean };
 type Settings = {
   enabled: boolean;
   secret?: string;
-  backend?: string;
+  backend?: string | (() => string);
   local?: boolean;
   environment?: string;
   origin?: string;
@@ -87,11 +87,10 @@ export async function keyLogin(
           "Vérification du navigateur refusée. Rechargez la page et réessayez.",
         );
     }
-    const backend = backendOrigin(
-      settings.backend,
-      settings.local,
-      settings.environment,
-    );
+    const backend =
+      typeof settings.backend === "function"
+        ? settings.backend()
+        : backendOrigin(settings.backend, settings.local, settings.environment);
     // Never forward caller-supplied proof, forwarding headers, or BotID/OIDC credentials.
     const headers = new Headers({
       "content-type": "application/json",

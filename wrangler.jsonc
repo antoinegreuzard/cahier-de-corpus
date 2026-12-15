@@ -1,28 +1,29 @@
 {
   "$schema": "node_modules/wrangler/config-schema.json",
-  "name": "lettre-maria",
+  "name": "cahier-de-corpus",
   "main": "worker/index.ts",
   "compatibility_date": "2026-10-24",
   "compatibility_flags": ["nodejs_compat", "global_fetch_strictly_public"],
   "workers_dev": false,
   "preview_urls": false,
   // This portable configuration is for local tooling. Use a private config for deployment.
+  // Give `wrangler dev --name` the previous Worker name when reopening a state created with it.
   "assets": {
     "directory": "./public",
     "binding": "ASSETS",
     "run_worker_first": true,
   },
   "durable_objects": {
-    "bindings": [{ "name": "ARCHIVE", "class_name": "MariaArchive" }],
+    "bindings": [{ "name": "ARCHIVE", "class_name": "CahierArchive" }],
   },
-  "migrations": [{ "tag": "v1", "new_sqlite_classes": ["MariaArchive"] }],
+  "migrations": [{ "tag": "v1", "new_sqlite_classes": ["CahierArchive"] }],
   "vars": {
     "APP_ENV": "development",
-    "MARIA_BOTID_REQUIRED": "false",
+    "CAHIER_BOTID_REQUIRED": "false",
     "SECURE_COOKIES": "false",
     "PUBLIC_APP_ORIGIN": "http://127.0.0.1:3000",
   },
-  "secrets": { "required": ["MARIA_ADMIN_TOKEN", "MARIA_VIEWER_TOKEN"] },
+  "secrets": { "required": ["CAHIER_ADMIN_TOKEN", "CAHIER_VIEWER_TOKEN"] },
   "observability": {
     "logs": {
       "enabled": true,

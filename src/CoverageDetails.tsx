@@ -13,9 +13,10 @@ export function CoverageDetails({ status }: { status?: IndexStatus }) {
         </p>
       )}
       <p>
-        La recherche porte sur les textes Markdown, TXT, CSV, JSON et JSONL. Les
-        liens sont aussi analysés dans les HTML. Les PDF, images et pièces
-        internes aux ZIP ne sont pas indexés.
+        {status?.mode === "ingest"
+          ? "La recherche porte sur les textes Markdown, TXT, CSV, JSON, JSONL et HTML."
+          : "La recherche porte sur les textes Markdown, TXT, CSV, JSON et JSONL. Les liens sont aussi analysés dans les HTML."}{" "}
+        Les PDF, images et pièces internes aux ZIP ne sont pas indexés.
       </p>
       <p>
         L’analyse lit les{" "}
@@ -25,8 +26,10 @@ export function CoverageDetails({ status }: { status?: IndexStatus }) {
         L’affichage des mentions est limité à 100 documents.
       </p>
       <p>
-        Terminer ou reprendre le traitement ne lève pas ces limites. Les
-        originaux restent consultables et téléchargeables.
+        {status?.mode === "ingest"
+          ? "Ces limites s’appliquent à l’indexation de chaque nouvel original."
+          : "Terminer ou reprendre le traitement ne lève pas ces limites."}{" "}
+        Les originaux restent consultables et téléchargeables.
       </p>
     </details>
   );

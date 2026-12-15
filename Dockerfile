@@ -3,6 +3,7 @@ WORKDIR /app
 ENV NEXT_TELEMETRY_DISABLED=1
 COPY package.json package-lock.json ./
 COPY scripts/eslint/package.json ./scripts/eslint/package.json
+COPY deploy/vercel/package.json ./deploy/vercel/package.json
 RUN --mount=type=secret,id=build_ca \
     if [ -s /run/secrets/build_ca ]; then export NODE_EXTRA_CA_CERTS=/run/secrets/build_ca; fi; \
     npm ci --no-audit --no-fund
@@ -13,6 +14,8 @@ COPY src ./src
 COPY shared ./shared
 COPY public ./public
 COPY scripts/build.ts ./scripts/build.ts
+ARG CAHIER_BACKEND_URL
+ARG NEXT_PUBLIC_CAHIER_NAME
 RUN npm run build
 
 FROM node:24.24.0-bookworm-slim AS runtime
@@ -20,6 +23,7 @@ ENV NODE_ENV=production HOST=0.0.0.0 PORT=3000 API_PORT=3001 DATA_DIR=/data PRIV
 WORKDIR /app
 COPY --chown=node:node package.json package-lock.json ./
 COPY --chown=node:node scripts/eslint/package.json ./scripts/eslint/package.json
+COPY --chown=node:node deploy/vercel/package.json ./deploy/vercel/package.json
 RUN --mount=type=secret,id=build_ca \
     if [ -s /run/secrets/build_ca ]; then export NODE_EXTRA_CA_CERTS=/run/secrets/build_ca; fi; \
     npm ci --omit=dev --no-audit --no-fund && mkdir /data && chown node:node /data

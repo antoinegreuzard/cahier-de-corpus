@@ -44,6 +44,7 @@ export const documentSearchPath = (query: string) =>
   `/api/document-catalog?${searchParams(query)}`;
 export type IndexStatus = {
   enabled: boolean;
+  mode?: "background" | "ingest";
   snapshot: string | null;
   cursor: number;
   total: number;
@@ -60,9 +61,9 @@ export type IndexStatus = {
   cleanupPending?: boolean;
   limits: {
     fileBytes: number;
-    textBytes: number;
-    dailyReads: number;
-    dailyWrites: number;
+    textBytes?: number;
+    dailyReads?: number;
+    dailyWrites?: number;
   };
 };
 export type ContentHit = { path: string; snippet: string; partial: boolean };
@@ -94,7 +95,11 @@ export type Relations = {
       | "unsupported-format"
     )[];
     incoming: (
-      "processing" | "corpus-partial" | "mentions-limit" | "different-snapshot"
+      | "processing"
+      | "corpus-partial"
+      | "mentions-limit"
+      | "scan-limit"
+      | "different-snapshot"
     )[];
     index: IndexStatus;
   };

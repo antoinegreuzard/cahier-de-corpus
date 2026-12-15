@@ -1,5 +1,10 @@
 "use client";
 import type { FormEvent } from "react";
+import {
+  SITE_DESCRIPTION,
+  SITE_MONOGRAM,
+  SITE_NAME,
+} from "../shared/branding.ts";
 import { errorMessage } from "../shared/errors.ts";
 import type { Access } from "../shared/types.ts";
 
@@ -77,8 +82,10 @@ export function PrivateGate({
   return (
     <main className="private-page">
       <div className="private-brand">
-        <span className="monogram">m.</span>
-        <span>Lettre Maria</span>
+        <span className="monogram" aria-hidden="true">
+          {SITE_MONOGRAM}
+        </span>
+        <span>{SITE_NAME}</span>
       </div>
       <div className="private-intro">
         <span className="eyebrow">CARNET DE RECHERCHE PRIVÉ</span>
@@ -87,10 +94,7 @@ export function PrivateGate({
           <br />
           Toutes ses traces.
         </h1>
-        <p>
-          Les documents, les travaux et le journal du déchiffrement, réunis dans
-          un espace réservé.
-        </p>
+        <p>{SITE_DESCRIPTION}</p>
       </div>
       <section className="login-panel" aria-labelledby="login-title">
         <LockKeyhole size={27} />

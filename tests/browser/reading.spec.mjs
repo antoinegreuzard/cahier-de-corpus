@@ -85,7 +85,7 @@ test("document criteria survive direct reload and history; debounced typing reta
     .selectOption("travaux");
   await expect(page).toHaveURL(/category=travaux/);
   // The URL updates before Next finishes streaming the new page metadata.
-  await expect(page).toHaveTitle(/Lettre Maria/);
+  await expect(page).toHaveTitle("Cahier de corpus");
   expect(
     (
       await new AxeBuilder({ page })
@@ -257,105 +257,50 @@ test("corpus sections, highlights, neighboring pieces and linked references keep
   );
 });
 
-test("administration shows corpus storage and distinguishes cleanup, quota and capacity", async ({
+test("administration omits the corpus storage panel even when the API reports storage", async ({
   page,
   fixtures,
 }) => {
-  const mio = 1024 ** 2;
-  const storage = {
-    fileBytes: 2400 * mio,
-    fileLimit: 3072 * mio,
-    storedBytes: 2304 * mio,
-    reservedBytes: 96 * mio,
-    freeBytes: 672 * mio,
-    recoverableBytes: 256 * mio,
-    protectedBytes: 2048 * mio,
-    databaseBytes: 2880 * mio,
-    databaseLimit: 4096 * mio,
-    lastPrune: { at: "2026-10-25T18:31:00Z", contents: 2, bytes: 48 * mio },
-    totalPruned: { contents: 6, bytes: 368 * mio },
-  };
-  async function showCleanup(state, detail = {}) {
-    await fixtures([
-      {
-        path: "/api/admin/status",
-        json: {
-          pending: 0,
-          corpusAvailable: true,
-          corpusPending: null,
-          documents: [],
-          librarySyncError: null,
-          corpusStorage: {
-            ...storage,
-            cleanup: {
-              state,
-              deficitBytes: 0,
-              targetDeficitBytes: 0,
-              retryAt: null,
-              quotaCode: null,
-              ...detail,
-            },
+  await fixtures([
+    {
+      path: "/api/admin/status",
+      json: {
+        pending: 0,
+        corpusAvailable: true,
+        corpusPending: null,
+        documents: [],
+        librarySyncError: null,
+        corpusStorage: {
+          fileBytes: 512,
+          fileLimit: 1024,
+          storedBytes: 512,
+          reservedBytes: 0,
+          freeBytes: 512,
+          recoverableBytes: 0,
+          protectedBytes: 512,
+          lastPrune: null,
+          totalPruned: { contents: 0, bytes: 0 },
+          cleanup: {
+            state: "idle",
+            deficitBytes: 0,
+            targetDeficitBytes: 0,
+            retryAt: null,
+            quotaCode: null,
           },
         },
       },
-    ]);
-    await page.goto("/administration");
-  }
+    },
+  ]);
   await page.request.post("/api/session", {
     data: { token: process.env.E2E_ADMIN_TOKEN },
   });
-  await page.setViewportSize({ width: 320, height: 900 });
-  await showCleanup("running", { deficitBytes: 12345 });
-  const panel = page.getByRole("region", { name: "Stockage du corpus" });
-  await expect(panel.getByRole("status")).toHaveText("Nettoyage en cours");
-  await expect(panel.getByRole("alert")).toHaveCount(0);
-  for (const [label, value] of [
-    ["Volume des fichiers / plafond", "2,25 Gio / 3 Gio"],
-    ["Espace réservé aux transferts", "96 Mio"],
-    ["Espace libre pour les fichiers", "672 Mio"],
-    ["Espace récupérable", "256 Mio"],
-    ["Contenus protégés", "2 Gio"],
-    ["Base SQLite utilisée / plafond", "2,81 Gio / 4 Gio"],
-    ["Dernière passe de nettoyage", "48 Mio · 2 contenus"],
-    ["Cumul du nettoyage", "368 Mio · 6 contenus"],
-  ]) {
-    await expect(
-      panel.getByText(label, { exact: true }).locator("+ dd"),
-    ).toContainText(value);
-  }
-  expect(
-    await page.evaluate(
-      () => document.documentElement.scrollWidth <= innerWidth,
-    ),
-  ).toBe(true);
-
-  await showCleanup("daily-quota", {
-    quotaCode: "CORPUS_DAILY_WRITE_LIMIT",
-    retryAt: "2026-10-26T00:01:00Z",
-  });
-  await expect(panel.getByRole("status")).toHaveText(
-    "Quota journalier atteint",
-  );
-  await expect(panel.getByText(/Quota d’écriture épuisé/)).toContainText(
-    "26 oct. 2026 à 01:01 (Paris)",
-  );
-
-  await showCleanup("capacity", { deficitBytes: 12345 });
-  await expect(panel.getByRole("status")).toHaveText("Capacité insuffisante");
-  await expect(panel.getByRole("alert")).toContainText("12 345 octets");
-  expect(
-    (
-      await new AxeBuilder({ page })
-        .include(".corpus-storage-panel")
-        .withTags(["wcag2a", "wcag2aa", "wcag21aa"])
-        .analyze()
-    ).violations,
-  ).toEqual([]);
-
-  await showCleanup("idle", { targetDeficitBytes: 123 });
-  await expect(panel.getByRole("alert")).toContainText(
-    "Les fichiers protégés laissent une marge inférieure à la cible de 123 octets.",
-  );
+  await page.goto("/administration");
+  await expect(
+    page.getByText("Tout est publié. Aucun lot en attente."),
+  ).toBeVisible();
+  await expect(
+    page.getByRole("heading", { name: "Stockage du corpus" }),
+  ).toHaveCount(0);
 });
 
 test("administration distinguishes a scheduled budget pause from a manual pause", async ({
@@ -451,4 +396,24 @@ test("administration distinguishes a scheduled budget pause from a manual pause"
     .getByRole("button", { name: "Reprendre l’indexation", exact: true })
     .click();
   await expect.poll(() => mutations).toEqual([{ action: "enable" }]);
+  await fixtures([
+    {
+      path: "/api/search-index",
+      json: {
+        ...index,
+        mode: "ingest",
+        complete: true,
+        paused: "",
+        limits: { fileBytes: 262144 },
+      },
+    },
+  ]);
+  await page.reload();
+  await expect(
+    page.getByText("Traitement terminé", { exact: true }),
+  ).toBeVisible();
+  await expect(page.locator(".index-budget")).toHaveCount(0);
+  await expect(page.locator(".index-admin .maintenance-actions")).toHaveCount(
+    0,
+  );
 });

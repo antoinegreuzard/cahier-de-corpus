@@ -11,7 +11,7 @@ const title = "Azimut, cahier de terrain";
 const sourceKey = "web-vitals/azimut.md";
 
 function observeVitals({ onLCP, onCLS, onINP }) {
-  const metrics = (globalThis.__mariaWebVitals = {});
+  const metrics = (globalThis.__cahierWebVitals = {});
   const record = ({ name, value }) => {
     metrics[name] = value;
   };
@@ -124,7 +124,7 @@ async function measure(browser, { baseURL, storageState }, path, interact) {
         ),
     );
     await expect
-      .poll(() => page.evaluate(() => globalThis.__mariaWebVitals), {
+      .poll(() => page.evaluate(() => globalThis.__cahierWebVitals), {
         message: `Chromium must report LCP, CLS and INP on ${path}`,
       })
       .toEqual({
@@ -132,7 +132,7 @@ async function measure(browser, { baseURL, storageState }, path, interact) {
         CLS: expect.any(Number),
         INP: expect.any(Number),
       });
-    return await page.evaluate(() => globalThis.__mariaWebVitals);
+    return await page.evaluate(() => globalThis.__cahierWebVitals);
   } finally {
     await context.close();
   }

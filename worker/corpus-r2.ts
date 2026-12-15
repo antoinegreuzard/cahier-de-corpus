@@ -11,7 +11,7 @@ import type { WritableCorpusBlobs } from "../server/corpus-storage.ts";
 const RETRY_DELAY = 60_000;
 const UNCERTAIN_UPLOAD_DELAY = 15 * 60_000;
 const CLEANUP_LIMIT = 16;
-const prefix = "lettre-maria/";
+const prefix = "cahier-de-corpus/";
 
 type Location = { key: string; object_key: string; bytes: number };
 type Options = { clock?: () => number; onCleanup?: () => void };

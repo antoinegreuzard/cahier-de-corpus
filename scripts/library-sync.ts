@@ -31,19 +31,19 @@ async function main() {
     throw new SyncError("LIBRARY_ADAPTER_MISSING");
   if (mode !== "--inspect" && !options.has("--registry"))
     throw new SyncError("PERSISTENT_REGISTRY_REQUIRED");
-  const token = process.env.MARIA_ADMIN_TOKEN;
+  const token = process.env.CAHIER_ADMIN_TOKEN;
   if (!token) throw new SyncError("ADMIN_TOKEN_ENV_REQUIRED");
-  const folderId = process.env.MARIA_CORPUS_FOLDER_ID;
+  const folderId = process.env.CAHIER_CORPUS_FOLDER_ID;
   if (!folderId || !/^[a-f0-9]{32}$/.test(folderId))
     throw new SyncError("LIBRARY_FOLDER_ENV_REQUIRED");
-  const scope = parseLibraryScope(process.env.MARIA_LIBRARY_SCOPE ?? "");
+  const scope = parseLibraryScope(process.env.CAHIER_LIBRARY_SCOPE ?? "");
   const backend = createBackend({
     adminToken: token,
     cloudflareToken: process.env.CLOUDFLARE_API_TOKEN || "",
-    backendUrl: process.env.MARIA_BACKEND_URL || "",
+    backendUrl: process.env.CAHIER_BACKEND_URL || "",
     accountId: process.env.CLOUDFLARE_ACCOUNT_ID || "",
-    namespaceId: process.env.MARIA_LIBRARY_NAMESPACE_ID || "",
-    objectId: process.env.MARIA_LIBRARY_OBJECT_ID || "",
+    namespaceId: process.env.CAHIER_LIBRARY_NAMESPACE_ID || "",
+    objectId: process.env.CAHIER_LIBRARY_OBJECT_ID || "",
     scope,
   });
   if (mode === "--inspect") {
@@ -71,6 +71,7 @@ async function main() {
     source,
     backend,
     folderUrl: folderUrl(folderId),
+    folderPath: process.env.CAHIER_CORPUS_FOLDER_PATH?.trim() || undefined,
     scope,
     registryPath: options.get("--registry")!,
     apply: mode === "--apply",

@@ -1,5 +1,5 @@
 import { spawn } from "node:child_process";
-import { backendOrigin } from "../shared/backend.ts";
+import { configuredBackendOrigin } from "../shared/backend.ts";
 const production = process.argv.includes("--production");
 const corpus = process.argv.includes("--corpus");
 if (corpus && production)
@@ -16,12 +16,14 @@ const origin =
   settings?.origin ||
   process.env.PUBLIC_APP_ORIGIN ||
   `http://127.0.0.1:${port}`;
-const backend = backendOrigin(
-  settings?.backend ||
-    process.env.MARIA_BACKEND_URL ||
-    `http://127.0.0.1:${apiPort}`,
-  true,
-);
+const externalBackend = process.env.CAHIER_BACKEND_URL;
+const backend =
+  settings?.backend ??
+  configuredBackendOrigin({
+    ...process.env,
+    API_PORT: String(apiPort),
+    CAHIER_LOCAL_BACKEND: "true",
+  });
 let relay: import("node:http").Server | undefined;
 let localCloud:
   ReturnType<NonNullable<typeof local>["createLocalCorpus"]> | undefined;
@@ -88,7 +90,7 @@ async function main() {
         ? "Corpus fictif importé et publié localement."
         : "Corpus local existant conservé.",
     );
-  } else if (!process.env.MARIA_BACKEND_URL)
+  } else if (!externalBackend)
     // Local API only. Keys remain in this process; never passed to the Next child.
     run(cloud ? ["scripts/cloud-test-server.ts"] : ["server/index.ts"], {
       ...process.env,
@@ -118,7 +120,9 @@ async function main() {
         local ? local.localCorpusEnvironment(process.env) : process.env,
       ).filter(
         ([key]) =>
-          !/TOKEN|SECRET|PASSWORD|^E2E_|^CLOUDFLARE_|^VERCEL_/.test(key),
+          !/TOKEN|SECRET|PASSWORD|^E2E_|^CLOUDFLARE_|^VERCEL_|^CORPUS_(?:SOURCE|GOOGLE_|ONEDRIVE_|S3_)|^CAHIER_DATABASE_|^AWS_/.test(
+            key,
+          ),
       ),
     );
     run(
@@ -138,8 +142,8 @@ async function main() {
           : {}),
         VERCEL_ENV: corpus ? "" : process.env.VERCEL_ENV || "", // Non-secret environment name only.
         PUBLIC_APP_ORIGIN: origin,
-        MARIA_BACKEND_URL: backend,
-        MARIA_LOCAL_BACKEND: backend.startsWith("http:") ? "true" : "false",
+        CAHIER_BACKEND_URL: backend,
+        CAHIER_LOCAL_BACKEND: backend.startsWith("http:") ? "true" : "false",
         NEXT_TELEMETRY_DISABLED: "1",
       },
     );

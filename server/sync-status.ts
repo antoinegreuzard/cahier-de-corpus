@@ -6,18 +6,15 @@ export function librarySyncStatus(
   store: Store,
   corpus?: Corpus,
   folder = false,
+  work = false,
+  source = false,
 ): LibrarySync {
   const state = corpus?.connection();
   const lastCompletedAt =
     state?.lastCompletedAt || store.getSetting("libraryLastSync");
   const raw = store.getSetting("corpusLastAttempt");
   return {
-    method:
-      corpus || (!folder && lastCompletedAt)
-        ? "work"
-        : folder
-          ? "folder"
-          : "manual",
+    method: work ? "work" : source ? "source" : folder ? "folder" : "manual",
     lastCompletedAt,
     active: state?.active || null,
     lastAttempt: raw ? (JSON.parse(raw) as SyncAttempt) : null,

@@ -2,6 +2,7 @@ import { createHash } from "node:crypto";
 import { z } from "zod";
 import type { Store } from "./archive.ts";
 import { readZip } from "./importer.ts";
+import { isCorpusRoot } from "../shared/corpus.ts";
 import {
   sourceKey,
   sourceUrl,
@@ -35,8 +36,8 @@ const manifestSchema = z.object({
   schema_version: z.literal(2),
   folder: z.object({
     id: z.string(),
-    path: z.literal("/Lettre Maria"),
-    name: z.literal("Lettre Maria"),
+    path: z.string().refine(isCorpusRoot),
+    name: z.string().min(1),
   }),
   files: z
     .array(
@@ -59,6 +60,7 @@ export async function readLibraryBundle(
   buffer: Buffer,
   folderId: string,
   scope: LibraryScope,
+  expectedFolderPath?: string,
 ) {
   check(buffer.length <= ZIP_LIMIT, "ARCHIVE_TOO_LARGE");
   const paths = [
@@ -86,7 +88,13 @@ export async function readLibraryBundle(
   } catch {
     throw new TransferError("INVALID_LIBRARY_MANIFEST");
   }
-  check(manifest.folder.id === folderId, "INVALID_LIBRARY_MANIFEST");
+  const root = manifest.folder.path;
+  check(
+    manifest.folder.id === folderId &&
+      (!expectedFolderPath || root === expectedFolderPath) &&
+      (root === "/" || root.split("/").at(-1) === manifest.folder.name),
+    "INVALID_LIBRARY_MANIFEST",
+  );
   const files = scope.map((scope) => {
     const matches = manifest.files.filter(
       (f) => f.expected_library_file_id === scope.libraryId,
@@ -98,7 +106,7 @@ export async function readLibraryBundle(
       file.expected_name === scope.filename &&
         before.name === scope.filename &&
         before.library_file_id === scope.libraryId &&
-        before.path === `/Lettre Maria/${scope.filename}` &&
+        before.path === `${root === "/" ? "" : root}/${scope.filename}` &&
         file.received_library_file_id === scope.libraryId,
       "LIBRARY_IDENTITY_MISMATCH",
     );

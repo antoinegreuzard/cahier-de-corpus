@@ -76,10 +76,10 @@ test("coverage transforms preserve original TS/TSX positions and do not remove u
 test("coverage source maps are restricted to local tests and rejected on Vercel", () => {
   const env = Object.fromEntries(
     Object.entries(process.env).filter(
-      ([key]) => !/TOKEN|SECRET|PASSWORD|^VERCEL|^MARIA_/.test(key),
+      ([key]) => !/TOKEN|SECRET|PASSWORD|^VERCEL|^CAHIER_/.test(key),
     ),
   );
-  env.MARIA_BACKEND_URL = "https://test-backend.workers.dev";
+  env.CAHIER_BACKEND_URL = "https://test-backend.workers.dev";
   function config(extra) {
     return spawnSync(
       process.execPath,
@@ -91,17 +91,17 @@ test("coverage source maps are restricted to local tests and rejected on Vercel"
       { env: { ...env, ...extra }, encoding: "utf8" },
     );
   }
-  const normal = config({ MARIA_COVERAGE: "false", VERCEL: "1" });
+  const normal = config({ CAHIER_COVERAGE: "false", VERCEL: "1" });
   assert.equal(normal.status, 0, normal.stderr);
   assert.equal(
     JSON.parse(normal.stdout).productionBrowserSourceMaps,
     undefined,
   );
-  const local = config({ MARIA_COVERAGE: "true" });
+  const local = config({ CAHIER_COVERAGE: "true" });
   assert.equal(local.status, 0, local.stderr);
   assert.equal(JSON.parse(local.stdout).productionBrowserSourceMaps, true);
   assert.equal(JSON.parse(local.stdout).experimental.serverSourceMaps, true);
-  const deployment = config({ MARIA_COVERAGE: "true", VERCEL: "1" });
+  const deployment = config({ CAHIER_COVERAGE: "true", VERCEL: "1" });
   assert.notEqual(deployment.status, 0);
   assert.match(deployment.stderr, /ne doivent jamais être déployées/);
 });
@@ -127,6 +127,7 @@ test("coverage recognizes Webpack and Node paths while explicitly including SSR,
     "proxy.ts",
     "worker/index.ts",
     "worker/mcp.ts",
+    "worker/portable.ts",
     "shared/navigation.ts",
     "server/index.ts",
     "scripts/promotion.ts",
@@ -187,7 +188,7 @@ test("missing collectors, omitted unexecuted files or empty metrics cannot produ
 });
 
 test("unexecuted TypeScript and TSX files remain in the report with zero function coverage", async () => {
-  const dir = await mkdtemp(path.join(tmpdir(), "maria-coverage-contract-"));
+  const dir = await mkdtemp(path.join(tmpdir(), "cahier-coverage-contract-"));
   try {
     await writeFile(
       path.join(dir, "unused.ts"),

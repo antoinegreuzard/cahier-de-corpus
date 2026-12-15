@@ -20,7 +20,7 @@ try {
   const after = await cloud.stub.readingDiagnostics();
   const searches = [];
   for (const q of [
-    "Maria",
+    "archives",
     "lettres",
     "comparaison",
     "repérage",

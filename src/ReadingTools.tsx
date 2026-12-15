@@ -316,8 +316,7 @@ export function RelatedDocuments({
               <AppLink
                 href={l.href}
                 aria-label={
-                  (l.path || "Lettre Maria") +
-                  (l.member ? ` → ${l.member}` : "")
+                  (l.path || "Corpus") + (l.member ? ` → ${l.member}` : "")
                 }
               >
                 <FileText size={18} aria-hidden="true" />
@@ -327,7 +326,7 @@ export function RelatedDocuments({
                       .split("/")
                       .filter(Boolean)
                       .at(-1)
-                      ?.replace(/_/g, " ") || "Lettre Maria"}
+                      ?.replace(/_/g, " ") || "Corpus"}
                   </strong>
                   <small>
                     {l.member

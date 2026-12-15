@@ -6,7 +6,7 @@ import { join } from "node:path";
 
 process.env.E2E_ADMIN_TOKEN ||= randomBytes(32).toString("hex");
 process.env.E2E_VIEWER_TOKEN ||= randomBytes(32).toString("hex");
-process.env.E2E_DATA_DIR ||= mkdtempSync(join(tmpdir(), "maria-e2e-"));
+process.env.E2E_DATA_DIR ||= mkdtempSync(join(tmpdir(), "cahier-e2e-"));
 
 const performanceSuite = process.env.E2E_SUITE === "performance";
 const backend = process.env.E2E_BACKEND || "node";
@@ -47,18 +47,18 @@ export default defineConfig({
       PORT: "3100",
       HOST: "127.0.0.1",
       DATA_DIR: process.env.E2E_DATA_DIR,
-      MARIA_ADMIN_TOKEN: process.env.E2E_ADMIN_TOKEN,
-      MARIA_VIEWER_TOKEN: process.env.E2E_VIEWER_TOKEN,
+      CAHIER_ADMIN_TOKEN: process.env.E2E_ADMIN_TOKEN,
+      CAHIER_VIEWER_TOKEN: process.env.E2E_VIEWER_TOKEN,
       PRIVATE_MODE: "true",
       LIBRARY_DIR: "",
       ...(performanceSuite
         ? {
             API_PORT: "3101",
-            MARIA_BACKEND_URL: "",
+            CAHIER_BACKEND_URL: "",
             PUBLIC_APP_ORIGIN: baseURL,
             SECURE_COOKIES: "false",
-            MARIA_BOTID_ENABLED: "false",
-            MARIA_BOTID_REQUIRED: "false",
+            CAHIER_BOTID_ENABLED: "false",
+            CAHIER_BOTID_REQUIRED: "false",
           }
         : {}),
     },

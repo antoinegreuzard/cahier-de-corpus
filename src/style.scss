@@ -89,8 +89,7 @@ h3 {
 h1,
 h2,
 h3,
-.monogram,
-.note-mark {
+.monogram {
   font-family: Georgia, "Times New Roman", serif;
 }
 h1 {
@@ -391,24 +390,11 @@ main {
   border-top: 3px solid #c5caae;
   overflow: hidden;
 }
-.note-number {
-  font-size: 9px;
-  letter-spacing: 1.5px;
-  color: #5f6451;
-}
-.note-rule {
-  height: 1px;
-  background: #cfd2c0;
-  margin: 14px 0 20px;
-}
 .hero-note h2 {
   font-size: 28px;
   line-height: 1.2;
   position: relative;
   z-index: 1;
-}
-.hero-note h2 em {
-  color: #606751;
 }
 .hero-note p {
   font-size: 11px;
@@ -417,16 +403,6 @@ main {
   margin: 20px 0 8px;
   position: relative;
   z-index: 1;
-}
-.note-mark {
-  position: absolute;
-  right: 6px;
-  bottom: -45px;
-  font-size: 165px;
-  color: #dce0ce;
-  font-style: italic;
-  line-height: 1;
-  pointer-events: none;
 }
 .stats {
   display: grid;

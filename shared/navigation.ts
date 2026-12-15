@@ -1,8 +1,9 @@
 const route =
   /^\/(?:$|\?|documents(?:[/?#]|$)|corpus(?:[?#]|$)|historique(?:[?#]|$)|journal(?:[?#]|$)|administration(?:[?#]|$))/;
+const internalOrigin = "https://cahier.invalid";
 const configuredOrigins = [
-  process.env.NEXT_PUBLIC_MARIA_APP_ORIGIN,
-  ...(process.env.NEXT_PUBLIC_MARIA_LINK_ORIGINS || "").split(","),
+  process.env.NEXT_PUBLIC_CAHIER_APP_ORIGIN,
+  ...(process.env.NEXT_PUBLIC_CAHIER_LINK_ORIGINS || "").split(","),
 ].map((origin) => origin?.trim());
 /** Only recognized application links may navigate out of a sandboxed atlas. */
 export function applicationHref(
@@ -24,10 +25,10 @@ export function applicationHref(
   else if (candidate.startsWith("#/")) candidate = candidate.slice(1);
   if (!route.test(candidate) || candidate.includes("\\")) return null;
   try {
-    const url = new URL(candidate, "https://maria.invalid");
+    const url = new URL(candidate, internalOrigin);
     // URL normalization must not turn an application link into an API route.
     if (
-      url.origin !== "https://maria.invalid" ||
+      url.origin !== internalOrigin ||
       url.pathname !== candidate.split(/[?#]/)[0]
     )
       return null;

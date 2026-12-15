@@ -8,14 +8,16 @@ test("two previews isolate sessions/data, disable OAuth/Work/alarms, seed large 
       probe: true,
       oauth: {
         APP_ENV: "preview",
-        PUBLIC_APP_ORIGIN: "https://lettre-maria-pr-41-fixture-team.vercel.app",
+        PUBLIC_APP_ORIGIN:
+          "https://cahier-de-corpus-pr-41-fixture-team.vercel.app",
       },
     }),
     createCloud({
       probe: true,
       oauth: {
         APP_ENV: "preview",
-        PUBLIC_APP_ORIGIN: "https://lettre-maria-pr-42-fixture-team.vercel.app",
+        PUBLIC_APP_ORIGIN:
+          "https://cahier-de-corpus-pr-42-fixture-team.vercel.app",
       },
     }),
   ];
@@ -24,7 +26,7 @@ test("two previews isolate sessions/data, disable OAuth/Work/alarms, seed large 
     c.mf.dispatchFetch("http://localhost" + path, options);
   for (const c of clouds) {
     const ns = await c.mf.getDurableObjectNamespace("ARCHIVE"),
-      stub = ns.get(ns.idFromName("lettre-maria"));
+      stub = ns.get(ns.idFromName("cahier-de-corpus"));
     const access = await (await request(c, "/api/access")).json();
     assert.deepEqual(access.providers, []);
     assert.equal(access.allowed, false);
@@ -74,13 +76,23 @@ test("two previews isolate sessions/data, disable OAuth/Work/alarms, seed large 
     },
   ];
   assert.equal(
-    (await post(a, "https://lettre-maria-pr-42-fixture-team.vercel.app", docs))
-      .status,
+    (
+      await post(
+        a,
+        "https://cahier-de-corpus-pr-42-fixture-team.vercel.app",
+        docs,
+      )
+    ).status,
     403,
   );
   assert.equal(
-    (await post(a, "https://lettre-maria-pr-41-fixture-team.vercel.app", docs))
-      .status,
+    (
+      await post(
+        a,
+        "https://cahier-de-corpus-pr-41-fixture-team.vercel.app",
+        docs,
+      )
+    ).status,
     200,
   );
   await request(a, "/api/admin/publish", {
@@ -115,7 +127,7 @@ test("two previews isolate sessions/data, disable OAuth/Work/alarms, seed large 
     const body = Buffer.alloc(4 * 1024 * 1024, i).toString("base64");
     const response = await post(
       a,
-      "https://lettre-maria-pr-41-fixture-team.vercel.app",
+      "https://cahier-de-corpus-pr-41-fixture-team.vercel.app",
       [
         {
           sourceKey: `quota-${i}.pdf`,
@@ -133,7 +145,7 @@ test("two previews isolate sessions/data, disable OAuth/Work/alarms, seed large 
   }
   assert.equal(stopped, true);
   const ns = await a.mf.getDurableObjectNamespace("ARCHIVE"),
-    stub = ns.get(ns.idFromName("lettre-maria"));
+    stub = ns.get(ns.idFromName("cahier-de-corpus"));
   assert.ok(
     (await stub.readingDiagnostics()).databaseBytes <= 50 * 1024 * 1024,
   );

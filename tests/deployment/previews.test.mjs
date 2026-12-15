@@ -15,6 +15,7 @@ import {
 } from "../../scripts/preview-deploy.ts";
 import { configureVercel } from "../../scripts/configure-vercel.ts";
 import { backendOrigin } from "../../shared/backend.ts";
+import { previewOrigin } from "../../shared/preview.ts";
 import { zipEntries } from "../helpers/library-bundle.mjs";
 const previewId = "prj_fixturePreviewOnly";
 const pr = {
@@ -26,7 +27,7 @@ const pr = {
     repo: { id: targets.repoId },
   },
 };
-const origin = "https://lettre-maria-abc-fixture-team.vercel.app";
+const origin = "https://cahier-de-corpus-abc-fixture-team.vercel.app";
 const keys = {
   admin: "test-admin-".repeat(6),
   reader: "test-reader-".repeat(6),
@@ -40,25 +41,25 @@ test("preview configuration fails closed and rejects forks, unsafe origins and t
   assert.throws(() => validatePR({ ...pr, state: "closed" }));
   for (const url of [
     undefined,
-    "https://lettre-maria.maria-fixture.workers.dev",
+    "https://cahier-de-corpus.cahier-fixture.workers.dev",
     "https://attacker.workers.dev",
   ])
     assert.throws(() => backendOrigin(url, false, "preview"));
   assert.equal(
     backendOrigin(
-      "https://lettre-maria-pr-42.maria-fixture.workers.dev",
+      "https://cahier-de-corpus-pr-42.cahier-fixture.workers.dev",
       false,
       "preview",
     ),
-    "https://lettre-maria-pr-42.maria-fixture.workers.dev",
+    "https://cahier-de-corpus-pr-42.cahier-fixture.workers.dev",
   );
   assert.equal(
     availablePreview(
       [
-        "lettre-maria",
-        "lettre-maria-pr-1",
-        "lettre-maria-pr-2",
-        "lettre-maria-pr-3",
+        "cahier-de-corpus",
+        "cahier-de-corpus-pr-1",
+        "cahier-de-corpus-pr-2",
+        "cahier-de-corpus-pr-3",
       ],
       42,
     ),
@@ -66,14 +67,22 @@ test("preview configuration fails closed and rejects forks, unsafe origins and t
   );
   assert.equal(
     availablePreview(
-      ["lettre-maria-pr-1", "lettre-maria-pr-2", "lettre-maria-pr-3"],
+      [
+        "cahier-de-corpus-pr-1",
+        "cahier-de-corpus-pr-2",
+        "cahier-de-corpus-pr-3",
+      ],
       2,
     ),
     true,
   );
   assert.equal(
     availablePreview(
-      ["lettre-maria-pr-1", "lettre-maria-pr-1", "lettre-maria-pr-2"],
+      [
+        "cahier-de-corpus-pr-1",
+        "cahier-de-corpus-pr-1",
+        "cahier-de-corpus-pr-2",
+      ],
       3,
     ),
     true,
@@ -87,7 +96,7 @@ test("preview configuration fails closed and rejects forks, unsafe origins and t
       .text(),
   );
   assert.deepEqual(metadata.exports, {
-    MariaArchive: { type: "durable-object", storage: "sqlite" },
+    CahierArchive: { type: "durable-object", storage: "sqlite" },
   });
   assert.ok(
     !metadata.bindings.some((b) => b.type === "kv_namespace" || b.script_name),
@@ -95,6 +104,30 @@ test("preview configuration fails closed and rejects forks, unsafe origins and t
   assert.equal(
     metadata.bindings.find((b) => b.name === "APP_ENV").text,
     "preview",
+  );
+});
+test("a named installation can use a dedicated Vercel Preview hostname", async () => {
+  const project = "archives-privees";
+  const customOrigin = `https://${project}-abc-fixture-team.vercel.app`;
+  assert.equal(
+    previewOrigin(customOrigin, "fixture-team", project),
+    customOrigin,
+  );
+  assert.throws(() => previewOrigin(customOrigin, "another-team", project));
+  assert.throws(() => previewOrigin(customOrigin, "fixture-team"));
+  const upload = workerUpload(
+    Buffer.from("fixture"),
+    customOrigin,
+    keys,
+    undefined,
+    project,
+  );
+  const metadata = JSON.parse(await upload.get("metadata").text());
+  assert.equal(
+    metadata.bindings.find(
+      (b) => b.name === "CAHIER_PREVIEW_VERCEL_PROJECT_SLUG",
+    ).text,
+    project,
   );
 });
 test("artifact download accepts only the digest-verified single Worker module without executing it", async () => {
@@ -113,7 +146,7 @@ test("preview deployment pins the tested Git commit, stores test keys only in Pr
     if (path === `/v9/projects/${previewId}`)
       return {
         id: previewId,
-        name: "lettre-maria-preview",
+        name: "cahier-de-corpus-preview",
         accountId: targets.team,
         link: { type: "github", repoId: targets.repoId },
       };
@@ -128,7 +161,7 @@ test("preview deployment pins the tested Git commit, stores test keys only in Pr
     assert.equal(body.target, undefined);
     assert.equal(body.gitSource.sha, pr.head.sha);
     assert.equal(body.gitSource.ref, pr.head.ref);
-    assert.ok(body.env.MARIA_BACKEND_URL.includes("-pr-42."));
+    assert.ok(body.env.CAHIER_BACKEND_URL.includes("-pr-42."));
     return {
       id: "dpl_test",
       projectId: previewId,
@@ -139,7 +172,7 @@ test("preview deployment pins the tested Git commit, stores test keys only in Pr
     };
   };
   const cf = async (path, method, body) => {
-    assert.ok(path.startsWith("/workers/scripts/lettre-maria-pr-42"));
+    assert.ok(path.startsWith("/workers/scripts/cahier-de-corpus-pr-42"));
     calls.push({ path, method });
     if (body instanceof FormData) {
       const metadata = JSON.parse(await body.get("metadata").text());
@@ -180,14 +213,14 @@ test("preview deletion removes its namespace before its Worker and cannot delete
           {
             type: "durable_object_namespace",
             name: "ARCHIVE",
-            class_name: "MariaArchive",
+            class_name: "CahierArchive",
           },
         ],
       };
     if (method === "PUT") {
       const metadata = JSON.parse(await body.get("metadata").text());
       assert.deepEqual(metadata.exports, {
-        MariaArchive: { type: "durable-object", state: "deleted" },
+        CahierArchive: { type: "durable-object", state: "deleted" },
       });
       assert.deepEqual(metadata.bindings, [
         { type: "plain_text", name: "APP_ENV", text: "preview" },
@@ -207,8 +240,8 @@ test("preview deletion removes its namespace before its Worker and cannot delete
       {
         uid: "dpl_preview",
         meta: {
-          mariaPreviewPr: "42",
-          mariaPreviewWorker: "lettre-maria-pr-42",
+          cahierPreviewPr: "42",
+          cahierPreviewWorker: "cahier-de-corpus-pr-42",
         },
       },
       { uid: "dpl_prod" },
@@ -246,12 +279,12 @@ test("cleanup also removes test keys when a failed preview never created a Worke
         envs: [
           {
             id: "test-key",
-            key: "MARIA_PREVIEW_PR_42_ADMIN_KEY",
+            key: "CAHIER_PREVIEW_PR_42_ADMIN_KEY",
             target: ["preview"],
           },
           {
             id: "other-key",
-            key: "MARIA_PREVIEW_PR_43_ADMIN_KEY",
+            key: "CAHIER_PREVIEW_PR_43_ADMIN_KEY",
             target: ["preview"],
           },
         ],
@@ -317,7 +350,7 @@ test("preview isolation refuses production before any API call and requires dedi
   assert.throws(
     () =>
       previewProject(
-        { MARIA_PREVIEW_VERCEL_PROJECT_ID: targets.project },
+        { CAHIER_PREVIEW_VERCEL_PROJECT_ID: targets.project },
         targets.project,
       ),
     /production/,
@@ -325,13 +358,13 @@ test("preview isolation refuses production before any API call and requires dedi
   assert.throws(
     () =>
       previewProject({
-        MARIA_PREVIEW_VERCEL_PROJECT_ID: "https://example.invalid",
+        CAHIER_PREVIEW_VERCEL_PROJECT_ID: "https://example.invalid",
       }),
     /Configurer/,
   );
   assert.equal(
     previewProject(
-      { MARIA_PREVIEW_VERCEL_PROJECT_ID: previewId },
+      { CAHIER_PREVIEW_VERCEL_PROJECT_ID: previewId },
       targets.project,
     ),
     previewId,

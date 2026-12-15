@@ -4,6 +4,8 @@ import { WebStandardStreamableHTTPServerTransport } from "@modelcontextprotocol/
 import { downloadWorkFile } from "../server/work-file.ts";
 import { TransferError } from "../server/library-transfer.ts";
 import { transferFailure } from "../server/transfer-failure.ts";
+import { SITE_NAME } from "../shared/branding.ts";
+import { previousInstallationNamespace } from "../shared/installation-names.ts";
 import { archive, type ConnectionIdentity } from "./connection.ts";
 
 const fileSchema = z.object({
@@ -49,9 +51,10 @@ const statusSchema = z.object({
 });
 export async function handleMcp(
   request: Request,
-  env: Env,
+  env: Env & { CAHIER_PREVIOUS_NAMESPACE?: string },
   identity: ConnectionIdentity,
-  scopes: string[] = ["maria.sync"],
+  scopes: string[] = ["cahier.sync"],
+  siteName = SITE_NAME,
 ) {
   const origin = request.headers.get("origin");
   if (
@@ -60,37 +63,51 @@ export async function handleMcp(
     origin !== env.PUBLIC_APP_ORIGIN
   )
     return new Response(null, { status: 403 });
-  const server = new McpServer({ name: "lettre-maria", version: "1.0.0" });
+  const server = new McpServer({
+    name: "cahier-de-corpus",
+    title: siteName,
+    version: "1.0.0",
+  });
+  const previous = previousInstallationNamespace(env.CAHIER_PREVIOUS_NAMESPACE);
+  const registerTool: McpServer["registerTool"] = (name, config, handler) => {
+    if (previous && name.startsWith("cahier_"))
+      server.registerTool(
+        `${previous}_${name.slice("cahier_".length)}`,
+        config,
+        handler,
+      );
+    return server.registerTool(name, config, handler);
+  };
   const annotations = {
     readOnlyHint: true,
     destructiveHint: false,
     idempotentHint: true,
     openWorldHint: false,
   };
-  const securitySchemes = [{ type: "oauth2", scopes: ["maria.sync"] }];
+  const securitySchemes = [{ type: "oauth2", scopes: ["cahier.sync"] }];
   const corpusSecurity = [
-    { type: "oauth2", scopes: ["maria.sync", "maria.corpus"] },
+    { type: "oauth2", scopes: ["cahier.sync", "cahier.corpus"] },
   ];
   async function corpusCall(operation: string, args: Record<string, unknown>) {
-    if (!scopes.includes("maria.corpus"))
+    if (!scopes.includes("cahier.corpus"))
       return {
         isError: true,
         content: [{ type: "text" as const, text: "CORPUS_SCOPE_REQUIRED" }],
         _meta: {
           "mcp/www_authenticate":
-            'Bearer error="insufficient_scope", scope="maria.sync maria.corpus"',
+            'Bearer error="insufficient_scope", scope="cahier.sync cahier.corpus"',
         },
       };
     return run(z.record(z.string(), z.unknown()), () =>
       archive(env).corpusOperation(operation, args),
     );
   }
-  server.registerTool(
-    "maria_corpus_begin",
+  registerTool(
+    "cahier_corpus_begin",
     {
       title: "Préparer le corpus complet",
       description:
-        "Prépare un inventaire récursif complet schema_version 3 du dossier personnel Lettre Maria. Accepte les versions nulles. Renvoie un runId durable et les premiers fichiers manquants. Anticipe le besoin de stockage. Aucun fichier publié ne change.",
+        "Prépare un inventaire récursif complet schema_version 3 du dossier de la Bibliothèque configuré. Renseigner folder.path avec le chemin exact du dossier racine renvoyé par la Bibliothèque. Accepte les versions nulles. Renvoie un runId durable et les premiers fichiers manquants. Anticipe le besoin de stockage. Aucun fichier publié ne change.",
       inputSchema: { manifest: fileSchema },
       annotations: { ...annotations, readOnlyHint: false, openWorldHint: true },
       _meta: {
@@ -100,8 +117,8 @@ export async function handleMcp(
     },
     ({ manifest }) => corpusCall("begin", { url: manifest.download_url }),
   );
-  server.registerTool(
-    "maria_corpus_status",
+  registerTool(
+    "cahier_corpus_status",
     {
       title: "Reprendre le transfert du corpus",
       description:
@@ -115,8 +132,8 @@ export async function handleMcp(
     },
     (args) => corpusCall("status", args),
   );
-  server.registerTool(
-    "maria_corpus_file",
+  registerTool(
+    "cahier_corpus_file",
     {
       title: "Transférer un original du corpus",
       description:
@@ -134,8 +151,8 @@ export async function handleMcp(
     ({ file, ...args }) =>
       corpusCall("file", { ...args, url: file.download_url }),
   );
-  server.registerTool(
-    "maria_corpus_commit",
+  registerTool(
+    "cahier_corpus_commit",
     {
       title: "Valider le corpus complet",
       description:
@@ -150,12 +167,12 @@ export async function handleMcp(
     ({ runId, manifest }) =>
       corpusCall("commit", { runId, url: manifest.download_url }),
   );
-  server.registerTool(
-    "maria_corpus_pack",
+  registerTool(
+    "cahier_corpus_pack",
     {
       title: "Transférer un lot du corpus",
       description:
-        "Reçoit un ZIP de 100 petits fichiers maximum : manifest.json {files:[{libraryId,metadataAfter,sha256}]} et files/<libraryId>. Limites : 8 Mio compressés, 16 Mio décompressés. Valide tout le lot avant de l’enregistrer. Utiliser maria_corpus_file pour les gros originaux.",
+        "Reçoit un ZIP de 100 petits fichiers maximum : manifest.json {files:[{libraryId,metadataAfter,sha256}]} et files/<libraryId>. Limites : 8 Mio compressés, 16 Mio décompressés. Valide tout le lot avant de l’enregistrer. Utiliser cahier_corpus_file pour les gros originaux.",
       inputSchema: { runId: z.string(), archive: fileSchema },
       annotations: { ...annotations, readOnlyHint: false, openWorldHint: true },
       _meta: {
@@ -181,7 +198,7 @@ export async function handleMcp(
       };
     } catch (error) {
       const code = transferFailure(error);
-      console.warn({ event: "maria_transfer_error", code });
+      console.warn({ event: "cahier_transfer_error", code });
       return {
         isError: true,
         content: [
@@ -193,10 +210,10 @@ export async function handleMcp(
       };
     }
   }
-  server.registerTool(
+  registerTool(
     "get_profile",
     {
-      title: "Compte Lettre Maria",
+      title: `Compte ${siteName}`,
       description:
         "Identité du compte connecté, sans clé ni contenu de document.",
       inputSchema: {},
@@ -207,7 +224,7 @@ export async function handleMcp(
     async () => {
       const profile = {
         id: identity.userId,
-        name: "Administrateur Lettre Maria",
+        name: `Administrateur · ${siteName}`,
       };
       return {
         content: [{ type: "text", text: JSON.stringify(profile) }],
@@ -215,12 +232,12 @@ export async function handleMcp(
       };
     },
   );
-  server.registerTool(
-    "maria_sync_status",
+  registerTool(
+    "cahier_sync_status",
     {
       title: "État du transfert",
       description:
-        "Dernier reçu et empreintes des quatre documents Lettre Maria.",
+        "Dernier reçu et empreintes des quatre documents configurés.",
       inputSchema: {},
       outputSchema: statusSchema,
       annotations,
@@ -228,8 +245,8 @@ export async function handleMcp(
     },
     () => run(statusSchema, () => archive(env).libraryStatus()),
   );
-  server.registerTool(
-    "maria_preview_library",
+  registerTool(
+    "cahier_preview_library",
     {
       title: "Vérifier l’export de la Bibliothèque",
       description:
@@ -244,12 +261,12 @@ export async function handleMcp(
         archive(env).libraryPreview(await downloadWorkFile(file.download_url)),
       ),
   );
-  server.registerTool(
-    "maria_import_library",
+  registerTool(
+    "cahier_import_library",
     {
       title: "Préparer les nouvelles versions",
       description:
-        "Après maria_preview_library, enregistre les contenus nouveaux du même ZIP avec le proposalId reçu. Ne publie pas. Répéter une proposition validée rend le reçu sans doublon. Ne signalez à l’utilisateur que notify=true ou une erreur.",
+        "Après cahier_preview_library, enregistre les contenus nouveaux du même ZIP avec le proposalId reçu. Ne publie pas. Répéter une proposition validée rend le reçu sans doublon. Ne signalez à l’utilisateur que notify=true ou une erreur.",
       inputSchema: {
         archive: fileSchema,
         proposalId: z.string().regex(/^[a-f0-9]{64}$/),

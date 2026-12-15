@@ -1,0 +1,4 @@
+services:
+  cahier:
+    env_file:
+      - ${CAHIER_CONTAINER_ENV_FILE:?Set CAHIER_CONTAINER_ENV_FILE to a private instance env file}

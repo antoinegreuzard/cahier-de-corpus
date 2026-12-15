@@ -72,8 +72,8 @@ export function createBackend({
           "content-type": "application/json",
           "user-agent":
             method === "GET" || !isBackend
-              ? "LettreMaria-ImportReview/1.0 (read-only)"
-              : "LettreMaria-LibrarySync/1.0 (authorized import)",
+              ? "CahierDeCorpus-ImportReview/1.0 (read-only)"
+              : "CahierDeCorpus-LibrarySync/1.0 (authorized import)",
         },
         ...(body === undefined ? {} : { body: JSON.stringify(body) }),
       });

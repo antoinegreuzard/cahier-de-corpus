@@ -33,7 +33,7 @@ En tant que responsable du dépôt, je veux consigner ce qui a été vérifié p
 fermer l’issue de test afin de conserver une preuve lisible sans encombrer le suivi.
 
 **Pourquoi cette priorité** : la clôture termine la recette sans assimiler le test
-à une nouvelle fonctionnalité de Lettre Maria.
+à une nouvelle fonctionnalité du produit.
 
 **Test indépendant** : depuis l’issue existante, vérifier sa visibilité, consigner
 le résultat et constater son état fermé à la fin de la recette.

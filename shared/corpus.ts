@@ -1,4 +1,27 @@
-export const CORPUS_FOLDER = "00000000000000000000000000000001";
+export const DEMO_CORPUS_FOLDER_ID = "00000000000000000000000000000001";
+export const DEMO_CORPUS_FOLDER_PATH = "/Corpus";
+
+export function isCorpusRoot(path: string) {
+  return (
+    path === "/" ||
+    (path.length <= 2000 &&
+      path.startsWith("/") &&
+      // eslint-disable-next-line no-control-regex -- Root paths identify folders, never URL origins.
+      !/[\\\u0000-\u001f\u007f]/.test(path) &&
+      path
+        .slice(1)
+        .split("/")
+        .every((segment) => segment && segment !== "." && segment !== ".."))
+  );
+}
+
+export function corpusLinkRoots(value?: string) {
+  const roots = value ? value.split(",").map((root) => root.trim()) : [];
+  if (!roots.every(isCorpusRoot))
+    throw new Error("CAHIER_CORPUS_LINK_ROOTS_INVALID");
+  return [...new Set(roots)];
+}
+
 export const isRootArchive = (path: string) =>
   !path.includes("/") && /\.zip$/i.test(path);
 export type CorpusFile = {
@@ -13,7 +36,7 @@ export type CorpusFile = {
 export type CorpusEntry = CorpusFile & { sha256: string; version: number };
 export type CorpusManifest = {
   schema_version: 3;
-  folder: { id: string; path: "/Lettre Maria" };
+  folder: { id: string; path: string };
   complete: true;
   files: CorpusFile[];
 };
@@ -35,8 +58,8 @@ export type CorpusStorageStatus = {
   freeBytes: number;
   recoverableBytes: number;
   protectedBytes: number;
-  databaseBytes: number;
-  databaseLimit: number;
+  databaseBytes?: number;
+  databaseLimit?: number;
   lastPrune: { at: string; contents: number; bytes: number } | null;
   totalPruned: { contents: number; bytes: number };
   cleanup: {
@@ -51,7 +74,11 @@ export function corpusUrl(path: string, snapshot = "") {
   return `/corpus?path=${encodeURIComponent(path)}${snapshot ? `&snapshot=${encodeURIComponent(snapshot)}` : ""}`;
 }
 // Resolve once, segment by segment. Never interpret a filename as a URL origin.
-export function resolveCorpusLink(base: string, href: string) {
+export function resolveCorpusLink(
+  base: string,
+  href: string,
+  roots: readonly string[] = [],
+) {
   if (/^[a-z][a-z\d+.-]*:/i.test(href) || href.startsWith("//")) return null;
   const hash = href.indexOf("#");
   let fragment = hash < 0 ? "" : href.slice(hash + 1);
@@ -64,10 +91,18 @@ export function resolveCorpusLink(base: string, href: string) {
     return null;
   }
   if (!raw) return { path: base, fragment };
-  const rooted = raw === "/Lettre Maria" || raw.startsWith("/Lettre Maria/");
-  if (rooted) raw = raw.slice(14);
+  if (raw.startsWith("//")) return null;
+  const root = roots.reduce<string | undefined>((match, candidate) => {
+    const matches =
+      raw === candidate ||
+      raw.startsWith(candidate === "/" ? "/" : `${candidate}/`);
+    return matches && (!match || candidate.length > match.length)
+      ? candidate
+      : match;
+  }, undefined);
+  if (root) raw = raw.slice(root === "/" ? 1 : root.length + 1);
   else if (raw.startsWith("/")) return null;
-  const parts = rooted ? [] : base.split("/").slice(0, -1);
+  const parts = root ? [] : base.split("/").slice(0, -1);
   const directory = /\/$|(^|\/)\.\.?$/.test(raw);
   for (const p of raw.split("/")) {
     if (!p || p === ".") continue;

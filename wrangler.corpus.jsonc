@@ -1,0 +1,29 @@
+{
+  "$schema": "node_modules/wrangler/config-schema.json",
+  "name": "cahier-de-corpus-api",
+  "main": "worker/portable.ts",
+  "compatibility_date": "2026-10-24",
+  "compatibility_flags": ["nodejs_compat", "global_fetch_strictly_public"],
+  "workers_dev": false,
+  "preview_urls": false,
+  "alias": {
+    "@aws-sdk/xml-builder": "@aws-sdk/xml-builder/dist-cjs/index.js",
+  },
+  "durable_objects": {
+    "bindings": [{ "name": "CAHIER_ARCHIVE", "class_name": "CahierCorpus" }],
+  },
+  "migrations": [{ "tag": "v1", "new_sqlite_classes": ["CahierCorpus"] }],
+  "r2_buckets": [
+    { "binding": "CAHIER_ORIGINALS", "bucket_name": "cahier-corpus-local" },
+  ],
+  "triggers": { "crons": ["* * * * *"] },
+  // This configuration targets local development. Use dedicated private
+  // resources and your own configuration for a deployed instance.
+  "vars": {
+    "CAHIER_DATABASE_ENGINE": "sqlite",
+    "CORPUS_SOURCE": "directory",
+    "CORPUS_SOURCE_ID": "local-corpus-demo",
+    "PUBLIC_APP_ORIGIN": "http://127.0.0.1:8787",
+  },
+  "secrets": { "required": ["CAHIER_ADMIN_TOKEN", "CAHIER_VIEWER_TOKEN"] },
+}

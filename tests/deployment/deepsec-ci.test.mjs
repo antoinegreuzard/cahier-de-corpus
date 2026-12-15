@@ -18,7 +18,7 @@ import {
 } from "../../scripts/deepsec-ci.mjs";
 
 test("Deepsec CI scopes to the PR merge base, excludes deletions, private files and symlinks, and never executes project configuration", (t) => {
-  const root = mkdtempSync(path.join(tmpdir(), "maria-ci-diff-"));
+  const root = mkdtempSync(path.join(tmpdir(), "cahier-ci-diff-"));
   t.after(() => rmSync(root, { recursive: true, force: true }));
   const git = (...args) =>
     execFileSync(
@@ -85,10 +85,10 @@ test("Deepsec CI scopes to the PR merge base, excludes deletions, private files 
 });
 
 test("Deepsec static reports expose candidate locations and explicitly distinguish them from an AI verdict", (t) => {
-  const root = mkdtempSync(path.join(tmpdir(), "maria-ci-report-"));
+  const root = mkdtempSync(path.join(tmpdir(), "cahier-ci-report-"));
   t.after(() => rmSync(root, { recursive: true, force: true }));
   assert.deepEqual(staticReport(root), []);
-  const dir = path.join(root, "data/lettre-maria/files/server");
+  const dir = path.join(root, "data/cahier-de-corpus/files/server");
   mkdirSync(dir, { recursive: true });
   writeFileSync(
     path.join(dir, "a.ts.json"),

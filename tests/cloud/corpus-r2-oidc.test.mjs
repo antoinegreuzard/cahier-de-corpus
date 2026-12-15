@@ -6,14 +6,14 @@ const now = Date.parse("2026-12-14T10:30:00Z");
 const seconds = now / 1000;
 const claims = {
   iss: "https://token.actions.githubusercontent.com",
-  aud: "lettre-maria-r2-copy",
-  sub: "repo:fixture-org@123456/lettre-maria@987654:environment:production",
-  repository: "fixture-org/lettre-maria",
+  aud: "cahier-de-corpus-r2-copy",
+  sub: "repo:fixture-org@123456/cahier-de-corpus@987654:environment:production",
+  repository: "fixture-org/cahier-de-corpus",
   repository_id: "987654",
   repository_owner_id: "123456",
   ref: "refs/heads/main",
   workflow_ref:
-    "fixture-org/lettre-maria/.github/workflows/corpus-r2-migration.yml@refs/heads/main",
+    "fixture-org/cahier-de-corpus/.github/workflows/corpus-r2-migration.yml@refs/heads/main",
   environment: "production",
   event_name: "workflow_dispatch",
   iat: seconds,
@@ -97,13 +97,13 @@ test("GitHub migration OIDC rejects signed tokens outside the deployment identit
   for (const [claim, value] of Object.entries({
     iss: "https://other.example.test",
     aud: "other-workflow",
-    sub: "repo:fixture-org/lettre-maria:environment:production",
+    sub: "repo:fixture-org/cahier-de-corpus:environment:production",
     repository: "fixture-org/other",
     repository_id: "987655",
     repository_owner_id: "123457",
     ref: "refs/heads/topic",
     workflow_ref:
-      "fixture-org/lettre-maria/.github/workflows/ci.yml@refs/heads/main",
+      "fixture-org/cahier-de-corpus/.github/workflows/ci.yml@refs/heads/main",
     environment: "preview",
     event_name: "pull_request_target",
     iat: seconds + 60,

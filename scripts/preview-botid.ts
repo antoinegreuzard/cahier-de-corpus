@@ -34,14 +34,14 @@ export async function previewBotId(
     }
     return env;
   };
-  const flag = scoped("MARIA_BOTID_ENABLED");
+  const flag = scoped("CAHIER_BOTID_ENABLED");
   if (flag)
     assert.ok(
       flag.type === "plain" && ["true", "false"].includes(flag.value),
-      "MARIA_BOTID_ENABLED doit être une variable plain true ou false.",
+      "CAHIER_BOTID_ENABLED doit être une variable plain true ou false.",
     );
   const enabled = flag?.value === "true";
-  const secret = scoped("MARIA_BOTID_SECRET");
+  const secret = scoped("CAHIER_BOTID_SECRET");
   if (enabled)
     assert.ok(
       secret?.type === "sensitive",
@@ -73,20 +73,20 @@ export async function previewBotId(
     );
   }
   const required = bindings.find(
-    (b: { name: string }) => b.name === "MARIA_BOTID_REQUIRED",
+    (b: { name: string }) => b.name === "CAHIER_BOTID_REQUIRED",
   );
   if (required)
     assert.ok(
       required.type === "plain_text" &&
         ["true", "false"].includes(required.text),
-      "MARIA_BOTID_REQUIRED doit être un flag lisible true ou false.",
+      "CAHIER_BOTID_REQUIRED doit être un flag lisible true ou false.",
     );
   assert.ok(
     required?.text !== "true" || enabled,
     "Refus de désactiver BotID : aligner explicitement les flags Vercel et Worker.",
   );
   const workerSecret = bindings.find(
-    (b: { name: string }) => b.name === "MARIA_BOTID_SECRET",
+    (b: { name: string }) => b.name === "CAHIER_BOTID_SECRET",
   );
   if (workerSecret)
     assert.equal(

@@ -3,11 +3,11 @@ import assert from "node:assert/strict";
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { createCloud } from "../helpers/cloud.mjs";
+import { createCloud, inspectArchive } from "../helpers/cloud.mjs";
 import { dueDate } from "../../server/schedule.ts";
 
 test("Cloudflare OAuth: provider configuration and pending logins survive a complete runtime restart", async (t) => {
-  const persistence = await mkdtemp(join(tmpdir(), "maria-cloud-oauth-"));
+  const persistence = await mkdtemp(join(tmpdir(), "cahier-cloud-oauth-"));
   const oauth = {
     OAUTH_ADMIN_EMAIL: "admin@example.test",
     GITHUB_CLIENT_ID: "test-client",
@@ -36,11 +36,7 @@ test("Cloudflare OAuth: provider configuration and pending logins survive a comp
   await mf.dispose();
   mf = createCloud({ persistence, admin, reader, oauth }).mf;
   await request("/api/health");
-  const storage = await mf.unsafeGetDurableObjectStorage(
-    "lettre-maria",
-    "MariaArchive",
-    { name: "lettre-maria" },
-  );
+  const storage = await inspectArchive(mf);
   assert.equal(
     (await storage.exec("SELECT COUNT(*) AS count FROM oauth_states"))[0].count,
     0,
@@ -51,7 +47,7 @@ test("Cloudflare OAuth: provider configuration and pending logins survive a comp
   );
   assert.equal(
     callback.headers.get("location"),
-    "https://maria.example.test/?auth_error=failed",
+    "https://cahier.example.test/?auth_error=failed",
   );
   assert.equal(
     (await storage.exec("SELECT COUNT(*) AS count FROM oauth_states"))[0].count,
@@ -61,7 +57,7 @@ test("Cloudflare OAuth: provider configuration and pending logins survive a comp
 });
 
 test("Cloudflare runtime: private routes, assets, chunked files, persistent sessions and publication", async (t) => {
-  const persistence = await mkdtemp(join(tmpdir(), "maria-cloud-"));
+  const persistence = await mkdtemp(join(tmpdir(), "cahier-cloud-"));
   let { mf, admin, reader } = createCloud({ persistence });
   t.after(async () => {
     await mf.dispose();
@@ -84,7 +80,7 @@ test("Cloudflare runtime: private routes, assets, chunked files, persistent sess
       assert.equal(html.status, 307);
       assert.equal(
         html.headers.get("location"),
-        "https://maria.example.test/corpus?path=folder%2F",
+        "https://cahier.example.test/corpus?path=folder%2F",
       );
       assert.equal(await html.text(), "");
       assert.equal((await request("/connection.css")).status, 200);
@@ -108,7 +104,7 @@ test("Cloudflare runtime: private routes, assets, chunked files, persistent sess
       { token: reader },
       {
         "content-type": "application/json",
-        origin: "https://maria.example.test",
+        origin: "https://cahier.example.test",
       },
     );
     assert.equal(login.status, 200);
@@ -185,16 +181,12 @@ test("Cloudflare runtime: private routes, assets, chunked files, persistent sess
           },
         ],
       });
-      const storage = await mf.unsafeGetDurableObjectStorage(
-        "lettre-maria",
-        "MariaArchive",
-        { name: "lettre-maria" },
-      );
+      const storage = await inspectArchive(mf);
       await storage.exec(
         "UPDATE settings SET value='2020-01-01' WHERE key='lastDailyDate'",
       );
       const ns = await mf.getDurableObjectNamespace("ARCHIVE");
-      const stub = ns.get(ns.idFromName("lettre-maria"));
+      const stub = ns.get(ns.idFromName("cahier-de-corpus"));
       const publication = await stub.publishDue();
       assert.equal(publication.date, dueDate(new Date()));
       assert.equal(await stub.publishDue(), null);
@@ -267,11 +259,7 @@ test("Cloudflare JSON exports preserve legacy BLOB originals returned as ArrayBu
     ).status,
     200,
   );
-  const storage = await mf.unsafeGetDurableObjectStorage(
-    "lettre-maria",
-    "MariaArchive",
-    { name: "lettre-maria" },
-  );
+  const storage = await inspectArchive(mf);
   const id = (await storage.exec("SELECT id FROM revisions LIMIT 1"))[0].id;
   await storage.exec(
     "UPDATE revisions SET blob=? WHERE id=?",

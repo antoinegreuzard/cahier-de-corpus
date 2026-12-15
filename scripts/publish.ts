@@ -1,8 +1,6 @@
-import { resolve, join } from "node:path";
 import { openStore } from "../server/store.ts";
-const store = openStore(
-  join(resolve(process.env.DATA_DIR || ".local"), "maria.sqlite"),
-);
+import { archiveDatabasePath } from "../server/archive-database.ts";
+const store = openStore(archiveDatabasePath());
 try {
   console.log(store.publish() || "Aucune modification à publier.");
 } finally {

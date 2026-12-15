@@ -32,14 +32,14 @@ Contrôle avant et après conception documentaire : conforme, aucune dérogation
 Anticiper la place nécessaire à partir des entrées en attente. L’alarme du
 Durable Object partage son calendrier avec la publication et poursuit la purge
 en passes bornées. Le statut permet à Work de reprendre un envoi bloqué et
-renseigne l’administration. Seuls les octets des copies éligibles sont libérés.
+renseigne l’API d’administration. Seuls les octets des copies éligibles sont libérés.
 
 | Principe                    | Preuve prévue                                                                                                                               |
 | --------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------- |
 | I — Confidentialité         | Statut sous les autorisations Work et administrateur existantes. Tests sur fichiers fictifs.                                                |
 | II — Intégrité              | La rétention conserve les empreintes, métadonnées et versions. Tests de protection du lot publié et de refus de validation incomplète.      |
 | III — Architecture          | Réemploi de SQLite, de l’alarme du Durable Object, du contrat corpus v3 et des composants Next.js existants.                                |
-| IV — Vérification           | Tests intégration et Worker pour le déficit, la reprise, les quotas et la déduplication. Test navigateur du bilan de stockage.              |
+| IV — Vérification           | Tests d’intégration et Worker pour le déficit, la reprise, les quotas, la déduplication et le bilan de stockage de l’API.                   |
 | V — Lecture et exploitation | Les téléchargements actifs restent protégés. Horaires de 19 h 30 et 20 h à Paris préservés. Plafonds, stockage et offre gratuite conservés. |
 
 ## Sources et structure

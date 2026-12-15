@@ -17,7 +17,7 @@ test("the reviewed repository commit passes production source validation", async
 });
 
 async function fixture(t) {
-  const root = await mkdtemp(join(tmpdir(), "maria-static-build-"));
+  const root = await mkdtemp(join(tmpdir(), "cahier-static-build-"));
   t.after(() => rm(root, { recursive: true, force: true }));
   await mkdir(join(root, "app"));
   await mkdir(join(root, "scripts/eslint"), { recursive: true });
@@ -112,7 +112,7 @@ test("upload only allowed Git sources of the reviewed commit, build Next.js with
       if (url.pathname.startsWith("/v9/projects/"))
         return Response.json({
           id: options.projectId,
-          name: "lettre-maria",
+          name: "cahier-de-corpus",
           accountId: options.teamId,
           link: { type: "github", repoId: Number(options.repoId) },
         });
@@ -121,7 +121,7 @@ test("upload only allowed Git sources of the reviewed commit, build Next.js with
         const body = JSON.parse(init.body);
         assert.equal(body.autoAssignCustomDomains, false);
         assert.equal(body.projectSettings.framework, "nextjs");
-        assert.deepEqual(body.env, { MARIA_BACKEND_URL: options.backend });
+        assert.deepEqual(body.env, { CAHIER_BACKEND_URL: options.backend });
         assert.equal(body.projectSettings.nodeVersion, "24.x");
         assert.equal(body.target, "production");
         assert.equal(body.project, options.projectId);
@@ -206,7 +206,7 @@ test("wrong team, failed deployment, mismatched commit and unsafe URL cannot be 
   const options = await fixture(t);
   const project = {
     id: options.projectId,
-    name: "lettre-maria",
+    name: "cahier-de-corpus",
     accountId: options.teamId,
     link: { type: "github", repoId: Number(options.repoId) },
   };

@@ -3,7 +3,10 @@ import type { Store } from "./archive.ts";
 import type { Corpus } from "./corpus.ts";
 import { sha } from "./corpus.ts";
 import type { WritableCorpusBlobs } from "./corpus-storage.ts";
-import { CORPUS_FOLDER } from "../shared/corpus.ts";
+import {
+  DEMO_CORPUS_FOLDER_ID,
+  DEMO_CORPUS_FOLDER_PATH,
+} from "../shared/corpus.ts";
 
 function zip(name: string, data: Buffer) {
   const path = Buffer.from(name),
@@ -34,11 +37,12 @@ function zip(name: string, data: Buffer) {
 function largePdf() {
   const parts = ["%PDF-1.4\n% Document de démonstration\n"],
     offsets = [0];
+  const content = "BT /F1 14 Tf 30 80 Td (Exemple de corpus) Tj ET\n";
   const objects = [
     "<< /Type /Catalog /Pages 2 0 R >>",
     "<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
     "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 300 144] /Contents 4 0 R /Resources << /Font << /F1 5 0 R >> >> >>",
-    "<< /Length 59 >>\nstream\nBT /F1 14 Tf 30 80 Td (Lettre Maria - Demonstration) Tj ET\nendstream",
+    `<< /Length ${Buffer.byteLength(content)} >>\nstream\n${content}endstream`,
     "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>",
   ];
   for (let i = 0; i < objects.length; i++) {
@@ -137,7 +141,7 @@ export async function seedPreview(
   }));
   const manifest = {
     schema_version: 3 as const,
-    folder: { id: CORPUS_FOLDER, path: "/Lettre Maria" },
+    folder: { id: DEMO_CORPUS_FOLDER_ID, path: DEMO_CORPUS_FOLDER_PATH },
     complete: true as const,
     files,
   };

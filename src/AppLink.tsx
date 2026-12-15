@@ -32,7 +32,7 @@ export function AppLink({
       {...props}
       href={target}
       prefetch={false}
-      onNavigate={() => window.dispatchEvent(new Event("maria:navigate"))}
+      onNavigate={() => window.dispatchEvent(new Event("cahier:navigate"))}
     >
       {children}
       {progress && <LinkProgress />}

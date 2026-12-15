@@ -9,21 +9,22 @@ import { chromium, expect } from "@playwright/test";
 import { fixture, SCOPE } from "../helpers/library-bundle.mjs";
 
 const folderId = "20000000000000000000000000000000";
-const BACKEND_URL = "https://maria-example.account-example.workers.dev";
+const BACKEND_URL = "https://cahier-example.account-example.workers.dev";
 const site = "https://app.example.test",
   client = "https://chatgpt.com/oauth/client.json",
   redirect = "https://chatgpt.com/connector_platform/oauth/callback",
   resource = `${BACKEND_URL}/api/mcp`;
 const oauth = {
   PUBLIC_APP_ORIGIN: site,
-  MARIA_BACKEND_URL: BACKEND_URL,
-  MARIA_CORPUS_FOLDER_ID: folderId,
-  MARIA_LIBRARY_SCOPE: JSON.stringify(SCOPE),
+  CAHIER_BACKEND_URL: BACKEND_URL,
+  CAHIER_CORPUS_FOLDER_ID: folderId,
+  CAHIER_LIBRARY_SCOPE: JSON.stringify(SCOPE),
+  CAHIER_PREVIOUS_NAMESPACE: "ancien",
 };
 const verifier = "v".repeat(64),
   challenge = createHash("sha256").update(verifier).digest("base64url");
 test("Work connector: OAuth consent, PKCE, MCP file transfer, restart, refresh and revocation", async (t) => {
-  const persistence = await mkdtemp(join(tmpdir(), "maria-mcp-"));
+  const persistence = await mkdtemp(join(tmpdir(), "cahier-mcp-"));
   const f = fixture();
   f.manifest.folder.id = folderId;
   const zip = f.zip();
@@ -75,7 +76,7 @@ test("Work connector: OAuth consent, PKCE, MCP file transfer, restart, refresh a
       redirect_uri: redirect,
       response_type: "code",
       resource,
-      scope: "maria.sync offline_access",
+      scope: "ancien.sync offline_access",
       state: "opaque-test-state",
       code_challenge: challenge,
       code_challenge_method: "S256",
@@ -163,6 +164,8 @@ test("Work connector: OAuth consent, PKCE, MCP file transfer, restart, refresh a
         html = await page.text();
       assert.equal(page.status, 200, html);
       assert.match(html, /Autoriser ChatGPT/);
+      assert.match(html, /Transfert des documents configurés/);
+      assert.doesNotMatch(html, /cahier\.sync/);
       assert.match(
         page.headers.get("content-security-policy"),
         /frame-ancestors 'none'/,
@@ -203,8 +206,8 @@ test("Work connector: OAuth consent, PKCE, MCP file transfer, restart, refresh a
         const context = await browser.newContext();
         await context.addCookies([
           {
-            name: "maria_session",
-            value: cookie.slice("maria_session=".length),
+            name: "cahier_session",
+            value: cookie.slice("cahier_session=".length),
             domain: new URL(site).hostname,
             path: "/",
             secure: true,
@@ -321,30 +324,38 @@ test("Work connector: OAuth consent, PKCE, MCP file transfer, restart, refresh a
         capabilities: {},
         clientInfo: { name: "test-work", version: "1" },
       });
-      assert.equal(initialize.serverInfo.name, "lettre-maria");
+      assert.equal(initialize.serverInfo.name, "cahier-de-corpus");
+      assert.equal(initialize.serverInfo.title, "Cahier de corpus");
       const list = await rpc("tools/list", {});
       assert.deepEqual(
-        list.tools.map((x) => x.name),
+        list.tools
+          .map((x) => x.name)
+          .filter((name) => !name.startsWith("ancien_")),
         [
-          "maria_corpus_begin",
-          "maria_corpus_status",
-          "maria_corpus_file",
-          "maria_corpus_commit",
-          "maria_corpus_pack",
+          "cahier_corpus_begin",
+          "cahier_corpus_status",
+          "cahier_corpus_file",
+          "cahier_corpus_commit",
+          "cahier_corpus_pack",
           "get_profile",
-          "maria_sync_status",
-          "maria_preview_library",
-          "maria_import_library",
+          "cahier_sync_status",
+          "cahier_preview_library",
+          "cahier_import_library",
         ],
       );
+      assert.ok(list.tools.some((x) => x.name === "ancien_sync_status"));
+      assert.match(
+        list.tools.find((x) => x.name === "cahier_corpus_begin").description,
+        /folder\.path avec le chemin exact du dossier racine/,
+      );
       assert.deepEqual(
-        list.tools.find((x) => x.name === "maria_preview_library")._meta[
+        list.tools.find((x) => x.name === "cahier_preview_library")._meta[
           "openai/fileParams"
         ],
         ["archive"],
       );
       const restricted = await rpc("tools/call", {
-        name: "maria_corpus_status",
+        name: "cahier_corpus_status",
         arguments: {},
       });
       assert.equal(restricted.isError, true);
@@ -355,7 +366,7 @@ test("Work connector: OAuth consent, PKCE, MCP file transfer, restart, refresh a
       });
       assert.ok(profile.structuredContent.id);
       const empty = await rpc("tools/call", {
-        name: "maria_sync_status",
+        name: "ancien_sync_status",
         arguments: {},
       });
       assert.equal(empty.isError, true);
@@ -372,7 +383,7 @@ test("Work connector: OAuth consent, PKCE, MCP file transfer, restart, refresh a
         { authorization: `Bearer ${admin}` },
       );
       const invalid = await rpc("tools/call", {
-        name: "maria_preview_library",
+        name: "cahier_preview_library",
         arguments: { archive: { ...file, download_url: "http://127.0.0.1" } },
       });
       assert.equal(invalid.isError, true);
@@ -383,19 +394,19 @@ test("Work connector: OAuth consent, PKCE, MCP file transfer, restart, refresh a
     "preview imports nothing; apply stores new originals without publishing",
     async () => {
       const result = await rpc("tools/call", {
-        name: "maria_preview_library",
+        name: "cahier_preview_library",
         arguments: { archive: file },
       });
       assert.equal(result.isError, undefined, JSON.stringify(result));
       preview = result.structuredContent;
       assert.equal(preview.changes, 3);
       const status = await rpc("tools/call", {
-        name: "maria_sync_status",
+        name: "cahier_sync_status",
         arguments: {},
       });
       assert.equal(status.structuredContent.lastTransfer, null);
       const receipt = await rpc("tools/call", {
-        name: "maria_import_library",
+        name: "cahier_import_library",
         arguments: { archive: file, proposalId: preview.proposalId },
       });
       assert.equal(receipt.isError, undefined, JSON.stringify(receipt));
@@ -415,13 +426,13 @@ test("Work connector: OAuth consent, PKCE, MCP file transfer, restart, refresh a
         oauth,
       }).mf;
       const receipt = await rpc("tools/call", {
-        name: "maria_import_library",
+        name: "cahier_import_library",
         arguments: { archive: file, proposalId: preview.proposalId },
       });
       assert.equal(receipt.structuredContent.replayed, true);
       assert.equal(receipt.structuredContent.notify, false);
       const status = await rpc("tools/call", {
-        name: "maria_sync_status",
+        name: "cahier_sync_status",
         arguments: {},
       });
       assert.deepEqual(
@@ -491,7 +502,7 @@ test("Work connector: OAuth consent, PKCE, MCP file transfer, restart, refresh a
     "expanded corpus requires an explicit new consent and grants the new scope",
     async () => {
       const url = new URL(startPath, site);
-      url.searchParams.set("scope", "maria.sync maria.corpus offline_access");
+      url.searchParams.set("scope", "cahier.sync cahier.corpus offline_access");
       const response = await request(url.pathname + url.search, {
         headers: { cookie },
       });
@@ -511,10 +522,10 @@ test("Work connector: OAuth consent, PKCE, MCP file transfer, restart, refresh a
       });
       assert.equal(result.status, 200);
       const scoped = await result.json();
-      assert.ok(scoped.scope.split(" ").includes("maria.corpus"));
+      assert.ok(scoped.scope.split(" ").includes("cahier.corpus"));
       const status = await rpc(
         "tools/call",
-        { name: "maria_corpus_status", arguments: {} },
+        { name: "cahier_corpus_status", arguments: {} },
         scoped.access_token,
       );
       assert.equal(status.isError, undefined);
@@ -522,7 +533,7 @@ test("Work connector: OAuth consent, PKCE, MCP file transfer, restart, refresh a
       const discovery = await (
         await request("/.well-known/oauth-protected-resource/api/mcp")
       ).json();
-      assert.ok(discovery.scopes_supported.includes("maria.corpus"));
+      assert.ok(discovery.scopes_supported.includes("cahier.corpus"));
     },
   );
 });

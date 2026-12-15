@@ -2,9 +2,9 @@
 Object.assign(process.env, {
   VERCEL_PROJECT_ID: "prj_fixtureProduction",
   VERCEL_ORG_ID: "team_fixture",
-  GITHUB_REPOSITORY: "fixture-org/lettre-maria",
+  GITHUB_REPOSITORY: "fixture-org/cahier-de-corpus",
   GITHUB_REPOSITORY_ID: "987654",
-  MARIA_PREVIEW_CLOUDFLARE_ACCOUNT_ID: "a".repeat(32),
-  MARIA_PREVIEW_WORKERS_SUBDOMAIN: "maria-fixture",
-  MARIA_PREVIEW_VERCEL_TEAM_SLUG: "fixture-team",
+  CAHIER_PREVIEW_CLOUDFLARE_ACCOUNT_ID: "a".repeat(32),
+  CAHIER_PREVIEW_WORKERS_SUBDOMAIN: "cahier-fixture",
+  CAHIER_PREVIEW_VERCEL_TEAM_SLUG: "fixture-team",
 });

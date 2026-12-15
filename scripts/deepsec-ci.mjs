@@ -11,6 +11,7 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import {
+  auditProjectId,
   prepareAudit,
   subscriptionEnvironment,
 } from "./prepare-security-audit.mjs";
@@ -35,7 +36,7 @@ export function changedSources(root, base, head) {
   return prepareAudit(root, result.stdout.split("\0"));
 }
 export function staticReport(directory) {
-  const files = path.join(directory, "data/lettre-maria/files");
+  const files = path.join(directory, "data", auditProjectId, "files");
   if (!existsSync(files)) return [];
   return readdirSync(files, { recursive: true })
     .filter((name) => name.endsWith(".json"))
@@ -86,7 +87,7 @@ if (
     files: [],
   };
   if (prepared.files) {
-    const workspace = mkdtempSync(path.join(tmpdir(), "maria-deepsec-ci-"));
+    const workspace = mkdtempSync(path.join(tmpdir(), "cahier-deepsec-ci-"));
     writeFileSync(
       path.join(workspace, "package.json"),
       JSON.stringify({
@@ -97,7 +98,7 @@ if (
     );
     writeFileSync(
       path.join(workspace, "deepsec.config.ts"),
-      `import {defineConfig} from 'deepsec/config';\nexport default defineConfig({ai:{mode:'local',provider:'local'},projects:[{id:'lettre-maria',root:${JSON.stringify(prepared.target)}}]});\n`,
+      `import {defineConfig} from 'deepsec/config';\nexport default defineConfig({ai:{mode:'local',provider:'local'},projects:[{id:${JSON.stringify(auditProjectId)},root:${JSON.stringify(prepared.target)}}]});\n`,
     );
     const install = spawnSync(
       "npm",
@@ -112,7 +113,7 @@ if (
         "node_modules/deepsec/dist/cli.mjs",
         "scan",
         "--project-id",
-        "lettre-maria",
+        auditProjectId,
       ],
       { cwd: workspace, env, stdio: "inherit", timeout: 180000 },
     );

@@ -1,11 +1,16 @@
 import test from "node:test";
 import assert from "node:assert/strict";
+import { createHash } from "node:crypto";
 import { openStore } from "../server/store.ts";
 import { dueDate, nextPublication, tick } from "../server/schedule.ts";
 import { mkdtempSync, readdirSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { execFileSync } from "node:child_process";
+import {
+  FILE_IMPORT_ORIGIN,
+  LEGACY_LIBRARY_IMPORT_ORIGIN,
+} from "../shared/branding.ts";
 
 const record = (content = "# Contrôle\nObservation à vérifier.") => ({
   sourceKey: "suivi.md",
@@ -62,10 +67,97 @@ test("historical re-import skips known originals while normal imports preserve i
   assert.equal(s.list({ pending: true })[0].version, 3);
 });
 
+test("the generic file origin preserves revisions and their exact archived provenance", (t) => {
+  const s = memory(t);
+  const previous = { ...record(), origin: LEGACY_LIBRARY_IMPORT_ORIGIN };
+  const current = { ...record("Version modifiée"), origin: FILE_IMPORT_ORIGIN };
+  s.import([previous]);
+  s.publish();
+  const [{ id }] = s.list();
+  const original = s.document(id, 1);
+  const archivedMetadata = {
+    title: "Contrôle",
+    category: "travaux",
+    status: "a_verifier",
+    sourceDate: null,
+    sourceUrl: null,
+    origin: LEGACY_LIBRARY_IMPORT_ORIGIN,
+    filename: previous.filename,
+  };
+  const archivedHash = createHash("sha256")
+    .update(
+      Buffer.concat([
+        Buffer.from(JSON.stringify(archivedMetadata)),
+        Buffer.from(previous.content),
+      ]),
+    )
+    .digest("hex");
+  assert.equal(original.hash, archivedHash);
+  assert.equal(
+    s.import([{ ...previous, origin: FILE_IMPORT_ORIGIN }]).unchanged,
+    1,
+  );
+  assert.equal(s.import([current]).updated, 1);
+  assert.equal(
+    s.import([{ ...current, origin: LEGACY_LIBRARY_IMPORT_ORIGIN }]).unchanged,
+    1,
+  );
+  assert.equal(
+    s.import([{ ...previous, origin: FILE_IMPORT_ORIGIN }], new Date(), {
+      historical: true,
+    }).unchanged,
+    1,
+  );
+
+  const dated = {
+    ...current,
+    sourceRevision: "archive",
+    content: "Version datée",
+  };
+  assert.equal(s.import([dated]).updated, 1);
+  assert.equal(
+    s.import([{ ...dated, origin: LEGACY_LIBRARY_IMPORT_ORIGIN }]).unchanged,
+    1,
+  );
+  assert.throws(
+    () => s.import([{ ...dated, origin: "Archives partenaires" }]),
+    /contenu différent/,
+  );
+  s.publish();
+  assert.equal(s.document(id, 1).origin, LEGACY_LIBRARY_IMPORT_ORIGIN);
+  assert.equal(s.document(id, 1).hash, original.hash);
+  assert.equal(s.document(id, 2).origin, FILE_IMPORT_ORIGIN);
+  assert.equal(s.document(id, 3).version, 3);
+});
+
+test("an installation can replace a historical display label without duplicating archived originals", (t) => {
+  const previous = "Dépôt historique de test";
+  const store = openStore(":memory:", previous);
+  t.after(() => store.close());
+  const archived = { ...record(), origin: previous };
+  store.import([archived]);
+  store.publish();
+  const [document] = store.list();
+  assert.equal(document.origin, FILE_IMPORT_ORIGIN);
+  assert.equal(store.document(document.id).origin, FILE_IMPORT_ORIGIN);
+  assert.equal(
+    store.db.prepare("SELECT origin FROM revisions").get().origin,
+    previous,
+  );
+  assert.deepEqual(
+    store.import([{ ...archived, origin: FILE_IMPORT_ORIGIN }]),
+    {
+      added: 0,
+      updated: 0,
+      unchanged: 1,
+    },
+  );
+});
+
 test("SQLite restart and online backup retain originals, publications and daily schedule", (t) => {
-  const root = mkdtempSync(join(tmpdir(), "maria-backup-"));
+  const root = mkdtempSync(join(tmpdir(), "cahier-backup-"));
   t.after(() => rmSync(root, { recursive: true, force: true }));
-  const path = join(root, "maria.sqlite");
+  const path = join(root, "archive.sqlite");
   let s = openStore(path);
   s.import([record()]);
   s.publish({
@@ -83,9 +175,9 @@ test("SQLite restart and online backup retain originals, publications and daily 
   assert.equal(s.getSetting("lastDailyDate"), "2026-10-24");
   assert.equal(s.publications().length, 1);
   s.close();
-  const saved = openStore(
-    join(root, "backups", readdirSync(join(root, "backups"))[0]),
-  );
+  const [backupName] = readdirSync(join(root, "backups"));
+  assert.match(backupName, /^cahier-de-corpus-.*\.sqlite$/);
+  const saved = openStore(join(root, "backups", backupName));
   assert.equal(saved.getSetting("lastDailyDate"), "2026-10-24");
   assert.equal(
     Buffer.from(saved.download(id, 1).blob).toString(),

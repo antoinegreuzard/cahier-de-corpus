@@ -10,6 +10,12 @@ export function indexPresentation(status: IndexStatus) {
           ? " L’analyse des prochaines publications est suspendue."
           : ""),
     };
+  if (status.mode === "ingest")
+    return {
+      label: "En attente de publication",
+      tone: "neutral",
+      description: "Les textes sont indexés à la réception des fichiers.",
+    };
   if (!status.enabled)
     return {
       label: status.indexed ? "En pause" : "À activer",
@@ -101,6 +107,8 @@ export function relationCoverageMessages(
       "Certaines mentions peuvent manquer, car des documents n’ont été analysés qu’en partie.",
     "mentions-limit":
       "L’affichage est limité à 100 mentions. D’autres documents peuvent citer cette pièce.",
+    "scan-limit":
+      "Le plafond de références parcourues est atteint. Certaines mentions peuvent manquer.",
     "different-snapshot":
       "L’index couvre un autre instantané. Seuls les contenus encore présents dans l’index peuvent fournir des liens pour cette version.",
   };

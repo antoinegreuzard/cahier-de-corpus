@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { createCloud } from "../helpers/cloud.mjs";
+import { createCloud, inspectArchive } from "../helpers/cloud.mjs";
 
 test("Cloudflare isolates failed key attempts without trusting spoofed internal headers; anonymous OAuth starts allocate no shared capacity", async (t) => {
   let external = 0;
@@ -34,14 +34,15 @@ test("Cloudflare isolates failed key attempts without trusting spoofed internal 
     assert.equal(
       (
         await login("incorrect", {
-          "x-maria-client-address": "fake-" + i,
+          "x-cahier-client-address": "fake-" + i,
           "x-forwarded-for": "198.51.100." + i,
         })
       ).status,
       401,
     );
   assert.equal(
-    (await login("incorrect", { "x-maria-client-address": "new-fake" })).status,
+    (await login("incorrect", { "x-cahier-client-address": "new-fake" }))
+      .status,
     429,
   );
   assert.equal(
@@ -60,7 +61,7 @@ test("Cloudflare isolates failed key attempts without trusting spoofed internal 
   for (let i = 0; i < 30; i++)
     assert.equal((await start("github")).status, 302);
   const limited = await start("google", {
-    "x-maria-client-address": "untrusted",
+    "x-cahier-client-address": "untrusted",
     "x-forwarded-for": "198.51.100.1",
   });
   assert.equal(limited.status, 429);
@@ -69,11 +70,7 @@ test("Cloudflare isolates failed key attempts without trusting spoofed internal 
     (await start("google", { "cf-connecting-ip": "192.0.2.2" })).status,
     302,
   );
-  const storage = await mf.unsafeGetDurableObjectStorage(
-    "lettre-maria",
-    "MariaArchive",
-    { name: "lettre-maria" },
-  );
+  const storage = await inspectArchive(mf);
   assert.equal(
     (await storage.exec("SELECT count(*) n FROM oauth_states"))[0].n,
     0,

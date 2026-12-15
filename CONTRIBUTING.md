@@ -1,4 +1,4 @@
-# Contribuer à Lettre Maria
+# Contribuer à Cahier de corpus
 
 Utilisez le [corpus fictif local](README.md#essayer-en-local) pour reproduire les problèmes et vérifier votre changement. Décrivez le résultat attendu, le résultat observé et la version de l’environnement. Utilisez des fichiers fictifs et anonymisez les captures et journaux avant de les joindre.
 

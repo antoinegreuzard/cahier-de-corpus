@@ -1,4 +1,8 @@
 "use client";
+import {
+  FILE_IMPORT_ORIGIN,
+  LEGACY_LIBRARY_IMPORT_ORIGIN,
+} from "../shared/branding.ts";
 import { errorMessage } from "../shared/errors.ts";
 import type { DocumentDetail } from "../shared/types.ts";
 
@@ -162,36 +166,37 @@ export function Reader({ id, query }: { id: string; query?: string }) {
                               — consulter le fichier original]
                             </span>
                           ),
-                          a: ({ href, children }) =>
-                            href?.startsWith("#") && !href.startsWith("#/") ? (
-                              <AppLink href={href}>{children}</AppLink>
-                            ) : applicationHref(href || "") ? (
-                              <AppLink href={applicationHref(href || "")!}>
-                                {children}
-                              </AppLink>
-                            ) : (
+                          a: ({ href, children }) => {
+                            const route = applicationHref(href || "");
+                            if (
+                              route ||
+                              (href?.startsWith("#") && !href.startsWith("#/"))
+                            )
+                              return (
+                                <AppLink href={route || href}>
+                                  {children}
+                                </AppLink>
+                              );
+                            const ref = resolveCorpusLink(
+                              doc.filename,
+                              href || "",
+                              doc.linkRoots,
+                            );
+                            return (
                               <AppLink
                                 href={
-                                  resolveCorpusLink(doc.filename, href || "")
-                                    ? corpusUrl(
-                                        resolveCorpusLink(
-                                          doc.filename,
-                                          href || "",
-                                        )!.path,
-                                      ) +
-                                      `&fragment=${encodeURIComponent(resolveCorpusLink(doc.filename, href || "")!.fragment)}`
+                                  ref
+                                    ? corpusUrl(ref.path) +
+                                      `&fragment=${encodeURIComponent(ref.fragment)}`
                                     : href
                                 }
-                                target={
-                                  resolveCorpusLink(doc.filename, href || "")
-                                    ? undefined
-                                    : "_blank"
-                                }
+                                target={ref ? undefined : "_blank"}
                                 rel="noopener noreferrer"
                               >
                                 {children}
                               </AppLink>
-                            ),
+                            );
+                          },
                         }}
                       >
                         {doc.body}
@@ -217,7 +222,11 @@ export function Reader({ id, query }: { id: string; query?: string }) {
                 <h2>À propos de cette version</h2>
                 <dl>
                   <dt>Source</dt>
-                  <dd>{doc.origin}</dd>
+                  <dd>
+                    {doc.origin === LEGACY_LIBRARY_IMPORT_ORIGIN
+                      ? FILE_IMPORT_ORIGIN
+                      : doc.origin}
+                  </dd>
                   <dt>Date du document</dt>
                   <dd>{date(doc.source_date)}</dd>
                   <dt>Importé le</dt>

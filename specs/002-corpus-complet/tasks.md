@@ -31,7 +31,7 @@ travaux historiques d’implémentation. Aucune tâche ci-dessous ne modifie la 
 ## Évolution de la rétention — issue #121
 
 - [ ] T007 [US3] Mettre en œuvre et vérifier FR-009 dans `server/corpus-retention.ts`, `worker/index.ts` et `docs/work-corpus-prompt.txt`. Couvrir les passes, leur reprise et la validation atomique d’un gros transfert avec des données fictives.
-- [ ] T008 [US3] Mettre en œuvre et vérifier FR-010 dans `shared/corpus.ts`, `src/CorpusStorageAdmin.tsx`, `tests/integration/corpus-retention.test.mjs` et `tests/browser/reading.spec.mjs`. Documenter les budgets et l’option R2 dans `docs/corpus-capacity.md`.
+- [ ] T008 [US3] Mettre en œuvre et vérifier FR-010 dans `shared/corpus.ts`, `server/corpus-retention.ts`, `tests/integration/corpus-retention.test.mjs` et `tests/cloud/corpus.test.mjs`. Documenter les budgets et l’option R2 dans `docs/corpus-capacity.md`.
 
 ## Dépendances et stratégie
 

@@ -1,6 +1,7 @@
 "use client";
 import type { FormEvent } from "react";
-import { useState } from "react";
+import { useEffect, useRef, useState } from "react";
+import { FILE_IMPORT_ORIGIN } from "../shared/branding.ts";
 import { errorMessage } from "../shared/errors.ts";
 import type {
   AdminStatus,
@@ -17,11 +18,11 @@ import {
   FileText,
   LockKeyhole,
   Plus,
+  RefreshCw,
   Upload,
 } from "lucide-react";
 
 import { AppLink } from "./AppLink.tsx";
-import { CorpusStorageAdmin } from "./CorpusStorageAdmin.tsx";
 import { IndexAdmin } from "./IndexAdmin.tsx";
 import { ReaderAccessAdmin } from "./ReaderAccessAdmin.tsx";
 import { HomeDocumentsAdmin } from "./HomeDocumentsAdmin.tsx";
@@ -65,7 +66,11 @@ function SyncConnection({
             ? "Réception depuis Work"
             : sync.method === "folder"
               ? "Dossier source configuré"
-              : "Imports manuels"}
+              : sync.method === "collector"
+                ? "Réception depuis un collecteur"
+                : sync.method === "source"
+                  ? "Source configurée"
+                  : "Imports manuels"}
         </strong>
         <p>
           {sync.lastCompletedAt
@@ -84,12 +89,12 @@ function SyncConnection({
           <p role="status">
             {failureMessages[sync.lastAttempt.code || ""] ||
               "Le dernier essai de réception a échoué."}{" "}
-            Consultez le compte rendu Work.
+            Consultez le compte rendu de la synchronisation.
           </p>
         ) : interrupted ? (
           <p role="status">
             Le dernier essai de réception n’a pas abouti. Consultez le compte
-            rendu Work avant de reprendre.
+            rendu de la synchronisation avant de reprendre.
           </p>
         ) : (
           sync.lastAttempt?.operation === "begin" && (
@@ -111,6 +116,124 @@ function SyncConnection({
         )}
       </div>
     </div>
+  );
+}
+
+const corpusSources = {
+  directory: "Dossier local",
+  "google-drive": "Google Drive",
+  onedrive: "OneDrive",
+  s3: "Amazon S3",
+};
+type CorpusSyncStatus = {
+  source: keyof typeof corpusSources;
+  job: {
+    state: "queued" | "running" | "complete" | "failed";
+    at: string;
+    error?: string;
+  } | null;
+};
+const corpusSyncPath = "/api/admin/corpus-sync";
+const corpusSyncMessages = {
+  queued: "Synchronisation en attente.",
+  running: "Synchronisation en cours.",
+  complete: "Synchronisation terminée.",
+  failed: "La synchronisation a échoué.",
+};
+function syncActive(job: CorpusSyncStatus["job"] | undefined) {
+  return job?.state === "queued" || job?.state === "running";
+}
+function CorpusSyncPanel({
+  changed,
+  refresh,
+}: Pick<AdminProps, "changed" | "refresh">) {
+  const [status, setStatus] = useState<CorpusSyncStatus | null>(null);
+  const [starting, setStarting] = useState(false);
+  const [loadError, setLoadError] = useState("");
+  const [startError, setStartError] = useState("");
+  const previousActive = useRef(false);
+
+  useEffect(() => {
+    if (starting) return;
+    const abort = new AbortController();
+    let timer: ReturnType<typeof setTimeout>;
+    async function readStatus() {
+      try {
+        const next = await api<CorpusSyncStatus>(corpusSyncPath, {
+          signal: abort.signal,
+        });
+        if (abort.signal.aborted) return;
+        const wasActive = previousActive.current;
+        previousActive.current = syncActive(next.job);
+        setStatus(next);
+        setLoadError("");
+        if (wasActive && !previousActive.current) changed();
+      } catch {
+        if (abort.signal.aborted) return;
+        setLoadError("Impossible de consulter l’état de la synchronisation.");
+      }
+      if (previousActive.current) timer = setTimeout(readStatus, 2000);
+    }
+    void readStatus();
+    return () => {
+      abort.abort();
+      clearTimeout(timer);
+    };
+  }, [changed, refresh, starting]);
+
+  async function synchronize() {
+    setStarting(true);
+    setStartError("");
+    try {
+      const next = await api<CorpusSyncStatus>(corpusSyncPath, {
+        method: "POST",
+      });
+      previousActive.current = syncActive(next.job);
+      setStatus(next);
+      if (!previousActive.current) changed();
+    } catch (error) {
+      setStartError(errorMessage(error));
+    } finally {
+      setStarting(false);
+    }
+  }
+  const job = status?.job;
+  const message =
+    job?.error === "CORPUS_STORAGE_BUDGET_REACHED"
+      ? "La capacité de stockage de cette installation bloque la réception du lot."
+      : job?.error === "CORPUS_RETENTION_RETRY_REQUIRED"
+        ? "Le nettoyage libère de la place avant la reprise."
+        : job && corpusSyncMessages[job.state];
+  return (
+    <section className="panel">
+      <div className="panel-label">
+        <RefreshCw size={20} aria-hidden="true" />
+        <h2>Synchroniser le corpus</h2>
+      </div>
+      {status && <p>Source configurée · {corpusSources[status.source]}</p>}
+      <p role="status">
+        {job
+          ? `${message} ${date(job.at)} à ${time(job.at)} (Paris).`
+          : status
+            ? "Aucune synchronisation enregistrée."
+            : loadError
+              ? ""
+              : "Chargement de l’état…"}
+      </p>
+      {(startError || loadError) && (
+        <p className="notice error" role="alert">
+          {startError || loadError}
+        </p>
+      )}
+      <button
+        type="button"
+        className="button primary full"
+        disabled={!status || starting || syncActive(job)}
+        onClick={() => void synchronize()}
+      >
+        {starting ? "Démarrage…" : "Lancer la synchronisation"}
+      </button>
+    </section>
   );
 }
 export function Admin() {
@@ -269,16 +392,34 @@ function AdminWorkspace({ overview, changed, refresh }: AdminProps) {
               throw new Error(
                 "Le manifeste doit contenir de 1 à 1 000 versions.",
               );
-            for (const record of manifest.documents)
+            for (const record of manifest.documents) {
+              const json = JSON.stringify({
+                documents: [record],
+                historical: true,
+              });
+              let body: BodyInit = json;
+              let headers: Record<string, string> | undefined;
+              if (
+                json.length > 3 * 1024 * 1024 &&
+                typeof CompressionStream === "function"
+              ) {
+                const stream = new Blob([json])
+                  .stream()
+                  .pipeThrough(new CompressionStream("gzip"));
+                const compressed = await new Response(stream).blob();
+                if (compressed.size < json.length) {
+                  body = compressed;
+                  headers = { "Content-Encoding": "gzip" };
+                }
+              }
               add(
                 await api<ImportResult>("/api/admin/import", {
                   method: "POST",
-                  body: JSON.stringify({
-                    documents: [record],
-                    historical: true,
-                  }),
+                  body,
+                  headers,
                 }),
               );
+            }
           } else
             add(
               await api<ImportResult>("/api/admin/import", {
@@ -289,7 +430,7 @@ function AdminWorkspace({ overview, changed, refresh }: AdminProps) {
                       sourceKey: file.webkitRelativePath || file.name,
                       filename: file.name,
                       content,
-                      origin: "Librairie · Lettre Maria",
+                      origin: FILE_IMPORT_ORIGIN,
                     },
                   ],
                 }),
@@ -325,7 +466,7 @@ function AdminWorkspace({ overview, changed, refresh }: AdminProps) {
                     filename: file.name,
                     dataBase64: base64,
                     category,
-                    origin: "Librairie · Lettre Maria",
+                    origin: FILE_IMPORT_ORIGIN,
                   },
                 ],
               }),
@@ -551,18 +692,19 @@ function AdminWorkspace({ overview, changed, refresh }: AdminProps) {
               )}
             </State>
           </section>
-          {state.data?.corpusStorage && (
-            <CorpusStorageAdmin storage={state.data.corpusStorage} />
-          )}
           <IndexAdmin />
-          <State state={overview}>
-            {(data) => (
-              <SyncConnection
-                sync={data.librarySync}
-                failed={data.librarySyncFailed}
-              />
-            )}
-          </State>
+          {state.data?.corpusSyncAvailable ? (
+            <CorpusSyncPanel changed={changed} refresh={refresh} />
+          ) : (
+            <State state={overview}>
+              {(data) => (
+                <SyncConnection
+                  sync={data.librarySync}
+                  failed={data.librarySyncFailed}
+                />
+              )}
+            </State>
+          )}
         </div>
         <section className="panel note-panel">
           <div className="panel-label">

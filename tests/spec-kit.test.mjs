@@ -16,7 +16,7 @@ import test from "node:test";
 
 const root = fileURLToPath(new URL("../", import.meta.url));
 function fixture(t) {
-  const directory = mkdtempSync(path.join(tmpdir(), "maria spec-kit-"));
+  const directory = mkdtempSync(path.join(tmpdir(), "cahier spec-kit-"));
   t.after(() => rmSync(directory, { recursive: true, force: true }));
   cpSync(path.join(root, ".specify"), path.join(directory, ".specify"), {
     recursive: true,
