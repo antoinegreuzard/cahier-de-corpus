@@ -56,6 +56,8 @@ const integer = (
 const sequence = (a: string, b: string) =>
   a.localeCompare(b, "fr", { numeric: true });
 const filenameOf = (path: string) => path.slice(path.lastIndexOf("/") + 1);
+const titleOf = (filename: string) =>
+  filename.replace(/\.[^.]+$/, "").replace(/[_-]+/g, " ");
 const withAttachment = (filename: string) =>
   `attachment; filename*=UTF-8''${encodeURIComponent(filename).replace(/['()]/g, (c) => `%${c.charCodeAt(0).toString(16)}`)}`;
 const indexableFilter = PORTABLE_INDEX_EXTENSIONS.map(
@@ -169,6 +171,7 @@ export function portableReading(
     const options = searchOptions(query);
     const prefix = documentMode ? options.folder : query.get("prefix") || "";
     const q = (query.get("q") || "").slice(0, 300);
+    const search = fold(q);
     const content =
       options.scope === "content" && run
         ? await matchingText(run.id, q)
@@ -187,7 +190,11 @@ export function portableReading(
         (q
           ? content
             ? content.has(entry.path)
-            : fold(entry.path).includes(fold(q))
+            : fold(
+                documentMode
+                  ? `${titleOf(filenameOf(entry.path))} ${entry.path}`
+                  : entry.path,
+              ).includes(search)
           : documentMode ||
             options.format ||
             !entry.path.slice(prefix.length).includes("/")),
@@ -234,7 +241,7 @@ export function portableReading(
     return {
       id: sha(`library/${file.libraryId}`).slice(0, 24),
       filename,
-      title: filename.replace(/\.[^.]+$/, "").replace(/[_-]+/g, " "),
+      title: titleOf(filename),
       excerpt: snippet || file.path,
       path: file.path,
       href: corpusUrl(file.path, run.id),

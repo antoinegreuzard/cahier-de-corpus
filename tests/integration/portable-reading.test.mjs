@@ -350,6 +350,13 @@ test("the portable reader protects and navigates versioned originals, archives a
         named.documents.map(({ path }) => path),
         [note, nextNote],
       );
+      const titleQuery = new URLSearchParams({ q: named.documents[0].title });
+      const byTitle = await json(get(`/api/document-catalog?${titleQuery}`));
+      assert.deepEqual(
+        byTitle.documents.map(({ path }) => path),
+        [note],
+      );
+      assert.equal((await json(get(`/api/corpus?${titleQuery}`))).total, 0);
       const hit = await json(
         get("/api/corpus?scope=content&q=ete+comparaison"),
       );

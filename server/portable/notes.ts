@@ -32,6 +32,11 @@ type ChangeRow = Pick<
 >;
 
 const textFile = (name: string) => /\.(md|markdown|txt|csv|json)$/i.test(name);
+const searchQueryLimit = 300;
+const searchChunkBytes = 128 * 1024;
+// Cover the UTF-8 expansion of a folded query across a chunk boundary.
+const searchOverlapBytes = 4 * 1024;
+const searchBatchSize = 40;
 const digest = (value: string) =>
   createHash("sha256").update(value).digest("hex");
 const excerpt = (text: string) =>
@@ -89,6 +94,18 @@ async function* base64(reader: ReadableStreamDefaultReader<Uint8Array>) {
 }
 
 export function createPortableNotes(db: SqlDatabase, blobs: PortableBlobStore) {
+  const searchBlob =
+    db.dialect === "postgres"
+      ? "BYTEA"
+      : db.dialect === "mariadb"
+        ? "MEDIUMBLOB"
+        : "BLOB";
+  const contains =
+    db.dialect === "postgres"
+      ? "POSITION(? IN chunk.content)"
+      : "INSTR(chunk.content,?)";
+  const indexing = new Map<number, Promise<boolean>>();
+
   async function initialize() {
     const suffix =
       db.dialect === "mariadb"
@@ -105,6 +122,9 @@ export function createPortableNotes(db: SqlDatabase, blobs: PortableBlobStore) {
       publication_id VARCHAR(64), source_revision VARCHAR(200), source_revision_hash VARCHAR(64),
       storage_key VARCHAR(180) NOT NULL, bytes INTEGER NOT NULL, excerpt VARCHAR(240) NOT NULL,
       UNIQUE(document_id,version), UNIQUE(document_id,source_revision_hash))${suffix}`,
+      `CREATE TABLE IF NOT EXISTS cahier_note_search (
+      revision_id INTEGER NOT NULL, part INTEGER NOT NULL, content ${searchBlob} NOT NULL,
+      PRIMARY KEY(revision_id,part))${suffix}`,
       `CREATE TABLE IF NOT EXISTS cahier_note_publications (
       id VARCHAR(64) PRIMARY KEY, date VARCHAR(10) NOT NULL, created_at VARCHAR(30) NOT NULL,
       mode VARCHAR(12) NOT NULL, files INTEGER NOT NULL, added INTEGER NOT NULL,
@@ -137,6 +157,93 @@ export function createPortableNotes(db: SqlDatabase, blobs: PortableBlobStore) {
     if (!textFile(version.filename)) return "";
     const body = await blobs.open(version.storage_key);
     return body ? new Response(body).text() : "";
+  }
+
+  async function indexText(
+    tx: SqlExecutor,
+    id: number,
+    title: string,
+    body: string,
+    filename: string,
+  ) {
+    const text = Buffer.from(fold(`${title} ${body} ${filename}`));
+    const parts = Array.from(
+      { length: Math.ceil(text.length / searchChunkBytes) },
+      (_, part) => {
+        const start = part * searchChunkBytes;
+        return [
+          id,
+          part,
+          text.subarray(start, start + searchChunkBytes + searchOverlapBytes),
+        ];
+      },
+    );
+    for (let offset = 0; offset < parts.length; offset += 6) {
+      const batch = parts.slice(offset, offset + 6);
+      await tx.execute(
+        `INSERT INTO cahier_note_search(revision_id,part,content) VALUES ${batch.map(() => "(?,?,?)").join(",")}`,
+        batch.flat(),
+      );
+    }
+  }
+
+  async function backfill(
+    row: Pick<NoteVersion, "id" | "title" | "filename" | "storage_key">,
+  ) {
+    const id = Number(row.id);
+    const queued = indexing.get(id);
+    if (queued) return queued;
+    const migrate = async () => {
+      const marker =
+        "SELECT 1 FROM cahier_note_search WHERE revision_id=? AND part=0";
+      if ((await db.query(marker, [id])).length) return true;
+      const body = await blobs.open(row.storage_key);
+      if (!body) return false;
+      const text = await new Response(body).text();
+      await db.transaction(async (tx) => {
+        await lock(tx);
+        if (!(await tx.query(marker, [id])).length)
+          await indexText(tx, id, row.title, text, row.filename);
+      });
+      return true;
+    };
+    const operation = migrate();
+    indexing.set(id, operation);
+    try {
+      return await operation;
+    } finally {
+      indexing.delete(id);
+    }
+  }
+
+  async function matchingText(ids: number[], terms: string[]) {
+    const matches = new Set<number>();
+    const needles = terms.map((term) => Buffer.from(term));
+    for (let start = 0; start < ids.length; start += searchBatchSize) {
+      let candidates = ids.slice(start, start + searchBatchSize);
+      // Bound statement parameters even on SQLite Durable Objects.
+      for (
+        let offset = 0;
+        offset < needles.length && candidates.length;
+        offset += searchBatchSize
+      ) {
+        const batch = needles.slice(offset, offset + searchBatchSize);
+        const rows = await db.query<{ revision_id: number }>(
+          `SELECT marker.revision_id FROM cahier_note_search marker WHERE marker.part=0
+           AND marker.revision_id IN (${candidates.map(() => "?").join(",")})
+           ${batch
+             .map(
+               () => `AND EXISTS (SELECT 1 FROM cahier_note_search chunk
+             WHERE chunk.revision_id=marker.revision_id AND ${contains}>0)`,
+             )
+             .join(" ")}`,
+          [...candidates, ...batch],
+        );
+        candidates = rows.map(({ revision_id }) => Number(revision_id));
+      }
+      for (const id of candidates) matches.add(id);
+    }
+    return matches;
   }
 
   const cleanup = (keys: Iterable<string>) =>
@@ -218,11 +325,12 @@ export function createPortableNotes(db: SqlDatabase, blobs: PortableBlobStore) {
               "INSERT INTO cahier_notes (id,source_key) VALUES (?,?)",
               [id, record.sourceKey],
             );
+          const revisionId = revision++;
           await transaction.execute(
             `INSERT INTO cahier_note_versions (id,document_id,version,title,category,status,source_date,source_url,origin,filename,hash,imported_at,source_revision,source_revision_hash,storage_key,bytes,excerpt)
              VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
             [
-              revision++,
+              revisionId,
               id,
               Number(previous?.version ?? 0) + 1,
               record.title,
@@ -241,6 +349,14 @@ export function createPortableNotes(db: SqlDatabase, blobs: PortableBlobStore) {
               excerpt(record.body),
             ],
           );
+          if (textFile(record.filename))
+            await indexText(
+              transaction,
+              revisionId,
+              record.title,
+              record.body.replace(/^\uFEFF/, ""),
+              record.filename,
+            );
           retained.add(key);
           if (previous) result.updated++;
           else result.added++;
@@ -268,43 +384,64 @@ export function createPortableNotes(db: SqlDatabase, blobs: PortableBlobStore) {
     folder = "",
     format = "",
   } = {}): Promise<DocumentSummary[]> {
-    const rows = await db.query<NoteVersion & { source_key: string }>(
-      `SELECT v.*, n.source_key FROM cahier_note_versions v JOIN cahier_notes n ON n.id=v.document_id
+    const terms = [
+      ...new Set(
+        fold(q.slice(0, searchQueryLimit)).split(/\s+/).filter(Boolean),
+      ),
+    ];
+    const indexState = terms.length
+      ? ", EXISTS(SELECT 1 FROM cahier_note_search s WHERE s.revision_id=v.id AND s.part=0) AS has_search"
+      : "";
+    const rows = await db.query<
+      NoteVersion & {
+        source_key: string;
+        has_search?: boolean | number | string;
+      }
+    >(
+      `SELECT v.*, n.source_key${indexState} FROM cahier_note_versions v JOIN cahier_notes n ON n.id=v.document_id
        WHERE v.version=(SELECT max(p.version) FROM cahier_note_versions p WHERE p.document_id=v.document_id ${pending ? "" : "AND p.publication_id IS NOT NULL"})
        ORDER BY coalesce(v.source_date,v.imported_at) DESC, v.id DESC`,
     );
-    const terms = fold(q).split(/\s+/).filter(Boolean);
-    const results: DocumentSummary[] = [];
-    for (const row of rows) {
-      if (
-        (category && row.category !== category) ||
-        !row.source_key.startsWith(folder) ||
-        (format && fileFormat(row.source_key) !== format)
-      )
-        continue;
-      const {
-        id,
-        document_id,
-        source_revision: _revision,
-        source_revision_hash: _hash,
-        storage_key: _key,
-        ...summary
-      } = row;
-      if (terms.length) {
-        const searchable = fold(
-          `${row.title} ${await readText(row)} ${row.filename}`,
-        );
-        if (!terms.every((term) => searchable.includes(term))) continue;
+    const eligible = rows.filter(
+      (row) =>
+        (!category || row.category === category) &&
+        row.source_key.startsWith(folder) &&
+        (!format || fileFormat(row.source_key) === format),
+    );
+    const matches = new Set<number>();
+    if (terms.length) {
+      const candidates: number[] = [];
+      for (const row of eligible) {
+        const metadata = fold(`${row.title} ${row.filename}`);
+        const id = Number(row.id);
+        if (terms.every((term) => metadata.includes(term))) matches.add(id);
+        else if (
+          textFile(row.filename) &&
+          (Number(row.has_search) || (await backfill(row)))
+        )
+          candidates.push(id);
       }
-      results.push({
-        ...summary,
-        id: document_id,
-        revision_id: Number(id),
-        version: Number(row.version),
-        bytes: Number(row.bytes),
-      });
+      for (const id of await matchingText(candidates, terms)) matches.add(id);
     }
-    return results;
+    return eligible
+      .filter(({ id }) => !terms.length || matches.has(Number(id)))
+      .map(
+        ({
+          id,
+          document_id,
+          source_revision: _revision,
+          source_revision_hash: _hash,
+          storage_key: _key,
+          has_search: _indexed,
+          ...summary
+        }) => ({
+          ...summary,
+          id: document_id,
+          revision_id: Number(id),
+          version: Number(summary.version),
+          bytes: Number(summary.bytes),
+        }),
+      );
   }
 
   async function publishedPaths() {

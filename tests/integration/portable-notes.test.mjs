@@ -46,7 +46,7 @@ for (const { engine, driver, open, url, authToken } of engines)
       const table = (name) => `${name}_${suffix}`;
       const scope = (sql) =>
         sql.replace(
-          /\bcahier_note(?:s|_versions|_publications|_state)\b/g,
+          /\bcahier_note(?:s|_versions|_publications|_state|_search)\b/g,
           table,
         );
       const statements = (executor) => ({
@@ -62,6 +62,7 @@ for (const { engine, driver, open, url, authToken } of engines)
       t.after(async () => {
         try {
           for (const name of [
+            "cahier_note_search",
             "cahier_note_versions",
             "cahier_note_publications",
             "cahier_notes",
@@ -73,13 +74,17 @@ for (const { engine, driver, open, url, authToken } of engines)
         }
       });
       const originals = new Map();
-      const notes = createPortableNotes(database, {
+      let opened = 0;
+      let originalsAvailable = true;
+      const blobs = {
         async write(key, body, size) {
           const bytes = await new Response(body).bytes();
           assert.equal(bytes.length, size);
           originals.set(key, bytes);
         },
         async open(key) {
+          opened++;
+          if (!originalsAvailable) return null;
           const bytes = originals.get(key);
           return bytes
             ? new ReadableStream({
@@ -95,7 +100,8 @@ for (const { engine, driver, open, url, authToken } of engines)
         async remove(key) {
           originals.delete(key);
         },
-      });
+      };
+      const notes = createPortableNotes(database, blobs);
       await notes.initialize();
       const now = new Date("2026-12-15T20:00:00Z");
       const first = {
@@ -130,6 +136,11 @@ for (const { engine, driver, open, url, authToken } of engines)
       assert.equal(Object.hasOwn(draft, "storage_key"), false);
       assert.equal(Object.hasOwn(draft, "source_revision_hash"), false);
       assert.deepEqual(await notes.list(), []);
+      assert.deepEqual(await notes.list({ q: "etoile" }), []);
+      assert.deepEqual(await notes.list({ q: "etoile", pending: true }), [
+        draft,
+      ]);
+      assert.equal(opened, 0);
       assert.equal(await notes.document(draft.id), null);
       assert.equal(await notes.download(draft.id, 1), null);
       assert.deepEqual(
@@ -169,6 +180,35 @@ for (const { engine, driver, open, url, authToken } of engines)
         await notes.list({ q: "etoile", category: "sources" }),
         [],
       );
+      assert.deepEqual(
+        await notes.list({ q: "SUme TOI", folder: "dossier/", format: "md" }),
+        await notes.list(),
+      );
+      assert.equal(opened, 0);
+
+      // Simulate an existing revision that predates the durable index.
+      await database.execute(
+        "DELETE FROM cahier_note_search WHERE revision_id=?",
+        [draft.revision_id],
+      );
+      assert.deepEqual(await notes.list({ q: "etoile", format: "txt" }), []);
+      assert.equal((await notes.list({ q: "resume" }))[0].id, draft.id);
+      assert.equal(opened, 0);
+      originalsAvailable = false;
+      assert.deepEqual(await notes.list({ q: "etoile" }), []);
+      assert.equal(opened, 1);
+      originalsAvailable = true;
+      const [legacy, concurrent] = await Promise.all([
+        notes.list({ q: "etoile" }),
+        notes.list({ q: "etoile" }),
+      ]);
+      assert.deepEqual(legacy, concurrent);
+      assert.equal(legacy[0].id, draft.id);
+      assert.equal(opened, 2);
+      const restarted = createPortableNotes(database, blobs);
+      await restarted.initialize();
+      assert.equal((await restarted.list({ q: "etoile" }))[0].id, draft.id);
+      assert.equal(opened, 2);
       assert.deepEqual(await notes.import([second], now), {
         added: 0,
         updated: 1,
@@ -262,6 +302,31 @@ for (const { engine, driver, open, url, authToken } of engines)
         [first.content, second.content],
       );
       assert.equal(exported.publications[0].changes[0].from_version, 2);
+
+      const needle = "éclat\0%_😺";
+      const prefix = "a".repeat(128 * 1024 - "Index ".length - 3) + needle;
+      const tail = " suffixe";
+      const content =
+        prefix +
+        "z".repeat(10 * 1024 * 1024 - Buffer.byteLength(prefix + tail)) +
+        tail;
+      await notes.import(
+        [{ sourceKey: "grand.txt", title: "Index", content }],
+        now,
+      );
+      const before = opened;
+      assert.deepEqual(await notes.list({ q: needle }), []);
+      const [largeDraft] = await notes.list({
+        pending: true,
+        q: `ÉCLAT\0%_😺 suffixe`,
+      });
+      assert.equal(largeDraft.source_key, "grand.txt");
+      assert.equal(largeDraft.bytes, 10 * 1024 * 1024);
+      assert.deepEqual(
+        await notes.list({ pending: true, q: `${needle} absent` }),
+        [],
+      );
+      assert.equal(opened, before);
     },
   );
 
