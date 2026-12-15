@@ -5,7 +5,7 @@ import { createHash } from "node:crypto";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
 import { setTimeout as delay } from "node:timers/promises";
-import { createCloud } from "../helpers/cloud.mjs";
+import { createCloud, inspectArchive } from "../helpers/cloud.mjs";
 import { CORPUS_FOLDER } from "../../shared/corpus.ts";
 import { sha } from "../../server/corpus.ts";
 import { zipEntries } from "../helpers/library-bundle.mjs";
@@ -269,11 +269,7 @@ test("SQLite retention frees real database pages, preserves current content and 
   t.after(() => mf.dispose());
   const ns = await mf.getDurableObjectNamespace("ARCHIVE");
   const stub = ns.get(ns.idFromName("lettre-maria"));
-  const sql = await mf.unsafeGetDurableObjectStorage(
-    "lettre-maria",
-    "MariaArchive",
-    { name: "lettre-maria" },
-  );
+  const sql = await inspectArchive(mf);
   const save = async () => {
     const start = await stub.corpusOperation("begin", {
       url: "https://files.example.test/manifest",
@@ -427,12 +423,7 @@ test("worker alarms resume retention for a 160 MiB transfer without spending the
   };
   let stub = await getStub();
   await stub.corpusOperation("status", {});
-  const instance = { name: "lettre-maria" };
-  const sql = await mf.unsafeGetDurableObjectStorage(
-    "lettre-maria",
-    "MariaArchive",
-    instance,
-  );
+  const sql = await inspectArchive(mf);
   // Model the logical bytes of already verified history and protected padding.
   // The new 160 MiB file is streamed, hashed and written by the real transfer path.
   await sql.exec(`INSERT INTO corpus_runs (id,manifest_hash,state,created_at)

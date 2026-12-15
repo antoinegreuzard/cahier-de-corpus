@@ -1,5 +1,9 @@
 import { test, expect } from "../helpers/browser-fixtures.mjs";
 import AxeBuilder from "@axe-core/playwright";
+import {
+  FILE_IMPORT_ORIGIN,
+  LEGACY_LIBRARY_IMPORT_ORIGIN,
+} from "../../shared/branding.ts";
 
 async function readerLogin(page) {
   await page.getByLabel("Clé d’accès").fill(process.env.E2E_VIEWER_TOKEN);
@@ -237,6 +241,15 @@ test("reader and administrator can import, publish, search, compare and download
   await expect(
     page.getByText("Observation corrigée, toujours indécidable."),
   ).toBeVisible();
+  const original = await page
+    .getByRole("link", { name: "Fichier original", exact: true })
+    .getAttribute("href");
+  expect(original).toMatch(/^\/api\/documents\/[a-f0-9]+\/download\/2$/u);
+  const detail = await page.request.get(
+    original.replace(/\/download\/2$/u, ""),
+  );
+  expect(detail.ok()).toBe(true);
+  expect((await detail.json()).origin).toBe(FILE_IMPORT_ORIGIN);
   await page.getByRole("button", { name: "Comparer à la précédente" }).click();
   await expect(
     page.getByRole("heading", { name: "Différences avec la version 1" }),
@@ -360,13 +373,12 @@ test("private login, logout and session renewal work without exposing archives",
 test("accessible overview, document search and reading, including an empty search", async ({
   page,
 }) => {
-  const archivedOrigin = "Librairie · Lettre Maria";
   await seed(
     page,
     "accessibility.md",
     "Contrôle de lecture",
     "Observation destinée aux tests navigateur.",
-    archivedOrigin,
+    LEGACY_LIBRARY_IMPORT_ORIGIN,
   );
   await page.goto("/");
   await readerLogin(page);
@@ -391,11 +403,13 @@ test("accessible overview, document search and reading, including an empty searc
     page.getByText("Observation destinée aux tests navigateur."),
   ).toBeVisible();
   await expect(
-    page.getByText("Import de fichiers", { exact: true }),
+    page.getByText(FILE_IMPORT_ORIGIN, { exact: true }),
   ).toBeVisible();
-  await expect(page.getByText(archivedOrigin, { exact: true })).toHaveCount(0);
+  await expect(
+    page.getByText(LEGACY_LIBRARY_IMPORT_ORIGIN, { exact: true }),
+  ).toHaveCount(0);
   const detail = await page.request.get(`/api${new URL(page.url()).pathname}`);
-  expect((await detail.json()).origin).toBe(archivedOrigin);
+  expect((await detail.json()).origin).toBe(LEGACY_LIBRARY_IMPORT_ORIGIN);
   await accessible(page);
 });
 

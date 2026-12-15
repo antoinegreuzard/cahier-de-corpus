@@ -43,9 +43,9 @@ implémentant `LibrarySource` dans `core.ts`. Sa méthode `readCurrent()` doit :
 
 1. Accéder au dossier exact avec une connexion supportée, dans le contexte qui
    exécutera réellement la tâche.
-2. Vérifier ID, nom et chemin `/Lettre Maria/<nom canonique>` pour chacun des
-   quatre fichiers courants. Ne pas utiliser les archives ni résoudre un nom
-   ambigu automatiquement.
+2. Vérifier l’identifiant, le nom canonique et le chemin complet de chaque
+   fichier courant sous le dossier racine du protocole Work. En cas de doublon
+   ou de fichier présent uniquement dans les archives, interrompre la réception.
 3. Télécharger les octets originaux. Garantir la cohérence entre métadonnées et
    contenu, par téléchargement versionné ou contrôle de version avant/après ;
    si le connecteur ne permet pas cette garantie, arrêter.

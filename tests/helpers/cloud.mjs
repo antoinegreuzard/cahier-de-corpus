@@ -2,6 +2,17 @@ import { Miniflare, convertV4MiniflareOptions } from "miniflare";
 import { randomBytes } from "node:crypto";
 import { readFileSync } from "node:fs";
 
+const workerName = "cahier-de-corpus";
+const archiveClass = "MariaArchive";
+const archiveName = "lettre-maria";
+
+/** @param {Miniflare} mf */
+export function inspectArchive(mf) {
+  return mf.unsafeGetDurableObjectStorage(workerName, archiveClass, {
+    name: archiveName,
+  });
+}
+
 /** @param {{port?: number, persistence?: string, admin?: string, reader?: string, oauth?: Record<string, string>, probe?: boolean, coverage?: boolean, r2?: boolean, outboundService?: (request: Request) => Promise<Response>}} [options] */
 export function createCloud({
   port,
@@ -18,7 +29,7 @@ export function createCloud({
     ? ".local/coverage-worker/index.js"
     : ".local/worker-bundle/index.js";
   const options = convertV4MiniflareOptions({
-    name: "lettre-maria",
+    name: workerName,
     modules: true,
     ...(coverage ? { inspectorPort: 0, inspectorHost: "127.0.0.1" } : {}),
     ...(probe
@@ -42,7 +53,16 @@ export function createCloud({
       PUBLIC_APP_ORIGIN: "https://cahier.example.test",
       ...oauth,
     },
-    durableObjects: { ARCHIVE: { className: "MariaArchive", useSQLite: true } },
+    durableObjects: {
+      ARCHIVE: {
+        className: archiveClass,
+        useSQLite: true,
+        // Keep the Durable Object id and on-disk database from dev:corpus.
+        ...(persistence
+          ? { unsafeUniqueKey: `${archiveName}-${archiveClass}` }
+          : {}),
+      },
+    },
     assets: {
       directory: "public",
       binding: "ASSETS",
@@ -66,7 +86,7 @@ export function createCloud({
       try {
         const { collectWorker } =
           await import("../../scripts/test-coverage/worker.mjs");
-        await collectWorker(mf);
+        await collectWorker(mf, workerName);
       } finally {
         await dispose();
       }

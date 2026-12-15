@@ -266,8 +266,9 @@ du même envoi, jamais en inventant un reçu.
 
 ## Lecteur et liens
 
-Les liens Markdown relatifs et `/Lettre Maria/...` se résolvent dans la même
-publication, y compris fragments, espaces et accents. Les Markdown, textes,
+Les liens Markdown relatifs et ceux ancrés dans le dossier Work d’origine se
+résolvent dans la même publication, y compris avec des fragments, des espaces
+et des accents. Les Markdown, textes,
 JSON, CSV, images et PDF ont un lecteur ; tous les formats gardent un téléchargement.
 Les scripts du corpus restent du texte et ne sont pas exécutés par l’importeur.
 

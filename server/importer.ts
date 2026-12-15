@@ -2,14 +2,14 @@ import yauzl from "yauzl";
 import { readdir, readFile, lstat, realpath } from "node:fs/promises";
 import { resolve, relative, sep } from "node:path";
 import { crc32 } from "node:zlib";
-import { LEGACY_LIBRARY_IMPORT_ORIGIN } from "../shared/branding.ts";
+import { FILE_IMPORT_ORIGIN } from "../shared/branding.ts";
 import { MAX_FILE_SIZE } from "./archive.ts";
 
 const allowed = /\.(md|markdown|txt|csv|json|pdf|html?|png|jpe?g|webp|svg)$/i;
 export function fileRecord(
   filename: string,
   bytes: Buffer,
-  origin = LEGACY_LIBRARY_IMPORT_ORIGIN,
+  origin = FILE_IMPORT_ORIGIN,
 ) {
   filename = filename.replaceAll("\\", "/");
   const category = /veille/i.test(filename)

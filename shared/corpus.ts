@@ -1,4 +1,7 @@
 export const CORPUS_FOLDER = "00000000000000000000000000000001";
+export const LEGACY_WORK_FOLDER_NAME = "Lettre Maria";
+export const LEGACY_WORK_FOLDER_PATH = `/${LEGACY_WORK_FOLDER_NAME}` as const;
+
 export const isRootArchive = (path: string) =>
   !path.includes("/") && /\.zip$/i.test(path);
 export type CorpusFile = {
@@ -13,7 +16,7 @@ export type CorpusFile = {
 export type CorpusEntry = CorpusFile & { sha256: string; version: number };
 export type CorpusManifest = {
   schema_version: 3;
-  folder: { id: string; path: "/Lettre Maria" };
+  folder: { id: string; path: typeof LEGACY_WORK_FOLDER_PATH };
   complete: true;
   files: CorpusFile[];
 };
@@ -64,8 +67,10 @@ export function resolveCorpusLink(base: string, href: string) {
     return null;
   }
   if (!raw) return { path: base, fragment };
-  const rooted = raw === "/Lettre Maria" || raw.startsWith("/Lettre Maria/");
-  if (rooted) raw = raw.slice(14);
+  const rooted =
+    raw === LEGACY_WORK_FOLDER_PATH ||
+    raw.startsWith(`${LEGACY_WORK_FOLDER_PATH}/`);
+  if (rooted) raw = raw.slice(LEGACY_WORK_FOLDER_PATH.length + 1);
   else if (raw.startsWith("/")) return null;
   const parts = rooted ? [] : base.split("/").slice(0, -1);
   const directory = /\/$|(^|\/)\.\.?$/.test(raw);

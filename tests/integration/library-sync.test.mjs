@@ -22,7 +22,8 @@ import {
   sourceKey,
   sourceUrl,
 } from "../../scripts/library-sync/scope.ts";
-import { CORPUS_FOLDER } from "../../shared/corpus.ts";
+import { CORPUS_FOLDER, LEGACY_WORK_FOLDER_PATH } from "../../shared/corpus.ts";
+import { LEGACY_LIBRARY_IMPORT_ORIGIN } from "../../shared/branding.ts";
 import { SCOPE } from "../helpers/library-bundle.mjs";
 
 const FOLDER_URL = folderUrl(CORPUS_FOLDER);
@@ -36,7 +37,7 @@ const storage = {
 };
 
 function fixture(t) {
-  const directory = mkdtempSync(join(tmpdir(), "maria-sync-"));
+  const directory = mkdtempSync(join(tmpdir(), "cahier-library-sync-"));
   const registryPath = join(directory, "registry.json");
   const store = openStore(":memory:");
   t.after(() => {
@@ -50,7 +51,7 @@ function fixture(t) {
     category: s.category,
     status: "a_verifier",
     sourceUrl: sourceUrl(s.libraryId),
-    origin: "Librairie · Lettre Maria",
+    origin: LEGACY_LIBRARY_IMPORT_ORIGIN,
     content: `# Document ${i}\nOriginal ${i}`,
   }));
   store.import(records);
@@ -61,7 +62,7 @@ function fixture(t) {
     originals: SCOPE.map((s, i) => ({
       libraryId: s.libraryId,
       filename: s.filename,
-      path: `/Lettre Maria/${s.filename}`,
+      path: `${LEGACY_WORK_FOLDER_PATH}/${s.filename}`,
       bytes: Buffer.from(records[i].content),
       size: Buffer.byteLength(records[i].content),
       revision: null,

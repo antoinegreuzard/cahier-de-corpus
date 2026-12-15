@@ -4,8 +4,8 @@ import assert from "node:assert/strict";
 import { readFile, mkdir, writeFile } from "node:fs/promises";
 import { resolve, join, relative } from "node:path";
 import { chromium, expect } from "@playwright/test";
-import { createCloud } from "../tests/helpers/cloud.mjs";
-import { CORPUS_FOLDER } from "../shared/corpus.ts";
+import { createCloud, inspectArchive } from "../tests/helpers/cloud.mjs";
+import { CORPUS_FOLDER, LEGACY_WORK_FOLDER_PATH } from "../shared/corpus.ts";
 import { sha } from "../server/corpus.ts";
 
 const [controlPath, mirrorPath, reportPath] = process.argv.slice(2);
@@ -17,10 +17,13 @@ const control = JSON.parse(await readFile(controlPath, "utf8"));
 const root = resolve(mirrorPath),
   output = resolve(reportPath);
 const originals = [];
+const libraryRoot = `${LEGACY_WORK_FOLDER_PATH}/`;
 for (const d of control.downloaded_library_files) {
   assert.deepEqual(d.metadata_before, d.metadata_after);
   const m = d.metadata_after;
-  const path = m.path.replace(/^\/Lettre Maria\//, "");
+  const path = m.path.startsWith(libraryRoot)
+    ? m.path.slice(libraryRoot.length)
+    : m.path;
   const local = resolve(root, path);
   assert.ok(!relative(root, local).startsWith(".."));
   const bytes = await readFile(local);
@@ -42,7 +45,7 @@ for (const d of control.downloaded_library_files) {
 }
 const manifest = {
   schema_version: 3,
-  folder: { id: CORPUS_FOLDER, path: "/Lettre Maria" },
+  folder: { id: CORPUS_FOLDER, path: LEGACY_WORK_FOLDER_PATH },
   complete: true,
   files: originals.map((o) => o.metadata),
 };
@@ -81,11 +84,7 @@ try {
     url: "https://fixtures.example.test/manifest",
   });
   assert.equal(committed.files, originals.length);
-  const storage = await mf.unsafeGetDurableObjectStorage(
-    "lettre-maria",
-    "MariaArchive",
-    { name: "lettre-maria" },
-  );
+  const storage = await inspectArchive(mf);
   await storage.exec(
     "UPDATE corpus_runs SET release_at='2000-01-01T00:00:00Z'",
   );

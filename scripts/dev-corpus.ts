@@ -13,7 +13,7 @@ import { createCloud } from "../tests/helpers/cloud.mjs";
 import { zipEntries } from "../tests/helpers/library-bundle.mjs";
 import { previewFiles } from "../server/preview-fixtures.ts";
 import { sha } from "../server/corpus.ts";
-import { CORPUS_FOLDER } from "../shared/corpus.ts";
+import { CORPUS_FOLDER, LEGACY_WORK_FOLDER_PATH } from "../shared/corpus.ts";
 
 const accessKind = "cahier-de-corpus-dev-corpus-v1";
 
@@ -175,7 +175,7 @@ export function createLocalCorpus(settings: LocalCorpusSettings) {
   }));
   const manifest = {
     schema_version: 3,
-    folder: { id: CORPUS_FOLDER, path: "/Lettre Maria" },
+    folder: { id: CORPUS_FOLDER, path: LEGACY_WORK_FOLDER_PATH },
     complete: true,
     files,
   };

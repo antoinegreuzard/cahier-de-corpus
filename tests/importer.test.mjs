@@ -5,6 +5,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { execFileSync } from "node:child_process";
 import { readDirectory, readZip } from "../server/importer.ts";
+import { FILE_IMPORT_ORIGIN } from "../shared/branding.ts";
 
 test("directory imports preserve relative names, binary originals and skip hidden files", async (t) => {
   const root = await mkdtemp(join(tmpdir(), "maria-import-"));
@@ -18,6 +19,7 @@ test("directory imports preserve relative names, binary originals and skip hidde
   await writeFile(join(root, ".private"), "ignored");
   const records = await readDirectory(root);
   assert.equal(records.length, 2);
+  assert(records.every(({ origin }) => origin === FILE_IMPORT_ORIGIN));
   assert.equal(
     records.find((r) => r.sourceKey === "suivi.md").category,
     "travaux",
@@ -44,6 +46,7 @@ function zip(name, size = 8) {
 test("ZIP import preserves paths and rejects traversal, corrupt files and oversized expansions", async () => {
   const records = await readZip(zip("sources/test.md"));
   assert.equal(records[0].sourceKey, "sources/test.md");
+  assert.equal(records[0].origin, FILE_IMPORT_ORIGIN);
   await assert.rejects(readZip(zip("../escape.md")));
   await assert.rejects(readZip(zip("large.md", 11 * 1024 * 1024)), /limites/);
   await assert.rejects(readZip(Buffer.from("not a zip")), /invalide/);

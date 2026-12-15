@@ -11,12 +11,14 @@ import re
 import zipfile
 
 
+LEGACY_WORK_FOLDER_PATH = "/Lettre Maria"
+
 
 def normalize(path, folder_id):
     inventory = json.loads(Path(path).read_text())
     assert inventory["root"]["verified"] is True
     assert inventory["root"]["native_metadata"]["id"] == folder_id
-    assert inventory["root"]["native_metadata"]["path"] == "/Lettre Maria"
+    assert inventory["root"]["native_metadata"]["path"] == LEGACY_WORK_FOLDER_PATH
     assert inventory["traversal"]["complete"] is True and not inventory["errors"]
     files = []
     for source in inventory["files"]:
@@ -24,7 +26,7 @@ def normalize(path, folder_id):
         assert relative and not relative.startswith("/") and "\\" not in relative
         assert all(p and p not in (".", "..") for p in relative.split("/"))
         assert source["kind"] == "file" and source["classification"] == "ordinary_library_file"
-        assert source["library_path"] == "/Lettre Maria/" + relative
+        assert source["library_path"] == LEGACY_WORK_FOLDER_PATH + "/" + relative
         assert isinstance(source["size_bytes"], int) and 0 <= source["size_bytes"] <= 256 * 1024 * 1024
         assert source["library_file_id"] and source["file_id"]
         files.append(dict(libraryId=source["library_file_id"], path=relative,
@@ -33,7 +35,7 @@ def normalize(path, folder_id):
     assert len({f["libraryId"] for f in files}) == len(files)
     assert len({f["path"] for f in files}) == len(files)
     files = [f for f in files if "/" in f["path"] or not f["path"].lower().endswith(".zip")]
-    return dict(schema_version=3, folder=dict(id=folder_id, path="/Lettre Maria"), complete=True,
+    return dict(schema_version=3, folder=dict(id=folder_id, path=LEGACY_WORK_FOLDER_PATH), complete=True,
                 files=sorted(files, key=lambda f: f["libraryId"]))
 
 

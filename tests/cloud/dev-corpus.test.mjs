@@ -121,6 +121,9 @@ test("local Cloudflare corpus stores originals, preserves roles, searches, and r
   });
   const first = await cloud.ready;
   assert.equal(first.seeded, true);
+  assert.deepEqual(await cloud.mf.listDurableObjectIds("MariaArchive"), [
+    "534fd3346dcae69f064b8271c259707fba8721ab3902091f6944d1c7e52a2db9",
+  ]);
   const request = (route, options = {}) =>
     cloud.mf.dispatchFetch("http://localhost" + route, {
       redirect: "manual",

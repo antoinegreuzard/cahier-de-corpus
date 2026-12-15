@@ -187,7 +187,7 @@ export async function createPortableNotes(
                 [id, sourceRevisionHash],
               )
             )[0];
-          if (known && known.hash !== record.hash)
+          if (known && !record.matchesHash(known.hash))
             throw new Error(
               "Cette version source existe déjà avec un contenu différent.",
             );
@@ -198,15 +198,16 @@ export async function createPortableNotes(
             )
           )[0];
           const unchanged =
-            known || (!record.sourceRevision && previous?.hash === record.hash);
+            known ||
+            (!record.sourceRevision && record.matchesHash(previous?.hash));
           const archived =
             historical &&
             !record.sourceRevision &&
             !unchanged &&
             (
               await transaction.query(
-                "SELECT 1 FROM cahier_note_versions WHERE document_id=? AND hash=? LIMIT 1",
-                [id, record.hash],
+                "SELECT 1 FROM cahier_note_versions WHERE document_id=? AND hash IN (?,?) LIMIT 1",
+                [id, record.hash, record.equivalentHash()],
               )
             ).length > 0;
           if (unchanged || archived) {

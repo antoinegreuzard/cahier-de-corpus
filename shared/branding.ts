@@ -10,5 +10,6 @@ export const SITE_MONOGRAM = "c.";
 export const SITE_DESCRIPTION =
   "Un espace privé pour consulter des sources, conserver leurs versions et suivre les publications.";
 
-// Archived document hashes include this provenance label for library uploads.
+export const FILE_IMPORT_ORIGIN = "Import de fichiers";
+// Previously stored document fingerprints include this exact provenance.
 export const LEGACY_LIBRARY_IMPORT_ORIGIN = "Librairie · Lettre Maria";

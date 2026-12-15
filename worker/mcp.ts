@@ -96,7 +96,7 @@ export async function handleMcp(
     {
       title: "Préparer le corpus complet",
       description:
-        "Prépare un inventaire récursif complet schema_version 3 du dossier de la Bibliothèque configuré. Le protocole v3 attend /Lettre Maria dans folder.path. Accepte les versions nulles. Renvoie un runId durable et les premiers fichiers manquants. Anticipe le besoin de stockage. Aucun fichier publié ne change.",
+        "Prépare un inventaire récursif complet schema_version 3 du dossier de la Bibliothèque configuré. Renseigner folder.path avec le chemin exact du dossier racine renvoyé par la Bibliothèque. Accepte les versions nulles. Renvoie un runId durable et les premiers fichiers manquants. Anticipe le besoin de stockage. Aucun fichier publié ne change.",
       inputSchema: { manifest: fileSchema },
       annotations: { ...annotations, readOnlyHint: false, openWorldHint: true },
       _meta: {

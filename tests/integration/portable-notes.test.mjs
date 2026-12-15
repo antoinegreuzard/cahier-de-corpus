@@ -4,6 +4,10 @@ import test from "node:test";
 import { openPortableDatabase } from "../../server/portable-db/index.ts";
 import { openLocalSqlite } from "../../server/portable-db/sqlite.ts";
 import { createPortableNotes } from "../../server/portable/notes.ts";
+import {
+  FILE_IMPORT_ORIGIN,
+  LEGACY_LIBRARY_IMPORT_ORIGIN,
+} from "../../shared/branding.ts";
 
 const engines = [
   { engine: "SQLite", open: () => openLocalSqlite() },
@@ -97,14 +101,20 @@ for (const { engine, driver, open, url, authToken } of engines)
         sourceKey: "dossier/extrait.md",
         category: "travaux",
         sourceRevision: "A",
+        origin: LEGACY_LIBRARY_IMPORT_ORIGIN,
         content: "# Résumé\nUne étoile 🌿.",
       };
       const second = {
         ...first,
         sourceRevision: "a",
+        origin: FILE_IMPORT_ORIGIN,
         content: "# Suite\nVersion en cours.",
       };
-      const conflict = { ...first, content: "# Révision contradictoire" };
+      const conflict = {
+        ...first,
+        origin: FILE_IMPORT_ORIGIN,
+        content: "# Révision contradictoire",
+      };
       const other = { sourceKey: "autre.txt", content: "Annulé" };
 
       assert.deepEqual(await notes.import([first], now), {
@@ -121,7 +131,16 @@ for (const { engine, driver, open, url, authToken } of engines)
       assert.deepEqual(await notes.list(), []);
       assert.equal(await notes.document(draft.id), null);
       assert.equal(await notes.download(draft.id, 1), null);
-      assert.deepEqual(await notes.import([first], now), {
+      assert.deepEqual(
+        await notes.import([{ ...first, origin: FILE_IMPORT_ORIGIN }], now),
+        { added: 0, updated: 0, unchanged: 1 },
+      );
+      const replay = {
+        ...first,
+        origin: FILE_IMPORT_ORIGIN,
+        sourceRevision: null,
+      };
+      assert.deepEqual(await notes.import([replay], now), {
         added: 0,
         updated: 0,
         unchanged: 1,
@@ -154,6 +173,16 @@ for (const { engine, driver, open, url, authToken } of engines)
         updated: 1,
         unchanged: 0,
       });
+      assert.equal((await notes.import([replay], now, true)).unchanged, 1);
+      assert.equal(
+        (
+          await notes.import(
+            [{ ...second, origin: LEGACY_LIBRARY_IMPORT_ORIGIN }],
+            now,
+          )
+        ).unchanged,
+        1,
+      );
       assert.equal((await notes.document(draft.id)).version, 1);
       assert.equal(await notes.download(draft.id, 2), null);
       assert.equal(
@@ -221,6 +250,10 @@ for (const { engine, driver, open, url, authToken } of engines)
       const exported = await response.json();
       assert.equal(exported.schemaVersion, 1);
       assert.equal(exported.documents.length, 2);
+      assert.deepEqual(
+        exported.documents.map(({ origin }) => origin),
+        [LEGACY_LIBRARY_IMPORT_ORIGIN, FILE_IMPORT_ORIGIN],
+      );
       assert.deepEqual(
         exported.documents.map(({ dataBase64 }) =>
           Buffer.from(dataBase64, "base64").toString(),

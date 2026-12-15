@@ -13,6 +13,7 @@ import {
 import { dirname, resolve } from "node:path";
 import { validateRecord } from "../../server/archive.ts";
 import { localParts } from "../../server/schedule.ts";
+import { LEGACY_WORK_FOLDER_PATH } from "../../shared/corpus.ts";
 import { sourceKey, sourceUrl, SyncError, type LibraryScope } from "./scope.ts";
 
 export type ImportRecord = {
@@ -178,7 +179,7 @@ function validateSnapshot(
     if (
       matches.length !== 1 ||
       d.filename !== item.filename ||
-      d.path !== `/Lettre Maria/${item.filename}`
+      d.path !== `${LEGACY_WORK_FOLDER_PATH}/${item.filename}`
     )
       throw new SyncError("LIBRARY_IDENTITY_MISMATCH");
     if (!(d.bytes instanceof Uint8Array) || d.bytes.length !== d.size)

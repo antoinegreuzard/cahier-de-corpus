@@ -9,6 +9,7 @@ import { localDate, localParts, nextPublication } from "./schedule.ts";
 import { fold, fileFormat, type SearchOptions } from "../shared/search.ts";
 import {
   CORPUS_FOLDER,
+  LEGACY_WORK_FOLDER_PATH,
   isRootArchive,
   type CorpusFile,
   type CorpusEntry,
@@ -65,7 +66,7 @@ export function parseCorpusManifest(raw: unknown, folderId = CORPUS_FOLDER) {
       schema_version: z.literal(3),
       folder: z.object({
         id: z.literal(folderId),
-        path: z.literal("/Lettre Maria"),
+        path: z.literal(LEGACY_WORK_FOLDER_PATH),
       }),
       complete: z.literal(true),
       files: z.array(fileSchema).min(1).max(20000),

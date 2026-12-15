@@ -342,7 +342,7 @@ test("Work connector: OAuth consent, PKCE, MCP file transfer, restart, refresh a
       );
       assert.match(
         list.tools.find((x) => x.name === "maria_corpus_begin").description,
-        /\/Lettre Maria dans folder\.path/,
+        /folder\.path avec le chemin exact du dossier racine/,
       );
       assert.deepEqual(
         list.tools.find((x) => x.name === "maria_preview_library")._meta[

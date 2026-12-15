@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { createCloud } from "../helpers/cloud.mjs";
+import { createCloud, inspectArchive } from "../helpers/cloud.mjs";
 import { CORPUS_FOLDER } from "../../shared/corpus.ts";
 import { sha } from "../../server/corpus.ts";
 
@@ -32,11 +32,7 @@ test("6776-file resume reuses 6770 originals, batches metadata and writes only c
   const url = "https://files.example.test/manifest";
   const first = await stub.corpusOperation("begin", { url });
   assert.ok(first.run, first.error);
-  const sql = await mf.unsafeGetDurableObjectStorage(
-    "lettre-maria",
-    "MariaArchive",
-    { name: "lettre-maria" },
-  );
+  const sql = await inspectArchive(mf);
   // Seed already verified originals. corpus.test.mjs covers actual byte streams,
   // SHA checks and publication; this fixture exercises metadata at corpus scale.
   await sql.exec(

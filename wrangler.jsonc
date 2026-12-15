@@ -1,12 +1,13 @@
 {
   "$schema": "node_modules/wrangler/config-schema.json",
-  "name": "lettre-maria",
+  "name": "cahier-de-corpus",
   "main": "worker/index.ts",
   "compatibility_date": "2026-10-24",
   "compatibility_flags": ["nodejs_compat", "global_fetch_strictly_public"],
   "workers_dev": false,
   "preview_urls": false,
   // This portable configuration is for local tooling. Use a private config for deployment.
+  // Give `wrangler dev --name` the previous Worker name when reopening a state created with it.
   "assets": {
     "directory": "./public",
     "binding": "ASSETS",

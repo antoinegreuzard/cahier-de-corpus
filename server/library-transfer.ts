@@ -3,6 +3,10 @@ import { z } from "zod";
 import type { Store } from "./archive.ts";
 import { readZip } from "./importer.ts";
 import {
+  LEGACY_WORK_FOLDER_NAME,
+  LEGACY_WORK_FOLDER_PATH,
+} from "../shared/corpus.ts";
+import {
   sourceKey,
   sourceUrl,
   type LibraryScope,
@@ -35,8 +39,8 @@ const manifestSchema = z.object({
   schema_version: z.literal(2),
   folder: z.object({
     id: z.string(),
-    path: z.literal("/Lettre Maria"),
-    name: z.literal("Lettre Maria"),
+    path: z.literal(LEGACY_WORK_FOLDER_PATH),
+    name: z.literal(LEGACY_WORK_FOLDER_NAME),
   }),
   files: z
     .array(
@@ -98,7 +102,7 @@ export async function readLibraryBundle(
       file.expected_name === scope.filename &&
         before.name === scope.filename &&
         before.library_file_id === scope.libraryId &&
-        before.path === `/Lettre Maria/${scope.filename}` &&
+        before.path === `${LEGACY_WORK_FOLDER_PATH}/${scope.filename}` &&
         file.received_library_file_id === scope.libraryId,
       "LIBRARY_IDENTITY_MISMATCH",
     );

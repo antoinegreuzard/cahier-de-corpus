@@ -5,7 +5,7 @@ import { join } from "node:path";
 import test from "node:test";
 import { sha } from "../../server/corpus.ts";
 import { CORPUS_FOLDER } from "../../shared/corpus.ts";
-import { createCloud } from "../helpers/cloud.mjs";
+import { createCloud, inspectArchive } from "../helpers/cloud.mjs";
 import { zipEntries } from "../helpers/library-bundle.mjs";
 
 const slots = ["libfile_slot03", "libfile_slot04", "libfile_unchanged"];
@@ -86,10 +86,7 @@ async function prepareRollout(t) {
     const ns = await mf.getDurableObjectNamespace("ARCHIVE");
     return ns.get(ns.idFromName("lettre-maria"));
   };
-  const sqlOf = () =>
-    mf.unsafeGetDurableObjectStorage("lettre-maria", "MariaArchive", {
-      name: "lettre-maria",
-    });
+  const sqlOf = () => inspectArchive(mf);
   const markDue = async (runId) => {
     const db = await sqlOf();
     await db.exec(

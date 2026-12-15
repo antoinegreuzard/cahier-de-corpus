@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { createCloud } from "../helpers/cloud.mjs";
+import { createCloud, inspectArchive } from "../helpers/cloud.mjs";
 import { dueDate } from "../../server/schedule.ts";
 
 test("Cloudflare OAuth: provider configuration and pending logins survive a complete runtime restart", async (t) => {
@@ -36,11 +36,7 @@ test("Cloudflare OAuth: provider configuration and pending logins survive a comp
   await mf.dispose();
   mf = createCloud({ persistence, admin, reader, oauth }).mf;
   await request("/api/health");
-  const storage = await mf.unsafeGetDurableObjectStorage(
-    "lettre-maria",
-    "MariaArchive",
-    { name: "lettre-maria" },
-  );
+  const storage = await inspectArchive(mf);
   assert.equal(
     (await storage.exec("SELECT COUNT(*) AS count FROM oauth_states"))[0].count,
     0,
@@ -185,11 +181,7 @@ test("Cloudflare runtime: private routes, assets, chunked files, persistent sess
           },
         ],
       });
-      const storage = await mf.unsafeGetDurableObjectStorage(
-        "lettre-maria",
-        "MariaArchive",
-        { name: "lettre-maria" },
-      );
+      const storage = await inspectArchive(mf);
       await storage.exec(
         "UPDATE settings SET value='2020-01-01' WHERE key='lastDailyDate'",
       );
@@ -267,11 +259,7 @@ test("Cloudflare JSON exports preserve legacy BLOB originals returned as ArrayBu
     ).status,
     200,
   );
-  const storage = await mf.unsafeGetDurableObjectStorage(
-    "lettre-maria",
-    "MariaArchive",
-    { name: "lettre-maria" },
-  );
+  const storage = await inspectArchive(mf);
   const id = (await storage.exec("SELECT id FROM revisions LIMIT 1"))[0].id;
   await storage.exec(
     "UPDATE revisions SET blob=? WHERE id=?",

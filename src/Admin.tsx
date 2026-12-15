@@ -1,7 +1,7 @@
 "use client";
 import type { FormEvent } from "react";
 import { useEffect, useRef, useState } from "react";
-import { LEGACY_LIBRARY_IMPORT_ORIGIN } from "../shared/branding.ts";
+import { FILE_IMPORT_ORIGIN } from "../shared/branding.ts";
 import { errorMessage } from "../shared/errors.ts";
 import type {
   AdminStatus,
@@ -409,7 +409,7 @@ function AdminWorkspace({ overview, changed, refresh }: AdminProps) {
                       sourceKey: file.webkitRelativePath || file.name,
                       filename: file.name,
                       content,
-                      origin: LEGACY_LIBRARY_IMPORT_ORIGIN,
+                      origin: FILE_IMPORT_ORIGIN,
                     },
                   ],
                 }),
@@ -445,7 +445,7 @@ function AdminWorkspace({ overview, changed, refresh }: AdminProps) {
                     filename: file.name,
                     dataBase64: base64,
                     category,
-                    origin: LEGACY_LIBRARY_IMPORT_ORIGIN,
+                    origin: FILE_IMPORT_ORIGIN,
                   },
                 ],
               }),

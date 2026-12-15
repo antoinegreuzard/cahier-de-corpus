@@ -5,7 +5,7 @@ import path from "node:path";
 import { MCR } from "monocart-coverage-reports";
 import { coverageDir } from "./scope.mjs";
 
-export async function collectWorker(mf) {
+export async function collectWorker(mf, workerName) {
   const url = await mf.getInspectorURL();
   assert.equal(url.hostname, "127.0.0.1");
   url.protocol = "http:";
@@ -15,7 +15,9 @@ export async function collectWorker(mf) {
   });
   assert.equal(response.status, 200);
   const entries = await response.json();
-  const worker = entries.find((entry) => entry.id === "core:user:lettre-maria");
+  const worker = entries.find(
+    (entry) => entry.id === `core:user:${workerName}`,
+  );
   assert.ok(worker, "Inspecteur du Worker de test absent.");
   const endpoint = new URL(worker.webSocketDebuggerUrl);
   assert.equal(endpoint.host, url.host);

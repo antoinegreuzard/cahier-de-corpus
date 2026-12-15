@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { createCloud } from "../helpers/cloud.mjs";
+import { createCloud, inspectArchive } from "../helpers/cloud.mjs";
 
 test("Cloudflare isolates failed key attempts without trusting spoofed internal headers; anonymous OAuth starts allocate no shared capacity", async (t) => {
   let external = 0;
@@ -69,11 +69,7 @@ test("Cloudflare isolates failed key attempts without trusting spoofed internal 
     (await start("google", { "cf-connecting-ip": "192.0.2.2" })).status,
     302,
   );
-  const storage = await mf.unsafeGetDurableObjectStorage(
-    "lettre-maria",
-    "MariaArchive",
-    { name: "lettre-maria" },
-  );
+  const storage = await inspectArchive(mf);
   assert.equal(
     (await storage.exec("SELECT count(*) n FROM oauth_states"))[0].n,
     0,

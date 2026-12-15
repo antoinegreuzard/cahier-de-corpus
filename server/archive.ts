@@ -11,6 +11,10 @@ import type {
   PublicationResult,
 } from "../shared/types.ts";
 import { createHash, randomUUID } from "node:crypto";
+import {
+  FILE_IMPORT_ORIGIN,
+  LEGACY_LIBRARY_IMPORT_ORIGIN,
+} from "../shared/branding.ts";
 import { localDate } from "./schedule.ts";
 
 export const CATEGORIES = [
@@ -113,13 +117,39 @@ export function validateRecord(input: unknown) {
     origin,
     filename,
   };
+  const fingerprint = (label: string) =>
+    createHash("sha256")
+      .update(JSON.stringify({ ...metadata, origin: label }))
+      .update(blob)
+      .digest("hex");
+  const recordHash = fingerprint(origin);
+  const equivalentOrigin =
+    origin === FILE_IMPORT_ORIGIN
+      ? LEGACY_LIBRARY_IMPORT_ORIGIN
+      : origin === LEGACY_LIBRARY_IMPORT_ORIGIN
+        ? FILE_IMPORT_ORIGIN
+        : null;
+  let equivalent: string | undefined;
+  // Keep the exact archived fingerprint. Only these two origin labels are
+  // equivalent when comparing an incoming revision with existing history.
+  const equivalentHash = () =>
+    equivalentOrigin
+      ? (equivalent ??= fingerprint(equivalentOrigin))
+      : recordHash;
   return {
     sourceKey,
     sourceRevision,
     ...metadata,
     blob,
     body,
-    hash: hash(Buffer.concat([Buffer.from(JSON.stringify(metadata)), blob])),
+    hash: recordHash,
+    equivalentHash,
+    matchesHash(previous: string | undefined) {
+      return (
+        previous !== undefined &&
+        (previous === recordHash || previous === equivalentHash())
+      );
+    },
   };
 }
 
@@ -215,7 +245,7 @@ export function createStore(db: Database) {
                 "SELECT hash FROM revisions WHERE document_id=? AND source_revision=?",
               )
               .get(id, r.sourceRevision);
-          if (knownSource && knownSource.hash !== r.hash)
+          if (knownSource && !r.matchesHash(knownSource.hash))
             throw new Error(
               "Cette version source existe déjà avec un contenu différent.",
             );
@@ -227,13 +257,13 @@ export function createStore(db: Database) {
           if (
             knownSource ||
             (!r.sourceRevision &&
-              (previous?.hash === r.hash ||
+              (r.matchesHash(previous?.hash) ||
                 (historical &&
                   db
                     .prepare(
-                      "SELECT 1 FROM revisions WHERE document_id=? AND hash=?",
+                      "SELECT 1 FROM revisions WHERE document_id=? AND hash IN (?,?)",
                     )
-                    .get(id, r.hash))))
+                    .get(id, r.hash, r.equivalentHash()))))
           ) {
             result.unchanged++;
             continue;
