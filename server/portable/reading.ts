@@ -86,12 +86,16 @@ export function portableReading(
   corpus: ReturnType<typeof portableCorpus>,
   linkRoots: readonly string[] = [],
 ) {
-  async function snapshot(id?: string | null) {
+  async function publishedRun(id?: string | null) {
     const key = id || (await setting(db, "published"));
-    if (!key) return { run: null, entries: [] as PortableEntry[] };
+    if (!key) return null;
     const run = await corpus.run(key);
     requireCorpus(run?.stage === "published", "CORPUS_NOT_PUBLISHED");
-    return { run, entries: await corpus.rows(run.id) };
+    return run;
+  }
+  async function snapshot(id?: string | null) {
+    const run = await publishedRun(id);
+    return { run, entries: run ? await corpus.rows(run.id) : [] };
   }
   async function matchingText(run: string, q: string) {
     const tokens = terms(q).map(sha);
@@ -357,40 +361,27 @@ export function portableReading(
     }
   }
   async function fileContext(query: URLSearchParams) {
-    const { run, entries } = await snapshot(query.get("snapshot"));
+    const run = await publishedRun(query.get("snapshot"));
     const path = query.get("path") || "";
-    const row = entries.find((entry) => entry.path === path);
-    requireCorpus(run && row, "CORPUS_FILE_NOT_FOUND");
-    const file = portableFile(row);
-    const member = query.get("member");
-    const access = {
-      blobs: snapshotBlobs(entries),
-      corpus: {
-        linkRoots: () => linkRoots,
-        find(path: string) {
-          const result = entries.find((entry) => entry.path === path);
-          return result ? portableFile(result) : null;
-        },
-      },
-    };
+    requireCorpus(run, "CORPUS_FILE_NOT_FOUND");
+    const row = await corpus.find(run.id, path);
+    requireCorpus(row, "CORPUS_FILE_NOT_FOUND");
     return {
       path,
       row,
-      file,
+      file: portableFile(row),
       run,
-      entries,
-      member,
-      access,
+      member: query.get("member"),
     };
   }
   async function info(context: Awaited<ReturnType<typeof fileContext>>) {
-    const { file, path, run, row, entries, member } = context;
+    const { file, path, run, row, member } = context;
     const members = member ? (await inspectArchive(row)).members : undefined;
     const item = member
       ? members!.find((item) => item.path === member)
       : undefined;
     if (member) requireCorpus(item, "ARCHIVE_MEMBER_NOT_FOUND");
-    const siblings = (members || entries)
+    const siblings = (members || (await corpus.rows(run.id)))
       .filter((entry) => folderOf(entry.path) === folderOf(member || path))
       .sort((a, b) => sequence(a.path, b.path));
     const at = siblings.findIndex((entry) => entry.path === (member || path));
@@ -426,7 +417,7 @@ export function portableReading(
   }
   async function file(request: Request, query: URLSearchParams) {
     const context = await fileContext(query);
-    const { path, file, member, run, row, access } = context;
+    const { path, file, member, run, row } = context;
     const target = member || path;
     const mime = corpusMime(target);
     const mode = query.get("mode") || "info";
@@ -489,11 +480,21 @@ export function portableReading(
           ? docxPreview(data)
           : textPreview(data, !member && file.bytes > limit);
       if (mode === "text") return { body: data.toString("utf8") };
+      const entries = member ? [] : await corpus.rows(run.id);
       const html = await renderCorpusHtml(
         data.toString("utf8"),
         target,
         run.id,
-        access,
+        {
+          blobs: snapshotBlobs(entries),
+          corpus: {
+            linkRoots: () => linkRoots,
+            find(path: string) {
+              const entry = entries.find((entry) => entry.path === path);
+              return entry ? portableFile(entry) : null;
+            },
+          },
+        },
         member
           ? async (resource) => {
               const { content: bytes } = await inspectArchive(row, resource);
@@ -606,17 +607,22 @@ export function portableReading(
         ),
         indexStatus(run.id),
       ]);
-    const targets = new Map<string, [string, string]>();
+    const files = new Map<string, [string, string]>();
+    const folders = new Map<string, [string, string, string | null]>();
     const resolved = references.flatMap(({ href }) => {
       const ref = resolveDocumentLink(path, href, linkRoots);
       if (!ref) return [];
       const snapshot = ref.snapshot || run.id;
       const targetHash = sha(ref.path);
       const key = JSON.stringify([snapshot, targetHash]);
-      targets.set(key, [snapshot, targetHash]);
+      if (!ref.path || ref.path.endsWith("/")) {
+        // A trailing slash and the next ASCII character delimit the prefix.
+        const upper = ref.path ? ref.path.slice(0, -1) + "0" : null;
+        folders.set(key, [snapshot, ref.path, upper]);
+      } else files.set(key, [snapshot, targetHash]);
       return [{ ref, snapshot, key }];
     });
-    const targetPairs = [...targets.values()];
+    const targetPairs = [...files.values()];
     const targetStates = new Map<
       string,
       Relations["outgoing"][number]["state"]
@@ -645,6 +651,29 @@ export function portableReading(
               ? "pruned"
               : "unavailable",
         );
+    }
+    const folderRanges = [...folders.values()];
+    const entryPath =
+      db.dialect === "mariadb"
+        ? "BINARY e.path"
+        : db.dialect === "postgres"
+          ? 'e.path COLLATE "C"'
+          : "e.path";
+    for (let offset = 0; offset < folderRanges.length; offset += 30) {
+      const batch = folderRanges.slice(offset, offset + 30);
+      const found = await db.query<{ run_id: string; prefix: string }>(
+        `WITH folders(run_id,prefix,upper_bound) AS (
+           ${batch.map(() => "SELECT ?,?,?").join(" UNION ALL ")}
+         )
+         SELECT f.run_id,f.prefix FROM folders f JOIN cahier_runs r ON r.id=f.run_id
+         WHERE r.stage='published' AND EXISTS (
+           SELECT 1 FROM cahier_entries e WHERE e.run_id=f.run_id
+             AND (f.upper_bound IS NULL OR (${entryPath}>=f.prefix AND ${entryPath}<f.upper_bound))
+         )`,
+        batch.flat(),
+      );
+      for (const { run_id, prefix } of found)
+        targetStates.set(JSON.stringify([run_id, sha(prefix)]), "available");
     }
     const outgoing: Relations["outgoing"] = resolved.map(
       ({ ref, snapshot, key }) => ({

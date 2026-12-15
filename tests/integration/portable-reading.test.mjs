@@ -20,13 +20,21 @@ const folder = "Sources/";
 const note = `${folder}récit-2.md`;
 const nextNote = `${folder}récit-10.md`;
 const atlas = `${folder}atlas.html`;
+const report = `${folder}rapport.pdf`;
 const zip = `${folder}inventaire.zip`;
+const nested = `${folder}50%_été/`;
 const anchor = "preuve-é+%26";
-const noteText = `# Récit\nÉté et comparaison. [Atlas](atlas.html#${encodeURIComponent(anchor)}) [Absent](absent.txt) [Référence](https://example.test)`;
+const noteText = [
+  "# Récit",
+  `Été et comparaison. [Atlas](atlas.html#${encodeURIComponent(anchor)}) [Absent](absent.txt) [Référence](https://example.test)`,
+  "[Dossier](./) [Racine](../) [Autre casse](../sources/) [Préfixe incomplet](../Source/)",
+  "[Dossier exact](50%25_%C3%A9t%C3%A9/) [Caractère distinct](50%25_%C3%A9t_/)",
+].join("\n");
 const atlasText = `<main><h1 id="${anchor}">Atlas fictif</h1><img src="image.png"><a href="récit-2.md#récit">Récit</a><iframe src="https://example.test"></iframe></main>`;
 const archiveText =
   '<main><h1 id="photo">Carte dans le lot</h1><img src="image.png"><a href="#photo">Photo</a></main>';
 const image = Buffer.from([137, 80, 78, 71]);
+const pdf = "%PDF-1.6\nRapport fictif";
 const largeText = `${"a".repeat(TEXT_PREVIEW_BYTES)}b`;
 const zipFiles = (entries) =>
   zipEntries(
@@ -51,6 +59,8 @@ test("the portable reader protects and navigates versioned originals, archives a
         `[Récit](#/corpus?${new URLSearchParams({ path: note, fragment: "récit" })})`,
       ],
       [atlas, atlasText],
+      [report, pdf],
+      [`${nested}feuille.bin`, "Pièce d’un dossier archivé"],
       [`${folder}image.png`, image],
       [`${folder}rapport.docx`, sampleWord],
       [`${folder}long.docx`, Buffer.alloc(DOCX_PREVIEW_BYTES + 1)],
@@ -148,6 +158,35 @@ test("the portable reader protects and navigates versioned originals, archives a
   assert.deepEqual((await json(get("/api/home-documents"))).documents, []);
   const first = await sync();
   assert.ok(first);
+
+  await t.test(
+    "PDF ranges and downloads select only the requested file",
+    async (t) => {
+      const query = t.mock.method(db, "query");
+      const range = await file(
+        report,
+        { mode: "view", snapshot: first },
+        { range: "bytes=0-7" },
+      );
+      assert.equal(range.status, 206);
+      assert.equal(
+        range.headers.get("content-range"),
+        `bytes 0-7/${pdf.length}`,
+      );
+      assert.match(range.headers.get("content-disposition"), /^inline/);
+      assert.equal(await range.text(), pdf.slice(0, 8));
+      const download = await file(report, { mode: "download" });
+      assert.equal(download.status, 200);
+      assert.match(download.headers.get("content-disposition"), /^attachment/);
+      assert.equal(await download.text(), pdf);
+      const reads = query.mock.calls
+        .map(({ arguments: [sql] }) => sql)
+        .filter((sql) => /FROM cahier_entries\b/.test(sql));
+      assert.equal(reads.length, 2);
+      for (const sql of reads)
+        assert.match(sql, /WHERE run_id=\? AND path_hash=\?/);
+    },
+  );
 
   await t.test(
     "search coverage counts only distinct truncated indexed text",
@@ -383,6 +422,19 @@ test("the portable reader protects and navigates versioned originals, archives a
         related.outgoing.find(({ path }) => path.endsWith("absent.txt")).state,
         "missing",
       );
+      for (const [path, state] of [
+        ["", "available"],
+        [folder, "available"],
+        [nested, "available"],
+        ["sources/", "missing"],
+        ["Source/", "missing"],
+        [`${folder}50%_ét_/`, "missing"],
+      ])
+        assert.equal(
+          related.outgoing.find((target) => target.path === path).state,
+          state,
+          path,
+        );
       assert.deepEqual(
         related.incoming.map(({ path }) => path).sort(),
         [atlas, nextNote].sort(),
@@ -423,6 +475,7 @@ test("the portable reader protects and navigates versioned originals, archives a
         member: "preuve.txt",
         fragment: anchor,
       };
+      const previousFolder = { path: nested, snapshot: first };
       records.set(note, {
         revision: "2",
         body: Buffer.from(
@@ -430,11 +483,14 @@ test("the portable reader protects and navigates versioned originals, archives a
             "# Nouvelle version",
             `[Note](/corpus?${new URLSearchParams(previousDocument)})`,
             `[Archive](/#/corpus?${new URLSearchParams(previousMember)})`,
+            `[Ancien dossier](/corpus?${new URLSearchParams(previousFolder)})`,
+            "[Dossier supprimé](50%25_%C3%A9t%C3%A9/)",
             "[Indisponible](/corpus?path=missing.md&snapshot=inexistant)",
           ].join("\n"),
         ),
       });
       records.delete("ancien.md");
+      records.delete(`${nested}feuille.bin`);
       records.set("nouveau.md", {
         revision: "1",
         body: Buffer.from("Nouvelle note"),
@@ -471,9 +527,10 @@ test("the portable reader protects and navigates versioned originals, archives a
       const currentRelations = await json(
         get(`/api/corpus/relations?${new URLSearchParams({ path: note })}`),
       );
-      for (const target of [previousDocument, previousMember]) {
+      for (const target of [previousDocument, previousMember, previousFolder]) {
         const link = currentRelations.outgoing.find(
-          ({ path }) => path === target.path,
+          ({ path, snapshot }) =>
+            path === target.path && snapshot === target.snapshot,
         );
         assert.equal(link.state, "available");
         assert.deepEqual(
@@ -481,6 +538,14 @@ test("the portable reader protects and navigates versioned originals, archives a
           target,
         );
       }
+      const currentFolder = currentRelations.outgoing.find(
+        ({ path, snapshot }) => path === nested && !snapshot,
+      );
+      assert.equal(currentFolder.state, "missing");
+      assert.equal(
+        new URL(currentFolder.href, readerOrigin).searchParams.get("snapshot"),
+        second,
+      );
       assert.equal(
         currentRelations.outgoing.find(({ path }) => path === "missing.md")
           .state,
@@ -505,7 +570,7 @@ test("the portable reader protects and navigates versioned originals, archives a
           updated,
           removed,
         ])[0],
-        [1, 1, 1],
+        [1, 1, 2],
       );
       assert.deepEqual(
         (await json(get("/api/publication-catalog?offset=1"))).items.map(
@@ -516,8 +581,8 @@ test("the portable reader protects and navigates versioned originals, archives a
       const details = await json(
         get(`/api/publication-catalog/${second}?offset=1`),
       );
-      assert.equal(details.total, 3);
-      assert.equal(details.items.length, 2);
+      assert.equal(details.total, 4);
+      assert.equal(details.items.length, 3);
       assert.equal(
         details.items
           .find(({ kind }) => kind === "removed")

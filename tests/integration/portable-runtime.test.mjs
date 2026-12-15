@@ -337,9 +337,17 @@ for (const [engine, url] of databases) {
         snapshot,
         fragment: "édition",
       });
+      const historicalFolder = new URLSearchParams({
+        path: "dossier/",
+        snapshot,
+      });
       sourceFile = { ...fixture, revision: "v2" };
       sourceBytes = Buffer.from(
-        `[Ancienne édition](/corpus?${historicalTarget})`,
+        [
+          `[Ancienne édition](/corpus?${historicalTarget})`,
+          `[Ancien dossier](/corpus?${historicalFolder})`,
+          "[Racine](../) [Autre casse](../Dossier/)",
+        ].join("\n"),
       );
       now = new Date(at.getTime() + 1000);
       const changed = await read(restarted, "/api/admin/corpus-sync", {
@@ -357,21 +365,30 @@ for (const [engine, url] of databases) {
       assert.equal(relations.status, 200);
       const current = await relations.json();
       assert.notEqual(current.snapshot, snapshot);
+      const historicalLink = current.outgoing.find(
+        ({ path }) => path === fixture.path,
+      );
       assert.deepEqual(
-        current.outgoing.map(({ path, snapshot, fragment, state }) => ({
-          path,
-          snapshot,
-          fragment,
-          state,
-        })),
         [
-          {
-            path: fixture.path,
-            snapshot,
-            fragment: "édition",
-            state: "available",
-          },
+          historicalLink.snapshot,
+          historicalLink.fragment,
+          historicalLink.state,
         ],
+        [snapshot, "édition", "available"],
+      );
+      for (const [path, state] of [
+        ["dossier/", "available"],
+        ["", "available"],
+        ["Dossier/", "missing"],
+      ])
+        assert.equal(
+          current.outgoing.find((target) => target.path === path).state,
+          state,
+          path,
+        );
+      assert.equal(
+        current.outgoing.find(({ path }) => path === "dossier/").snapshot,
+        snapshot,
       );
       const journal = await read(restarted, "/api/publication-catalog", {
         headers: { cookie: viewer },

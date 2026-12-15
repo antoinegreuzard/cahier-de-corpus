@@ -159,6 +159,13 @@ export function portableCorpus(
       [id],
     );
   }
+  async function find(id: string, path: string) {
+    const [entry] = await db.query<PortableEntry>(
+      "SELECT * FROM cahier_entries WHERE run_id=? AND path_hash=?",
+      [id, sha(path)],
+    );
+    return entry?.path === path ? entry : undefined;
+  }
   async function initialize() {
     await storage.initialize();
     await db.transaction(async (tx) => {
@@ -837,6 +844,7 @@ export function portableCorpus(
     queue,
     run,
     rows,
+    find,
     publish,
     publications,
     tick,
