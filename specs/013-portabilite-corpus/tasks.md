@@ -5,4 +5,4 @@
 - [x] T003 [US3] FR-003 Ajouter le profil Docker et le relais vers une API configurée.
 - [x] T004 [US3] FR-004 Livrer les adaptateurs SQL et les profils natifs puis vérifier la configuration et les accès de la matrice locale.
 - [x] T005 [US3] FR-004 Ajouter la rétention et le budget de stockage au runtime portable.
-- [ ] T006 [US3] FR-004 Compléter la recette des combinaisons restantes sur des projets Vercel et Cloudflare isolés. Le dossier et SQLite disposent d’une recette réelle. Les autres moteurs et sources sont vérifiés dans la matrice locale.
+- [ ] T006 [US3] FR-004 Vérifier sur des projets isolés les autres moteurs et sources, ainsi que le déclenchement automatique du cron Vercel. Le dossier et SQLite disposent d’une recette réelle sur chaque hébergeur. [Vérifications restantes](plan.md#vérifications-restantes)

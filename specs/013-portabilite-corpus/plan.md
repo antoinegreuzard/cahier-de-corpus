@@ -9,7 +9,13 @@
 La configuration des quatre sources et des trois moteurs est vérifiée localement sur Node, Vercel et Cloudflare. Les tests de compatibilité couvrent le profil historique et le connecteur Work. Le code de publication et de lecture des profils portables est livré.
 
 - Les profils portables appliquent un budget configurable aux originaux et aux fragments. Le nettoyage reprend après interruption, récupère les fragments des lots abandonnés et préserve le corpus publié, les versions protégées et les lectures en cours. Node avec le schéma SQLite historique utilise sa politique existante.
-- La recette isolée sur Cloudflare et Vercel a commencé avec le dossier et SQLite, ainsi que leurs stockages privés. La recette réelle des autres moteurs et sources attend des services de test dédiés. Les preuves locales et distantes figurent dans la [recette](validation.md).
+- La recette isolée sur Cloudflare et Vercel couvre le dossier, SQLite et les stockages privés des deux hébergeurs. Les deux profils ont repris un transfert interrompu de 256 Mio et conservé l’original lors d’un refus de dépassement du budget. Les preuves figurent dans la [recette](validation.md).
+
+## Vérifications restantes
+
+- Tester PostgreSQL et MariaDB sur des projets de recette Cloudflare et Vercel avec des bases dédiées accessibles depuis les hébergeurs.
+- Tester Google Drive, OneDrive et Amazon S3 sur les projets de recette avec des comptes et des fichiers fictifs dédiés.
+- Observer le déclenchement automatique du cron Vercel à 16 h UTC, puis vérifier les réveils Workflow aux horaires de réception et de publication en heure de Paris.
 
 ## Constitution
 

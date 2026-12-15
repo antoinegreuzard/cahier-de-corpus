@@ -22,7 +22,8 @@ if certificate:
     if not Path(certificate).is_file():
         raise SystemExit("Le certificat de confiance configuré est introuvable.")
     args.extend(["--secret", f"id=build_ca,src={certificate}"])
-args.extend(["-t", "lettre-maria:local", "."])
+# Keep the previous local tag available for existing build consumers.
+args.extend(["-t", "cahier-de-corpus:local", "-t", "lettre-maria:local", "."])
 environment = dict(os.environ)
 environment.setdefault("DOCKER_CONFIG", "/workspace/.cache/docker")
 raise SystemExit(subprocess.run(args, cwd=root, env=environment).returncode)

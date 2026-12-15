@@ -5,7 +5,7 @@ import {
   canonicalHref,
   legacyLocation,
 } from "../../shared/navigation.ts";
-const origins = ["https://maria.example.test", "https://worker.example.test"];
+const origins = ["https://cahier.example.test", "https://worker.example.test"];
 test("old bookmarks and embedded application references preserve versions, paths and sections", () => {
   for (const target of [
     "/documents/id?version=7#comparaison",
@@ -18,7 +18,7 @@ test("old bookmarks and embedded application references preserve versions, paths
       "",
       "#",
       "/#",
-      "https://maria.example.test/#",
+      "https://cahier.example.test/#",
       "https://worker.example.test",
     ])
       assert.equal(applicationHref(prefix + target, origins), target);
@@ -31,7 +31,7 @@ test("old bookmarks and embedded application references preserve versions, paths
     "/api/session",
     "/documents/../api/session",
     "/documents/%2e%2e/api/session",
-    "https://user:secret@maria.example.test/corpus",
+    "https://user:secret@cahier.example.test/corpus",
   ])
     assert.equal(applicationHref(invalid, origins), null);
   assert.equal(legacyLocation("#section"), null);

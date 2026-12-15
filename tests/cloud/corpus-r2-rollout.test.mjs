@@ -198,7 +198,7 @@ test("private corpus R2 pilot preserves the previous publication and can migrate
     method: "POST",
     headers: {
       "content-type": "application/json",
-      origin: "https://maria.example.test",
+      origin: "https://cahier.example.test",
     },
     body: JSON.stringify({ token: reader }),
   });

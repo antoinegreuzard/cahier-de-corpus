@@ -51,7 +51,7 @@ test("Cloudflare OAuth: provider configuration and pending logins survive a comp
   );
   assert.equal(
     callback.headers.get("location"),
-    "https://maria.example.test/?auth_error=failed",
+    "https://cahier.example.test/?auth_error=failed",
   );
   assert.equal(
     (await storage.exec("SELECT COUNT(*) AS count FROM oauth_states"))[0].count,
@@ -84,7 +84,7 @@ test("Cloudflare runtime: private routes, assets, chunked files, persistent sess
       assert.equal(html.status, 307);
       assert.equal(
         html.headers.get("location"),
-        "https://maria.example.test/corpus?path=folder%2F",
+        "https://cahier.example.test/corpus?path=folder%2F",
       );
       assert.equal(await html.text(), "");
       assert.equal((await request("/connection.css")).status, 200);
@@ -108,7 +108,7 @@ test("Cloudflare runtime: private routes, assets, chunked files, persistent sess
       { token: reader },
       {
         "content-type": "application/json",
-        origin: "https://maria.example.test",
+        origin: "https://cahier.example.test",
       },
     );
     assert.equal(login.status, 200);

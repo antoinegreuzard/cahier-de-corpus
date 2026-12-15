@@ -39,7 +39,7 @@ export function createCloud({
       MARIA_ADMIN_TOKEN: admin,
       MARIA_VIEWER_TOKEN: reader,
       SECURE_COOKIES: "false",
-      PUBLIC_APP_ORIGIN: "https://maria.example.test",
+      PUBLIC_APP_ORIGIN: "https://cahier.example.test",
       ...oauth,
     },
     durableObjects: { ARCHIVE: { className: "MariaArchive", useSQLite: true } },

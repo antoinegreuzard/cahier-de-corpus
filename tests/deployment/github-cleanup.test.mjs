@@ -146,7 +146,7 @@ test("legacy cleanup rejects production, foreign creators and unverified or unre
         },
       ],
     ],
-    [{}, [{ environment_url: "https://maria.example.test" }]],
+    [{}, [{ environment_url: "https://cahier.example.test" }]],
     [
       {},
       [{ environment_url: legacyStatus.environment_url + "?secret=example" }],

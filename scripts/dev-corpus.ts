@@ -15,6 +15,8 @@ import { previewFiles } from "../server/preview-fixtures.ts";
 import { sha } from "../server/corpus.ts";
 import { CORPUS_FOLDER } from "../shared/corpus.ts";
 
+const accessKind = "cahier-de-corpus-dev-corpus-v1";
+
 export function localCorpusSettings(environment: NodeJS.ProcessEnv) {
   if (environment.CAHIER_BACKEND_URL)
     throw new Error("dev:corpus refuse un backend distant.");
@@ -82,7 +84,7 @@ export function localCorpusSettings(environment: NodeJS.ProcessEnv) {
       keysPath,
       JSON.stringify(
         {
-          kind: "lettre-maria-dev-corpus-v1",
+          kind: accessKind,
           admin: randomBytes(32).toString("hex"),
           reader: randomBytes(32).toString("hex"),
         },
@@ -103,7 +105,7 @@ export function localCorpusSettings(environment: NodeJS.ProcessEnv) {
   if (
     !keys ||
     typeof keys !== "object" ||
-    keys.kind !== "lettre-maria-dev-corpus-v1" ||
+    (keys.kind !== accessKind && keys.kind !== "lettre-maria-dev-corpus-v1") ||
     typeof keys.admin !== "string" ||
     keys.admin.length < 32 ||
     typeof keys.reader !== "string" ||

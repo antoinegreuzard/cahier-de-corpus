@@ -1,7 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { telemetryEvent, telemetryUrl } from "../../shared/telemetry.ts";
-const origin = "https://maria.example.test";
+const origin = "https://cahier.example.test";
 test("telemetry allowlists coarse routes and removes all documentary identifiers and search criteria", () => {
   for (const path of [
     "/corpus?path=private/report.md&snapshot=secret#section",
@@ -38,7 +38,7 @@ test("telemetry allowlists coarse routes and removes all documentary identifiers
   for (const url of [
     "bad",
     "https://example.vercel.app/documents",
-    "https://user:pass@maria.example.test/",
+    "https://user:pass@cahier.example.test/",
   ])
     assert.equal(telemetryEvent({ type: "pageview", url }, origin), null);
 });

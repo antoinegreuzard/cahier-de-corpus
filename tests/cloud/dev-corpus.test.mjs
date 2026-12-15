@@ -18,7 +18,7 @@ import {
 } from "../../scripts/dev-corpus.ts";
 
 test("local corpus refuses remote backends before creating data and preserves dedicated credentials", (t) => {
-  const parent = mkdtempSync(path.join(tmpdir(), "maria-dev-settings-"));
+  const parent = mkdtempSync(path.join(tmpdir(), "cahier-dev-settings-"));
   t.after(() => rmSync(parent, { recursive: true, force: true }));
   const directory = path.join(parent, "dedicated");
   const env = { CAHIER_DEV_CORPUS_DIR: directory };
@@ -51,11 +51,19 @@ test("local corpus refuses remote backends before creating data and preserves de
   assert.notEqual(settings.admin, settings.reader);
   assert.ok(settings.admin.length >= 32 && settings.reader.length >= 32);
   assert.equal(statSync(settings.keysPath).mode & 0o777, 0o600);
+  const keys = JSON.parse(readFileSync(settings.keysPath, "utf8"));
+  assert.equal(keys.kind, "cahier-de-corpus-dev-corpus-v1");
   assert.deepEqual(localCorpusSettings(env), settings);
+  const legacyKeys = JSON.stringify({
+    ...keys,
+    kind: "lettre-maria-dev-corpus-v1",
+  });
+  writeFileSync(settings.keysPath, legacyKeys);
   assert.deepEqual(
     localCorpusSettings({ MARIA_DEV_CORPUS_DIR: directory }),
     settings,
   );
+  assert.equal(readFileSync(settings.keysPath, "utf8"), legacyKeys);
   const unknown = path.join(parent, "unknown");
   mkdirSync(unknown);
   writeFileSync(path.join(unknown, "keep.txt"), "local data");
@@ -101,7 +109,7 @@ test("local corpus child environment excludes inherited production configuration
 });
 
 test("local Cloudflare corpus stores originals, preserves roles, searches, and reopens without reseeding or losing local data", async (t) => {
-  const parent = mkdtempSync(path.join(tmpdir(), "maria-dev-cloud-"));
+  const parent = mkdtempSync(path.join(tmpdir(), "cahier-dev-cloud-"));
   const settings = {
     ...localCorpusSettings({ MARIA_DEV_CORPUS_DIR: path.join(parent, "data") }),
     apiPort: 0,

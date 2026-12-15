@@ -63,7 +63,7 @@ test("historical re-import skips known originals while normal imports preserve i
 });
 
 test("SQLite restart and online backup retain originals, publications and daily schedule", (t) => {
-  const root = mkdtempSync(join(tmpdir(), "maria-backup-"));
+  const root = mkdtempSync(join(tmpdir(), "cahier-backup-"));
   t.after(() => rmSync(root, { recursive: true, force: true }));
   const path = join(root, "maria.sqlite");
   let s = openStore(path);
@@ -83,9 +83,9 @@ test("SQLite restart and online backup retain originals, publications and daily 
   assert.equal(s.getSetting("lastDailyDate"), "2026-10-24");
   assert.equal(s.publications().length, 1);
   s.close();
-  const saved = openStore(
-    join(root, "backups", readdirSync(join(root, "backups"))[0]),
-  );
+  const [backupName] = readdirSync(join(root, "backups"));
+  assert.match(backupName, /^cahier-de-corpus-.*\.sqlite$/);
+  const saved = openStore(join(root, "backups", backupName));
   assert.equal(saved.getSetting("lastDailyDate"), "2026-10-24");
   assert.equal(
     Buffer.from(saved.download(id, 1).blob).toString(),

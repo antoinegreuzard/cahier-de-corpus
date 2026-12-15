@@ -13,7 +13,9 @@ const result = spawnSync(
     env: {
       ...process.env,
       MARIA_BACKEND_URL: backend,
-      ...(test ? { PUBLIC_APP_ORIGIN: "https://maria.example.test" } : {}),
+      ...(test
+        ? { PUBLIC_APP_ORIGIN: "https://cahier-de-corpus.example.test" }
+        : {}),
       MARIA_LOCAL_BACKEND: backend.startsWith("http://127.0.0.1:")
         ? "true"
         : "false",

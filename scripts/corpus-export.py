@@ -41,9 +41,9 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("inventory")
     parser.add_argument("output")
-    parser.add_argument("--files", help="Verified download mirror relative to /Lettre Maria")
+    parser.add_argument("--files", help="Verified download mirror relative to the configured library folder")
     parser.add_argument("--after", help="Fresh complete inventory after downloads")
-    parser.add_argument("--missing", help="maria_corpus_status JSON: only pack its missing page")
+    parser.add_argument("--missing", help="JSON from the corpus status tool: only pack its missing page")
     args = parser.parse_args()
     folder_id = os.environ.get("MARIA_CORPUS_FOLDER_ID", "")
     if not re.fullmatch(r"[a-f0-9]{32}", folder_id):
