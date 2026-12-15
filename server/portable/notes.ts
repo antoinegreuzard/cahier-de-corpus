@@ -1,5 +1,5 @@
 import { createHash, randomUUID } from "node:crypto";
-import { fold } from "../../shared/search.ts";
+import { fileFormat, fold } from "../../shared/search.ts";
 import type {
   DocumentDetail,
   DocumentSummary,
@@ -262,9 +262,13 @@ export async function createPortableNotes(
     }
   }
 
-  async function list({ pending = false, q = "", category = "" } = {}): Promise<
-    DocumentSummary[]
-  > {
+  async function list({
+    pending = false,
+    q = "",
+    category = "",
+    folder = "",
+    format = "",
+  } = {}): Promise<DocumentSummary[]> {
     const rows = await db.query<NoteVersion & { source_key: string }>(
       `SELECT v.*, n.source_key FROM cahier_note_versions v JOIN cahier_notes n ON n.id=v.document_id
        WHERE v.version=(SELECT max(p.version) FROM cahier_note_versions p WHERE p.document_id=v.document_id ${pending ? "" : "AND p.publication_id IS NOT NULL"})
@@ -273,7 +277,12 @@ export async function createPortableNotes(
     const terms = fold(q).split(/\s+/).filter(Boolean);
     const results: DocumentSummary[] = [];
     for (const row of rows) {
-      if (category && row.category !== category) continue;
+      if (
+        (category && row.category !== category) ||
+        !row.source_key.startsWith(folder) ||
+        (format && fileFormat(row.source_key) !== format)
+      )
+        continue;
       const {
         id,
         document_id,
@@ -297,6 +306,15 @@ export async function createPortableNotes(
       });
     }
     return results;
+  }
+
+  async function publishedPaths() {
+    const rows = await db.query<{ source_key: string }>(
+      `SELECT source_key FROM cahier_notes n WHERE EXISTS (
+        SELECT 1 FROM cahier_note_versions v WHERE v.document_id=n.id AND v.publication_id IS NOT NULL
+      )`,
+    );
+    return rows.map(({ source_key }) => source_key);
   }
 
   async function document(
@@ -559,6 +577,7 @@ export async function createPortableNotes(
 
   return {
     list,
+    publishedPaths,
     document,
     download,
     import: importNotes,

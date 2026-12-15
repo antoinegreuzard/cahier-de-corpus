@@ -36,14 +36,22 @@ const unused = `NOT EXISTS (
   WHERE part.storage_key=o.storage_key AND tr.id=? AND tr.stage IN ('staging','sealing')
     AND entry.content_hash IS NULL
 )`;
+// Copies of the same version are ordered by snapshot so a cleanup batch
+// cannot select the last available original for that file.
 const unprotected = `NOT EXISTS (
   SELECT 1 FROM cahier_entries retained JOIN cahier_runs rr ON rr.id=retained.run_id
   WHERE retained.storage_key=o.storage_key AND (
     rr.id IN (?,?,?) OR rr.stage='ready' OR (rr.stage='published' AND NOT EXISTS (
       SELECT 1 FROM cahier_entries newer JOIN cahier_runs nr ON nr.id=newer.run_id
       JOIN cahier_corpus_objects available ON available.storage_key=newer.storage_key
-      WHERE newer.file_id=retained.file_id AND newer.version_no>retained.version_no
-        AND newer.content_hash<>retained.content_hash AND nr.stage='published' AND available.state='ready'
+      WHERE newer.file_id=retained.file_id AND newer.storage_key<>retained.storage_key
+        AND nr.stage='published' AND available.state='ready' AND (
+          newer.version_no>retained.version_no OR (
+            newer.version_no=retained.version_no AND newer.content_hash=retained.content_hash AND (
+              nr.created_at>rr.created_at OR (nr.created_at=rr.created_at AND nr.id>rr.id)
+            )
+          )
+        )
     ))
   )
 ) AND NOT EXISTS (

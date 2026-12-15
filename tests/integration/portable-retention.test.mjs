@@ -176,6 +176,72 @@ for (const [engine, url] of [
       }
     },
   );
+
+  test(
+    `portable retention reclaims older identical ${engine} copies in a batch`,
+    { skip: engine !== "sqlite" && !url },
+    async (t) => {
+      const db = database(engine, url);
+      t.after(() => db.close());
+      const blobs = fixture();
+      const storage = portableRetention(db, blobs, {
+        fileLimit: 12,
+        clock: () => start,
+      });
+      await initializePortableSchema(db);
+      const digest = createHash("sha256").update("same").digest("hex");
+      // Earlier installations may have written a new blob for each metadata
+      // change, then reused the latest blob in subsequent snapshots.
+      for (const [run, key] of [
+        ["01", "originals/a"],
+        ["02", "originals/b"],
+        ["03", "originals/c"],
+        ["04", "originals/c"],
+      ]) {
+        await db.execute(
+          "INSERT INTO cahier_runs(id,stage,created_at) VALUES (?,'published',?)",
+          [run, start.toISOString()],
+        );
+        await db.execute(
+          "INSERT INTO cahier_entries(run_id,file_id,path_hash,path,metadata,fingerprint,version_no,content_hash,storage_key,byte_count) VALUES (?,'file','path','file','{}','fingerprint',1,?,?,4)",
+          [run, digest, key],
+        );
+        if (!blobs.data.has(key))
+          await blobs.write(key, new Response("same").body);
+      }
+      // The file is absent from the current snapshot, so the latest available
+      // version must be protected by the retention rule itself.
+      await db.execute(
+        "INSERT INTO cahier_runs(id,stage,created_at) VALUES ('current','published',?)",
+        [start.toISOString()],
+      );
+      await db.execute(
+        "UPDATE cahier_config SET value='current' WHERE name IN ('active','head','published')",
+      );
+      await storage.initialize();
+      assert.equal((await storage.status()).recoverableBytes, 8);
+      const pinned = await storage.open("originals/a");
+      assert.equal((await storage.status()).recoverableBytes, 4);
+      assert.equal(await new Response(pinned).text(), "same");
+      assert.equal(await storage.reserve("originals/new", 8, start), 8);
+      assert.deepEqual([...blobs.data.keys()], ["originals/c"]);
+      assert.equal(
+        await new Response(await storage.open("originals/c")).text(),
+        "same",
+      );
+      const history = await db.query(
+        "SELECT run_id,version_no,content_hash FROM cahier_entries ORDER BY run_id",
+      );
+      assert.deepEqual(
+        history.map(({ run_id, version_no, content_hash }) => [
+          run_id,
+          Number(version_no),
+          content_hash,
+        ]),
+        ["01", "02", "03", "04"].map((run) => [run, 1, digest]),
+      );
+    },
+  );
 }
 
 test("abandoned collector fragments and reservations are reclaimable across restarts without freeing unconfirmed deletions", async (t) => {

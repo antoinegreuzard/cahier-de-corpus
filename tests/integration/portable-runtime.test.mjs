@@ -550,14 +550,27 @@ test("the portable API preserves administration, private pages and manual notes 
     404,
   );
 
-  const note = { sourceKey: "origine.md", content: "# Résumé\nUne source." };
+  const note = {
+    sourceKey: "notes/origine.md",
+    content: "# Résumé\nUne source.",
+  };
   assert.equal(
     (await (await post("/api/admin/import", { documents: [note] })).json())
       .added,
     1,
   );
+  assert.equal(
+    (
+      await (
+        await post("/api/admin/import", {
+          documents: [{ ...note, content: "# Résumé\nUne source revue." }],
+        })
+      ).json()
+    ).updated,
+    1,
+  );
   const archive = zipEntries([
-    ["note-archive.md", Buffer.from("# En archive").toString("base64")],
+    ["note-archive.txt", Buffer.from("En archive").toString("base64")],
   ]);
   assert.equal(
     (
@@ -570,10 +583,14 @@ test("the portable API preserves administration, private pages and manual notes 
     200,
   );
   const pending = await (await adminGet("/api/admin/status")).json();
-  assert.equal(pending.pending, 2);
+  assert.equal(pending.pending, 3);
+  assert.equal(pending.documents.length, 2);
   assert.deepEqual(await (await asReader("/api/documents")).json(), []);
   const { publication } = await (await post("/api/admin/publish", {})).json();
-  assert.equal(publication.count, 2);
+  assert.equal(publication.count, 3);
+  const published = await (await adminGet("/api/admin/status")).json();
+  assert.equal(published.pending, 0);
+  assert.equal(published.documents.length, 2);
   const docs = await (await asReader("/api/document-catalog?q=résumé")).json();
   assert.equal(docs.total, 1);
   const doc = docs.documents[0];
@@ -600,7 +617,7 @@ test("the portable API preserves administration, private pages and manual notes 
   assert.equal((await asReader("/api/publications")).status, 200);
   assert.equal(
     (await (await asReader("/api/export")).json()).documents.length,
-    2,
+    3,
   );
   assert.equal(
     (await (await post("/api/admin/home-documents", { ids: [doc.id] })).json())
@@ -625,6 +642,31 @@ test("the portable API preserves administration, private pages and manual notes 
   await finish(runtime);
   const summary = await (await asReader("/api/overview")).json();
   assert.equal(summary.corpusFiles, 1);
+  const documentPage = async (filters) =>
+    (await asReader(`/api/document-catalog?${filters}`)).json();
+  const corpusPage = await documentPage("format=md&limit=1");
+  assert.equal(corpusPage.total, 2);
+  assert.deepEqual(
+    corpusPage.documents.map(({ path }) => path),
+    [fixture.path],
+  );
+  assert.ok(corpusPage.folders.includes("notes/"));
+  assert.ok(corpusPage.formats.includes("txt"));
+  const notePage = await documentPage("format=md&limit=1&offset=1");
+  assert.equal(notePage.total, 2);
+  assert.deepEqual(
+    notePage.documents.map(({ path }) => path),
+    [note.sourceKey],
+  );
+  const noteFolder = await documentPage("folder=notes%2F&format=md");
+  assert.equal(noteFolder.total, 1);
+  assert.deepEqual(
+    noteFolder.documents.map(({ path }) => path),
+    [note.sourceKey],
+  );
+  const emptyFolder = await documentPage("folder=notes%2F&format=pdf");
+  assert.equal(emptyFolder.total, 0);
+  assert.deepEqual(emptyFolder.documents, []);
   const { items } = await (await asReader("/api/publication-catalog")).json();
   assert.equal(items.length, 2);
   const corpus = items.find((item) => item.source === "corpus");

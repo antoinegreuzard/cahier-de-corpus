@@ -30,9 +30,19 @@ import {
 } from "./schema.ts";
 
 export const collectorPartBytes = 2 * 1024 * 1024;
+export const PORTABLE_INDEX_LIMIT = 256 * 1024;
+export const PORTABLE_INDEX_EXTENSIONS = [
+  ".md",
+  ".markdown",
+  ".txt",
+  ".csv",
+  ".json",
+  ".jsonl",
+  ".html",
+  ".htm",
+];
 const claimMs = 10 * 60 * 1000;
 const collectorIdleMs = 24 * 60 * 60 * 1000;
-const indexLimit = 256 * 1024;
 const nowIso = (date: Date) => date.toISOString();
 const newId = () => randomUUID().replaceAll("-", "");
 const asRecord = (entry: PortableEntry) =>
@@ -58,6 +68,13 @@ export function portableFile(row: PortableEntry): CorpusEntry {
 export const terms = (text: string) => [
   ...new Set(fold(text).match(/[\p{L}\p{N}]+/gu) || []),
 ];
+
+export function indexablePath(path: string) {
+  const lower = path.toLowerCase();
+  return PORTABLE_INDEX_EXTENSIONS.some((extension) =>
+    lower.endsWith(extension),
+  );
+}
 
 function prepareInventory(raw: ManifestSource[]) {
   requireCorpus(raw.length > 0, "INVALID_CORPUS_MANIFEST");
@@ -353,14 +370,12 @@ export function portableCorpus(
     const hash = createHash("sha256");
     const excerpts: Uint8Array[] = [];
     let bytes = 0;
-    const indexable = /\.(md|markdown|txt|csv|json|jsonl|html|htm)$/i.test(
-      entry.path,
-    );
+    const indexable = indexablePath(entry.path);
     const stream = body.pipeThrough(
       new TransformStream<Uint8Array, Uint8Array>({
         transform(chunk, transfer) {
-          if (indexable && bytes < indexLimit)
-            excerpts.push(chunk.slice(0, indexLimit - bytes));
+          if (indexable && bytes < PORTABLE_INDEX_LIMIT)
+            excerpts.push(chunk.slice(0, PORTABLE_INDEX_LIMIT - bytes));
           bytes += chunk.byteLength;
           requireCorpus(
             bytes <= (metadata.bytes ?? CORPUS_FILE_LIMIT),

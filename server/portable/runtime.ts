@@ -6,6 +6,7 @@ import {
   type PageView,
   type Seeds,
 } from "../../shared/page-data.ts";
+import { fileFormat, folderOf, searchOptions } from "../../shared/search.ts";
 import type {
   Access,
   CatalogDocument,
@@ -193,12 +194,15 @@ export async function createPortableRuntime(options: PortableRuntimeOptions) {
     };
   }
   async function adminStatus() {
-    const pending = await notes.list({ pending: true });
+    const [pending, documents] = await Promise.all([
+      notes.pendingCount(),
+      notes.list({ pending: true }),
+    ]);
     const id = await setting(db, "head");
     const run = id ? await corpus.run(id) : undefined;
     return {
-      pending: pending.length,
-      documents: pending,
+      pending,
+      documents,
       corpusAvailable: true,
       corpusSyncAvailable: !external,
       corpusStorage: await corpus.storage.status(clock()),
@@ -343,12 +347,17 @@ export async function createPortableRuntime(options: PortableRuntimeOptions) {
         return notes.publications();
       case "/api/document-catalog": {
         const catalog = await reading.catalog(searchParams, true);
-        const noteResults = (
-          await notes.list({
+        const { folder, format } = searchOptions(searchParams);
+        const [publishedNotes, notePaths] = await Promise.all([
+          notes.list({
             q: searchParams.get("q") || "",
             category: searchParams.get("category") || "",
-          })
-        ).map((note) => ({
+            folder,
+            format,
+          }),
+          notes.publishedPaths(),
+        ]);
+        const noteResults = publishedNotes.map((note) => ({
           ...note,
           href: `/documents/${note.id}`,
           path: note.source_key,
@@ -358,6 +367,15 @@ export async function createPortableRuntime(options: PortableRuntimeOptions) {
         const offset = Number(searchParams.get("offset")) || 0;
         return {
           ...catalog,
+          folders: [
+            ...new Set([
+              ...catalog.folders,
+              ...notePaths.map(folderOf).filter(Boolean),
+            ]),
+          ].sort((a, b) => a.localeCompare(b, "fr", { numeric: true })),
+          formats: [
+            ...new Set([...catalog.formats, ...notePaths.map(fileFormat)]),
+          ].sort(),
           total: catalog.total + noteResults.length,
           documents: [
             ...entries,

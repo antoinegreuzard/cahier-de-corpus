@@ -29,7 +29,14 @@ import { documentCategory } from "../document-catalog.ts";
 import { docxPreview, textPreview } from "../file-preview.ts";
 import type { SqlDatabase } from "../portable-db/database.ts";
 import { localDate } from "../schedule.ts";
-import { portableFile, terms, type portableCorpus } from "./corpus.ts";
+import {
+  indexablePath,
+  portableFile,
+  PORTABLE_INDEX_EXTENSIONS,
+  PORTABLE_INDEX_LIMIT,
+  terms,
+  type portableCorpus,
+} from "./corpus.ts";
 import { setting, type PortableEntry, type PortableRun } from "./schema.ts";
 
 const integer = (
@@ -49,7 +56,12 @@ const sequence = (a: string, b: string) =>
   a.localeCompare(b, "fr", { numeric: true });
 const withAttachment = (filename: string) =>
   `attachment; filename*=UTF-8''${encodeURIComponent(filename).replace(/['()]/g, (c) => `%${c.charCodeAt(0).toString(16)}`)}`;
-const indexLimit = 256 * 1024;
+const indexablePatterns = PORTABLE_INDEX_EXTENSIONS.map(
+  (extension) => `%${extension}`,
+);
+const indexableFilter = indexablePatterns
+  .map(() => "LOWER(e.path) LIKE ?")
+  .join(" OR ");
 
 function parseRange(value: string, size: number) {
   const match = /^bytes=(\d*)-(\d*)$/.exec(value);
@@ -100,11 +112,17 @@ export function portableReading(
           await db.query<{
             total: number;
             indexed_count: number;
+            partial_count: number;
             bytes: number;
           }>(
-            `SELECT COUNT(*) total,COUNT(s.content_hash) indexed_count,COALESCE(SUM(e.byte_count),0) bytes
-      FROM cahier_entries e LEFT JOIN cahier_search s ON s.content_hash=e.content_hash WHERE e.run_id=?`,
-            [key],
+            `SELECT COUNT(*) total,COUNT(DISTINCT indexed_hash) indexed_count,
+        COUNT(DISTINCT CASE WHEN byte_count>? THEN indexed_hash END) partial_count,
+        COALESCE(SUM(byte_count),0) bytes
+      FROM (
+        SELECT e.byte_count,CASE WHEN ${indexableFilter} THEN s.content_hash END indexed_hash
+        FROM cahier_entries e LEFT JOIN cahier_search s ON s.content_hash=e.content_hash WHERE e.run_id=?
+      ) indexed_entries`,
+            [PORTABLE_INDEX_LIMIT, ...indexablePatterns, key],
           )
         )[0]
       : undefined;
@@ -114,7 +132,7 @@ export function portableReading(
       total: Number(counts?.total || 0),
       cursor: Number(counts?.total || 0),
       indexed: Number(counts?.indexed_count || 0),
-      partial: 0,
+      partial: Number(counts?.partial_count || 0),
       bytes: Number(counts?.bytes || 0),
       paused: "",
       day: "",
@@ -123,7 +141,7 @@ export function portableReading(
       complete: Boolean(key),
       snapshotCurrent: Boolean(key),
       limits: {
-        fileBytes: indexLimit,
+        fileBytes: PORTABLE_INDEX_LIMIT,
         textBytes: 384 * 1024 * 1024,
         dailyReads: 100000,
         dailyWrites: 20000,
@@ -521,14 +539,15 @@ export function portableReading(
           .map(({ path }) => path),
       ),
     ];
+    const analyzed = indexed.length > 0 && indexablePath(path);
     return {
       snapshot: run.id,
       outgoing,
       incoming: incoming
         .slice(0, 100)
         .map((path) => ({ path, href: corpusUrl(path, run.id) })),
-      analyzed: Boolean(indexed.length),
-      partial: file.bytes > indexLimit,
+      analyzed,
+      partial: analyzed && file.bytes > PORTABLE_INDEX_LIMIT,
       incomingPartial: incoming.length > 100 || backlinks.length > 5000,
       index: await indexStatus(run.id),
     };

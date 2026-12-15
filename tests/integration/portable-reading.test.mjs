@@ -27,6 +27,7 @@ const atlasText = `<main><h1 id="${anchor}">Atlas fictif</h1><img src="image.png
 const archiveText =
   '<main><h1 id="photo">Carte dans le lot</h1><img src="image.png"><a href="#photo">Photo</a></main>';
 const image = Buffer.from([137, 80, 78, 71]);
+const largeText = `${"a".repeat(TEXT_PREVIEW_BYTES)}b`;
 const zipFiles = (entries) =>
   zipEntries(
     entries.map(([name, value]) => [
@@ -50,7 +51,10 @@ test("the portable reader protects and navigates versioned originals, archives a
       [`${folder}image.png`, image],
       [`${folder}rapport.docx`, sampleWord],
       [`${folder}long.docx`, Buffer.alloc(DOCX_PREVIEW_BYTES + 1)],
-      [`${folder}texte.txt`, "a".repeat(TEXT_PREVIEW_BYTES + 1)],
+      [`${folder}texte.txt`, largeText],
+      [`${folder}texte-copie.TXT`, largeText],
+      [`${folder}texte-octets.bin`, largeText],
+      [`${folder}texte-limite.txt`, "c".repeat(256 * 1024)],
       [`${folder}brut.bin`, Buffer.from([0, 1, 2])],
       [
         zip,
@@ -136,6 +140,29 @@ test("the portable reader protects and navigates versioned originals, archives a
   assert.deepEqual((await json(get("/api/home-documents"))).documents, []);
   const first = await sync();
   assert.ok(first);
+
+  await t.test(
+    "search coverage counts only distinct truncated indexed text",
+    async () => {
+      const status = await json(get("/api/search-index"));
+      assert.equal(status.indexed, 6);
+      assert.equal(status.partial, 1);
+      for (const [name, analyzed, partial] of [
+        ["texte-copie.TXT", true, true],
+        ["texte-limite.txt", true, false],
+        ["texte-octets.bin", false, false],
+      ]) {
+        const related = await json(
+          get(
+            `/api/corpus/relations?${new URLSearchParams({ path: `${folder}${name}` })}`,
+          ),
+        );
+        assert.equal(related.analyzed, analyzed);
+        assert.equal(related.partial, partial);
+        assert.equal(related.index.partial, 1);
+      }
+    },
+  );
 
   await t.test(
     "HTML isolation, original downloads and bounded previews",
@@ -417,4 +444,18 @@ test("the portable reader protects and navigates versioned originals, archives a
       );
     },
   );
+
+  now = new Date("2030-07-03T18:12:00Z");
+  records.delete(`${folder}texte.txt`);
+  records.delete(`${folder}texte-copie.TXT`);
+  await sync();
+  const updatedStatus = await json(get("/api/search-index"));
+  assert.equal(updatedStatus.indexed, 5);
+  assert.equal(updatedStatus.partial, 0);
+  const historical = await json(
+    get(
+      `/api/corpus?${new URLSearchParams({ snapshot: first, scope: "content", q: "été" })}`,
+    ),
+  );
+  assert.equal(historical.index.partial, 1);
 });
