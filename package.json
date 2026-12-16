@@ -82,7 +82,7 @@
   },
   "devDependencies": {
     "@axe-core/playwright": "4.14.1",
-    "@cloudflare/vite-plugin": "1.72.2",
+    "@cloudflare/vite-plugin": "2.1.0",
     "@cloudflare/workers-types": "5.20261113.1",
     "@eslint/js": "10.0.1",
     "@playwright/test": "1.66.0",
