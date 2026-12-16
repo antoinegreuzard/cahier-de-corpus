@@ -102,7 +102,7 @@
     "istanbul-lib-coverage": "3.2.2",
     "istanbul-lib-instrument": "6.0.3",
     "istanbul-lib-source-maps": "5.0.6",
-    "miniflare": "5.20261208.1",
+    "miniflare": "5.20261210.0",
     "monocart-coverage-reports": "3.3.1",
     "prettier": "3.10.2",
     "react-server-dom-webpack": "19.3.1",
