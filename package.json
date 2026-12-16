@@ -51,7 +51,7 @@
     "test:speckit": "node --test tests/spec-kit.test.mjs tests/spec-coverage.test.mjs"
   },
   "dependencies": {
-    "@aws-sdk/client-s3": "3.1190.0",
+    "@aws-sdk/client-s3": "3.1191.0",
     "@aws-sdk/xml-builder": "3.972.45",
     "@cloudflare/workers-oauth-provider": "1.4.0",
     "@jest/diff-sequences": "30.5.0",
