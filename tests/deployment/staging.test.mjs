@@ -34,10 +34,6 @@ async function fixture(t) {
   ])
     await writeFile(join(root, file), "fixture");
   await writeFile(
-    join(root, "package.json"),
-    JSON.stringify({ dependencies: { next: "16.5.1" } }),
-  );
-  await writeFile(
     join(root, "app/.private.ts"),
     "fixture secret must never be uploaded",
   );
