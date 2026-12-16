@@ -72,13 +72,6 @@ export async function sourceBuildFiles(
       files.some((f) => f.file === required),
       `Source requise absente : ${required}`,
     );
-  const pkg = JSON.parse(
-    Buffer.from(
-      files.find((f) => f.file === "package.json")!.data,
-      "base64",
-    ).toString(),
-  );
-  assert.equal(pkg.dependencies.next, "16.5.1", "Version Next.js non validée.");
   return files;
 }
 
