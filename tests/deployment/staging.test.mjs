@@ -29,6 +29,7 @@ async function fixture(t) {
     "next.config.ts",
     "vercel.json",
     "package-lock.json",
+    "package.json",
     "scripts/eslint/package.json",
     "scripts/eslint/index.mjs",
   ])
@@ -63,6 +64,94 @@ async function fixture(t) {
     commit,
   };
 }
+
+test("upload only allowed Git sources of the reviewed commit, build Next.js without assigning domains", async (t) => {
+  const options = await fixture(t);
+  const files = await sourceBuildFiles(options.root, options.commit);
+  assert.deepEqual(
+    files.map((f) => f.file),
+    [
+      "app/layout.tsx",
+      "app/page.tsx",
+      "instrumentation-client.ts",
+      "next.config.ts",
+      "package-lock.json",
+      "package.json",
+      "proxy.ts",
+      "scripts/eslint/index.mjs",
+      "scripts/eslint/package.json",
+      "vercel.json",
+    ],
+  );
+  const digest = createHash("sha256")
+    .update(JSON.stringify(files))
+    .digest("hex");
+  const calls = [],
+    checkpoints = [];
+  let polls = 0,
+    waits = 0;
+  const deployment = {
+    id: "dpl_test",
+    url: "test.vercel.app",
+    projectId: options.projectId,
+    target: "production",
+    readyState: "BUILDING",
+    meta: { githubCommitSha: options.commit, sourceBuildSha256: digest },
+  };
+  const url = await stageVercel(
+    options,
+    async (url, init) => {
+      assert.equal(url.origin, "https://api.vercel.com");
+      assert.equal(url.searchParams.get("teamId"), options.teamId);
+      assert.equal(init.headers.Authorization, "Bearer " + options.token);
+      assert.equal(init.redirect, "error");
+      calls.push({ path: url.pathname, method: init.method });
+      if (url.pathname.startsWith("/v9/projects/"))
+        return Response.json({
+          id: options.projectId,
+          name: "cahier-de-corpus",
+          accountId: options.teamId,
+          link: { type: "github", repoId: Number(options.repoId) },
+        });
+      if (init.method === "POST") {
+        assert.equal(url.searchParams.has("prebuilt"), false);
+        const body = JSON.parse(init.body);
+        assert.equal(body.autoAssignCustomDomains, false);
+        assert.equal(body.projectSettings.framework, "nextjs");
+        assert.deepEqual(body.env, { CAHIER_BACKEND_URL: options.backend });
+        assert.equal(body.projectSettings.nodeVersion, "24.x");
+        assert.equal(body.target, "production");
+        assert.equal(body.project, options.projectId);
+        assert.equal(body.meta.githubCommitSha, options.commit);
+        assert.equal(body.meta.sourceBuildSha256, digest);
+        assert.equal(body.files, undefined);
+        assert.deepEqual(body.gitSource, {
+          type: "github",
+          repoId: options.repoId,
+          ref: "main",
+          sha: options.commit,
+        });
+        assert.ok(!init.body.includes(options.token));
+        return Response.json(deployment);
+      }
+      polls++;
+      return Response.json({ ...deployment, readyState: "READY" });
+    },
+    async () => {
+      waits++;
+    },
+    (id) => checkpoints.push(id),
+  );
+  assert.equal(url, "https://test.vercel.app");
+  assert.equal(polls, 1);
+  assert.equal(waits, 1);
+  assert.deepEqual(checkpoints, ["dpl_test"]);
+  assert.equal(calls.filter((c) => c.method === "POST").length, 1);
+  assert.equal(
+    calls.some((c) => /promote|alias|domain/.test(c.path)),
+    false,
+  );
+});
 
 test("reject invalid credentials and symlinks, exclude untracked secrets and untested edits", async (t) => {
   const options = await fixture(t);
