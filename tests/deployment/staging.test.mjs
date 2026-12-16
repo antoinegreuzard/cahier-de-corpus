@@ -29,14 +29,11 @@ async function fixture(t) {
     "next.config.ts",
     "vercel.json",
     "package-lock.json",
+    "package.json",
     "scripts/eslint/package.json",
     "scripts/eslint/index.mjs",
   ])
     await writeFile(join(root, file), "fixture");
-  await writeFile(
-    join(root, "package.json"),
-    JSON.stringify({ dependencies: { next: "16.5.1" } }),
-  );
   await writeFile(
     join(root, "app/.private.ts"),
     "fixture secret must never be uploaded",
