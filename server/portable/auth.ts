@@ -220,19 +220,6 @@ export function createPortableAuth(
       if (!adminOnly && timingSafeEqual(identity, reader))
         return db.transaction((tx) => issue(tx, request, now, "reader"));
     }
-    const active = (
-      await db.query<{ hits: number }>(
-        "SELECT hits FROM cahier_rate WHERE bucket=? AND expires_at>?",
-        [failedBucket, at],
-      )
-    )[0];
-    const limited = () =>
-      response(
-        { error: "Trop de tentatives. Réessayez dans une minute." },
-        429,
-        { "Retry-After": "60" },
-      );
-    if (active && Number(active.hits) >= failedLimit) return limited();
     if (!adminOnly && isReaderKey(value)) {
       const session = await db.transaction(async (tx) => {
         const keyHash = hash(value);
@@ -250,6 +237,19 @@ export function createPortableAuth(
       });
       if (session) return session;
     }
+    const active = (
+      await db.query<{ hits: number }>(
+        "SELECT hits FROM cahier_rate WHERE bucket=? AND expires_at>?",
+        [failedBucket, at],
+      )
+    )[0];
+    const limited = () =>
+      response(
+        { error: "Trop de tentatives. Réessayez dans une minute." },
+        429,
+        { "Retry-After": "60" },
+      );
+    if (active && Number(active.hits) >= failedLimit) return limited();
     const expires = new Date(now.getTime() + 60_000).toISOString();
     const recorded = await db.transaction(async (tx) => {
       await tx.execute(startRate, [failedBucket, at]);

@@ -144,6 +144,7 @@ test("an upgraded installation accepts its former browser session and revokes bo
 
 test("portable auth refuses cross-site mutations and keeps throttling across instances", async (t) => {
   const { auth, config, db, advance } = await fixture(t);
+  const { key } = await auth.grant({ kind: "key", label: "Lecteur limité" });
   const denied = await auth.login(
     login(adminToken, { origin: "https://other.example.test" }),
     true,
@@ -167,6 +168,7 @@ test("portable auth refuses cross-site mutations and keeps throttling across ins
     (await reconstructed.login(login("another-invalid"), false)).status,
     429,
   );
+  assert.equal((await reconstructed.login(login(key), false)).status, 200);
   assert.equal(
     (await reconstructed.login(login(adminToken), true)).status,
     200,
