@@ -16,6 +16,8 @@ services:
       NEXT_PUBLIC_CAHIER_NAME: ${NEXT_PUBLIC_CAHIER_NAME:-}
       # Mettre true derrière un proxy HTTPS.
       SECURE_COOKIES: ${SECURE_COOKIES:-false}
+      # Le port hôte est local : le proxy HTTPS fournit la dernière adresse X-Forwarded-For.
+      CAHIER_TRUSTED_PROXY: ${CAHIER_TRUSTED_PROXY:-true}
       # LIBRARY_DIR: /inbox
     init: true
 volumes:

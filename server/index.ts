@@ -15,6 +15,7 @@ import { configuredCorpusSource } from "./corpus-sources/index.ts";
 import { nodeCorpus } from "./node-corpus.ts";
 import { hasConfiguredCorpus } from "./source-sync.ts";
 import { sqliteSessions } from "./sqlite-sessions.ts";
+import { trustedRelayClientAddress } from "../shared/relay-identity.ts";
 
 const dataDir = resolve(process.env.DATA_DIR || ".local");
 const archiveFile = archiveDatabasePath(dataDir);
@@ -96,6 +97,7 @@ if (portableRuntime && source) {
     ? await nodeCorpus(store, source, dataDir)
     : undefined;
   const accountLogin = accountLoginConfig(process.env);
+  const relaySecret = process.env.CAHIER_RELAY_SECRET;
   const app = createApp({
     store,
     token,
@@ -113,6 +115,14 @@ if (portableRuntime && source) {
           store.db,
           JSON.stringify([token, viewerToken, accountLogin]),
         )
+      : undefined,
+    clientAddress: relaySecret
+      ? (request) =>
+          trustedRelayClientAddress(
+            request.headers,
+            request.socket.remoteAddress,
+            relaySecret,
+          )
       : undefined,
   });
   const errorHandler: ErrorRequestHandler = (error, req, res, next) => {

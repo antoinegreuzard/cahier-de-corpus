@@ -4,7 +4,7 @@ Le nom affiché est « Cahier de corpus » par défaut. Pour le personnaliser, r
 
 ## Docker et backend Node
 
-`docker compose up -d --build` démarre Next.js et le backend Node pour les notes et documents locaux, sur `127.0.0.1:3000`. Le volume `cahier-data` contient SQLite et les clés locales. Conserver ce volume lors des mises à jour et tester la restauration de ses sauvegardes séparément. Derrière un proxy HTTPS, définir l’origine publique de l’instance et lancer Compose avec `SECURE_COOKIES=true`. Pour tester une seconde instance sur la même machine, lui attribuer un projet Compose, un `CAHIER_HOST_PORT` et une `PUBLIC_APP_ORIGIN` distincts.
+`docker compose up -d --build` démarre Next.js et le backend Node pour les notes et documents locaux, sur `127.0.0.1:3000`. Le volume `cahier-data` contient SQLite et les clés locales. Conserver ce volume lors des mises à jour et tester la restauration de ses sauvegardes séparément. Derrière un proxy HTTPS, définir l’origine publique de l’instance et lancer Compose avec `SECURE_COOKIES=true`. Le proxy doit remplacer ou compléter `X-Forwarded-For` avec l’adresse du client ; le relais n’en retient que la dernière adresse et Compose active `CAHIER_TRUSTED_PROXY` parce que le port hôte reste local. Hors Compose, activer cette option uniquement si le port Node est inaccessible autrement que par ce proxy. Pour tester une seconde instance sur la même machine, lui attribuer un projet Compose, un `CAHIER_HOST_PORT` et une `PUBLIC_APP_ORIGIN` distincts.
 
 ## Corpus complet sur Node et SQLite
 
