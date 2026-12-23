@@ -1,11 +1,99 @@
 import yauzl from "yauzl";
-import { readdir, readFile, lstat, realpath } from "node:fs/promises";
-import { resolve, relative, sep } from "node:path";
+import { constants, type BigIntStats } from "node:fs";
+import { open, readdir, realpath, type FileHandle } from "node:fs/promises";
+import { isAbsolute, relative, resolve, sep } from "node:path";
 import { crc32 } from "node:zlib";
 import { FILE_IMPORT_ORIGIN } from "../shared/branding.ts";
 import { MAX_FILE_SIZE } from "./archive.ts";
 
 const allowed = /\.(md|markdown|txt|csv|json|pdf|html?|png|jpe?g|webp|svg)$/i;
+const readChunkSize = 64 * 1024;
+const symbolicLinkError = "Les liens symboliques ne sont pas importés.";
+
+function isWithin(root: string, file: string) {
+  const child = relative(root, file);
+  return child !== ".." && !child.startsWith(".." + sep) && !isAbsolute(child);
+}
+
+function sameFile(left: BigIntStats, right: BigIntStats) {
+  return left.dev === right.dev && left.ino === right.ino;
+}
+
+function descriptorPath(handle: FileHandle) {
+  return `/proc/self/fd/${handle.fd}`;
+}
+
+async function openWithoutLinks(path: string, flags: number) {
+  try {
+    return await open(path, flags | constants.O_NOFOLLOW);
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === "ELOOP")
+      throw new Error(symbolicLinkError);
+    throw error;
+  }
+}
+
+async function readOpenedFile(handle: FileHandle) {
+  const chunks: Buffer[] = [];
+  let size = 0;
+  while (true) {
+    const chunk = Buffer.allocUnsafe(
+      Math.min(readChunkSize, MAX_FILE_SIZE + 1 - size),
+    );
+    const { bytesRead } = await handle.read(chunk);
+    if (!bytesRead) return Buffer.concat(chunks, size);
+    size += bytesRead;
+    if (size > MAX_FILE_SIZE)
+      throw new Error("Un document dépasse 10 Mo.");
+    chunks.push(chunk.subarray(0, bytesRead));
+  }
+}
+
+async function readRegularFile(root: string, path: string, sourcePath: string) {
+  const handle = await openWithoutLinks(
+    sourcePath,
+    constants.O_RDONLY | constants.O_NONBLOCK,
+  );
+  try {
+    const before = await handle.stat({ bigint: true });
+    if (!before.isFile()) throw new Error(symbolicLinkError);
+    const resolved = await realpath(path);
+    if (
+      resolved !== path ||
+      !isWithin(root, resolved) ||
+      (process.platform === "linux" &&
+        (await realpath(descriptorPath(handle))) !== path)
+    )
+      throw new Error(symbolicLinkError);
+    const bytes = await readOpenedFile(handle);
+    const after = await handle.stat({ bigint: true });
+    if (!after.isFile() || !sameFile(before, after))
+      throw new Error("Le document a changé pendant son import.");
+    return bytes;
+  } finally {
+    await handle.close();
+  }
+}
+
+async function openDirectory(path: string, sourcePath: string) {
+  const handle = await openWithoutLinks(
+    sourcePath,
+    constants.O_RDONLY | constants.O_DIRECTORY | constants.O_NONBLOCK,
+  );
+  try {
+    const stats = await handle.stat();
+    if (
+      !stats.isDirectory() ||
+      (await realpath(descriptorPath(handle))) !== path
+    )
+      throw new Error(symbolicLinkError);
+    return handle;
+  } catch (error) {
+    await handle.close();
+    throw error;
+  }
+}
+
 export function fileRecord(
   filename: string,
   bytes: Buffer,
@@ -36,32 +124,48 @@ export async function readDirectory(directory: string) {
   const root = await realpath(directory);
   const records: ReturnType<typeof fileRecord>[] = [];
   let total = 0;
-  async function visit(path: string) {
-    for (const entry of await readdir(path, { withFileTypes: true })) {
+  async function visit(path: string, directoryHandle?: FileHandle) {
+    const sourcePath = directoryHandle ? descriptorPath(directoryHandle) : path;
+    if (
+      !isWithin(root, path) ||
+      (!directoryHandle && (await realpath(path)) !== path)
+    )
+      throw new Error(symbolicLinkError);
+    for (const entry of await readdir(sourcePath, { withFileTypes: true })) {
       if (entry.name.startsWith(".") || entry.name === "node_modules") continue;
       const full = resolve(path, entry.name);
+      const sourceFull = resolve(sourcePath, entry.name);
       if (entry.isSymbolicLink())
-        throw new Error("Les liens symboliques ne sont pas importés.");
+        throw new Error(symbolicLinkError);
       if (entry.isDirectory()) {
-        await visit(full);
+        if (directoryHandle) {
+          const child = await openDirectory(full, sourceFull);
+          try {
+            await visit(full, child);
+          } finally {
+            await child.close();
+          }
+        } else await visit(full);
         continue;
       }
       if (!entry.isFile() || !allowed.test(entry.name)) continue;
-      const info = await lstat(full);
-      if (info.size > MAX_FILE_SIZE)
-        throw new Error("Un document dépasse 10 Mo.");
-      total += info.size;
+      const bytes = await readRegularFile(root, full, sourceFull);
+      total += bytes.length;
       if (total > 100 * 1024 * 1024 || records.length >= 1000)
         throw new Error("Le dossier dépasse 100 Mo ou 1 000 fichiers.");
       records.push(
-        fileRecord(
-          relative(root, full).split(sep).join("/"),
-          await readFile(full),
-        ),
+        fileRecord(relative(root, full).split(sep).join("/"), bytes),
       );
     }
   }
-  await visit(root);
+  if (process.platform === "linux") {
+    const rootHandle = await openDirectory(root, root);
+    try {
+      await visit(root, rootHandle);
+    } finally {
+      await rootHandle.close();
+    }
+  } else await visit(root);
   return records;
 }
 
