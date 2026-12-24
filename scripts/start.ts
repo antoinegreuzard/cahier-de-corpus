@@ -1,5 +1,7 @@
 import { spawn } from "node:child_process";
+import { randomBytes } from "node:crypto";
 import { configuredBackendOrigin } from "../shared/backend.ts";
+import { availableLoopbackPort, createLocalRelay } from "./local-relay.ts";
 const production = process.argv.includes("--production");
 const corpus = process.argv.includes("--corpus");
 if (corpus && production)
@@ -17,6 +19,9 @@ const origin =
   process.env.PUBLIC_APP_ORIGIN ||
   `http://127.0.0.1:${port}`;
 const externalBackend = process.env.CAHIER_BACKEND_URL;
+const relaySecret = externalBackend
+  ? undefined
+  : randomBytes(32).toString("hex");
 const backend =
   settings?.backend ??
   configuredBackendOrigin({
@@ -25,6 +30,7 @@ const backend =
     CAHIER_LOCAL_BACKEND: "true",
   });
 let relay: import("node:http").Server | undefined;
+let frontendRelay: import("node:http").Server | undefined;
 let localCloud:
   ReturnType<NonNullable<typeof local>["createLocalCorpus"]> | undefined;
 const children: ReturnType<typeof spawn>[] = [];
@@ -33,6 +39,7 @@ async function stop(code = 0) {
   if (stopping) return;
   stopping = true;
   relay?.close();
+  frontendRelay?.close();
   for (const child of children) child.kill("SIGTERM");
   await Promise.allSettled([
     ...(localCloud ? [localCloud.mf.dispose()] : []),
@@ -57,6 +64,23 @@ function run(args: string[], env: NodeJS.ProcessEnv, service = true) {
 }
 for (const signal of ["SIGTERM", "SIGINT"])
   process.on(signal, () => void stop());
+
+async function waitForOk(url: string, attempts: number) {
+  for (let attempt = 0; attempt < attempts && !stopping; attempt++) {
+    try {
+      const response = await fetch(url, {
+        redirect: "error",
+        signal: AbortSignal.timeout(1000),
+      });
+      await response.body?.cancel();
+      if (response.ok) return !stopping;
+    } catch {
+      /* starting */
+    }
+    if (!stopping) await new Promise((resolve) => setTimeout(resolve, 200));
+  }
+  return false;
+}
 
 async function main() {
   if (!corpus && process.env.E2E_DATA_DIR) {
@@ -97,23 +121,9 @@ async function main() {
       PORT: String(relay ? apiPort + 1 : apiPort),
       HOST: "127.0.0.1",
       PUBLIC_APP_ORIGIN: origin,
+      ...(relaySecret ? { CAHIER_RELAY_SECRET: relaySecret } : {}),
     });
-  let ready = false;
-  for (let i = 0; i < 100; i++) {
-    try {
-      ready = (
-        await fetch(`${backend}/api/health`, {
-          redirect: "error",
-          signal: AbortSignal.timeout(1000),
-        })
-      ).ok;
-    } catch {
-      /* starting */
-    }
-    if (ready || stopping) break;
-    await new Promise((resolve) => setTimeout(resolve, 200));
-  }
-  if (!ready) return stop(1);
+  if (!(await waitForOk(`${backend}/api/health`, 100))) return stop(1);
   else {
     const env = Object.fromEntries(
       Object.entries(
@@ -125,14 +135,16 @@ async function main() {
           ),
       ),
     );
+    const publicHost = corpus ? "127.0.0.1" : process.env.HOST || "127.0.0.1";
+    const frontendPort = relaySecret ? await availableLoopbackPort() : port;
     run(
       [
         "node_modules/next/dist/bin/next",
         production ? "start" : "dev",
         "--hostname",
-        corpus ? "127.0.0.1" : process.env.HOST || "127.0.0.1",
+        relaySecret ? "127.0.0.1" : publicHost,
         "--port",
-        String(port),
+        String(frontendPort),
         ...(!production ? ["--webpack"] : []),
       ],
       {
@@ -147,23 +159,23 @@ async function main() {
         NEXT_TELEMETRY_DISABLED: "1",
       },
     );
+    if (relaySecret) {
+      const frontend = `http://127.0.0.1:${frontendPort}`;
+      // The public API health route bypasses Next, so probe Next before listening.
+      if (!(await waitForOk(`${frontend}/favicon.svg`, 120))) return stop(1);
+      frontendRelay = createLocalRelay({
+        frontend,
+        backend,
+        secret: relaySecret,
+        trustedProxy: process.env.CAHIER_TRUSTED_PROXY === "true",
+      });
+      await new Promise<void>((resolve, reject) => {
+        frontendRelay!.once("error", reject);
+        frontendRelay!.listen(port, publicHost, resolve);
+      });
+    }
     if (settings) {
-      let frontendReady = false;
-      for (let i = 0; i < 120 && !stopping; i++) {
-        try {
-          frontendReady = (
-            await fetch(origin, {
-              redirect: "error",
-              signal: AbortSignal.timeout(1000),
-            })
-          ).ok;
-        } catch {
-          /* starting */
-        }
-        if (frontendReady) break;
-        await new Promise((resolve) => setTimeout(resolve, 200));
-      }
-      if (!frontendReady) return stop(1);
+      if (!(await waitForOk(origin, 120))) return stop(1);
       console.log(`Corpus de développement prêt : ${origin}/corpus`);
       console.log(
         `Accès locaux dans ${settings.keysPath} (champs reader et admin). Arrêt : Ctrl+C.`,

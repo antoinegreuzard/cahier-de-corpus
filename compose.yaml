@@ -16,6 +16,8 @@ services:
       NEXT_PUBLIC_CAHIER_NAME: ${NEXT_PUBLIC_CAHIER_NAME:-}
       # Mettre true derrière un proxy HTTPS.
       SECURE_COOKIES: ${SECURE_COOKIES:-false}
+      # Activer uniquement si le proxy HTTPS est le seul accès au relais.
+      CAHIER_TRUSTED_PROXY: ${CAHIER_TRUSTED_PROXY:-false}
       # LIBRARY_DIR: /inbox
     init: true
 volumes:

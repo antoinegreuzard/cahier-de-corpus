@@ -7,6 +7,10 @@ import { createApp } from "../../server/app.ts";
 import { durableSessions } from "../../worker/storage.ts";
 import { execFileSync } from "node:child_process";
 import { zipEntries } from "../helpers/library-bundle.mjs";
+import {
+  relayIdentity,
+  trustedRelayClientAddress,
+} from "../../shared/relay-identity.ts";
 
 async function fixture(t, options = {}) {
   const store = openStore();
@@ -212,6 +216,42 @@ test("session and admin request limits precede storage and parsing without block
 
   now += 60_000;
   assert.equal((await sessionProbe()).status, 200);
+});
+
+test("signed relay identities isolate session and cookie-admin request quotas", async (t) => {
+  const secret = randomBytes(32).toString("hex");
+  const { request, post, token } = await fixture(t, {
+    clientAddress: (req) =>
+      trustedRelayClientAddress(req.headers, req.socket.remoteAddress, secret),
+  });
+  const json = { "content-type": "application/json" };
+  const first = { ...json, ...relayIdentity("192.0.2.1", secret) };
+  const second = { ...json, ...relayIdentity("192.0.2.2", secret) };
+
+  for (let i = 0; i < 120; i++)
+    assert.equal((await post("/api/session", { token }, first)).status, 200);
+  assert.equal((await post("/api/session", { token }, first)).status, 429);
+  const login = await post("/api/session", { token }, second);
+  assert.equal(login.status, 200);
+  const cookie = login.headers.getSetCookie()[0].split(";")[0];
+
+  for (let i = 0; i < 120; i++)
+    assert.equal(
+      (await request("/api/admin/status", { headers: first })).status,
+      401,
+    );
+  assert.equal(
+    (await request("/api/admin/status", { headers: first })).status,
+    429,
+  );
+  assert.equal(
+    (
+      await request("/api/admin/status", {
+        headers: { ...second, cookie },
+      })
+    ).status,
+    200,
+  );
 });
 
 test("admin key index work has its own request budget before parsing", async (t) => {

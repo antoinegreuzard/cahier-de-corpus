@@ -5,6 +5,7 @@ import {
   validBotIdSecret,
   type LoginPath,
 } from "../shared/botid-proof.ts";
+import { forwardRelayIdentity } from "../shared/relay-identity.ts";
 
 type Verdict = { isBot: boolean; isHuman: boolean };
 type Settings = {
@@ -92,12 +93,14 @@ export async function keyLogin(
         ? settings.backend()
         : backendOrigin(settings.backend, settings.local, settings.environment);
     // Never forward caller-supplied proof, forwarding headers, or BotID/OIDC credentials.
+    // The opaque local-relay pair is copied; the backend authenticates its signature.
     const headers = new Headers({
       "content-type": "application/json",
       origin,
     });
     const cookie = request.headers.get("cookie");
     if (cookie) headers.set("cookie", cookie);
+    forwardRelayIdentity(request.headers, headers);
     if (settings.enabled)
       headers.set(
         BOTID_PROOF_HEADER,

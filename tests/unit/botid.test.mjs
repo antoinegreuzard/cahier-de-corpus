@@ -7,6 +7,11 @@ import {
   BOTID_PROOF_HEADER,
 } from "../../shared/botid-proof.ts";
 import { keyLogin } from "../../lib/key-login.ts";
+import {
+  RELAY_CLIENT_ADDRESS_HEADER,
+  RELAY_CLIENT_SIGNATURE_HEADER,
+  relayIdentity,
+} from "../../shared/relay-identity.ts";
 
 const secret = randomBytes(32).toString("hex");
 const now = 1793460000000;
@@ -69,12 +74,14 @@ test("an installation can validate a short-lived proof from its previous relay",
 
 test("BotID relay signs only a verified submission and preserves session cookies without leaking proof", async () => {
   let checks = 0;
+  const identity = relayIdentity("192.0.2.15", secret);
   const response = await keyLogin(
     request(undefined, {
       cookie: "cahier_session=previous",
       [BOTID_PROOF_HEADER]: "forged",
       authorization: "Bearer do-not-forward",
       "x-forwarded-for": "forged",
+      ...identity,
     }),
     path,
     settings,
@@ -89,6 +96,11 @@ test("BotID relay signs only a verified submission and preserves session cookies
       assert.equal(init.headers.get("cookie"), "cahier_session=previous");
       assert.equal(init.headers.has("authorization"), false);
       assert.equal(init.headers.has("x-forwarded-for"), false);
+      assert.equal(init.headers.get(RELAY_CLIENT_ADDRESS_HEADER), "192.0.2.15");
+      assert.equal(
+        init.headers.get(RELAY_CLIENT_SIGNATURE_HEADER),
+        identity[RELAY_CLIENT_SIGNATURE_HEADER],
+      );
       assert.deepEqual(JSON.parse(init.body), { token });
       assert.equal(
         verifyBotIdProof(
