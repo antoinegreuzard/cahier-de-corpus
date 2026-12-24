@@ -221,21 +221,24 @@ export function createPortableAuth(
         return db.transaction((tx) => issue(tx, request, now, "reader"));
     }
     if (!adminOnly && isReaderKey(value)) {
-      const session = await db.transaction(async (tx) => {
-        const keyHash = hash(value);
-        await tx.execute(
-          "UPDATE cahier_grants SET last_used_at=? WHERE key_hash=? AND revoked_at IS NULL",
-          [at, keyHash],
-        );
-        const grant = (
-          await tx.query<{ id: string }>(
-            "SELECT id FROM cahier_grants WHERE key_hash=? AND revoked_at IS NULL",
-            [keyHash],
-          )
-        )[0];
-        if (grant) return issue(tx, request, now, "reader", grant.id);
-      });
-      if (session) return session;
+      const keyHash = hash(value);
+      const activeGrant =
+        "SELECT id FROM cahier_grants WHERE key_hash=? AND revoked_at IS NULL";
+      // Keep inactive keys out of a write transaction when login is throttled.
+      if ((await db.query(activeGrant, [keyHash])).length) {
+        const session = await db.transaction(async (tx) => {
+          await tx.execute(
+            "UPDATE cahier_grants SET last_used_at=? WHERE key_hash=? AND revoked_at IS NULL",
+            [at, keyHash],
+          );
+          // Recheck after locking the grant in case it was revoked after the lookup.
+          const [grant] = await tx.query<{ id: string }>(activeGrant, [
+            keyHash,
+          ]);
+          if (grant) return issue(tx, request, now, "reader", grant.id);
+        });
+        if (session) return session;
+      }
     }
     const active = (
       await db.query<{ hits: number }>(
