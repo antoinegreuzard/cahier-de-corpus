@@ -222,11 +222,7 @@ test("signed relay identities isolate session and cookie-admin request quotas", 
   const secret = randomBytes(32).toString("hex");
   const { request, post, token } = await fixture(t, {
     clientAddress: (req) =>
-      trustedRelayClientAddress(
-        req.headers,
-        req.socket.remoteAddress,
-        secret,
-      ),
+      trustedRelayClientAddress(req.headers, req.socket.remoteAddress, secret),
   });
   const json = { "content-type": "application/json" };
   const first = { ...json, ...relayIdentity("192.0.2.1", secret) };

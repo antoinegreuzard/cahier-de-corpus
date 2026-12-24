@@ -48,8 +48,7 @@ export function trustedRelayClientAddress(
   const peer = peerAddress || "unknown";
   if (!loopback(peer) || !validSecret(secret)) return peer;
   const address = singleHeader(headers, RELAY_CLIENT_ADDRESS_HEADER) || "";
-  const supplied =
-    singleHeader(headers, RELAY_CLIENT_SIGNATURE_HEADER) || "";
+  const supplied = singleHeader(headers, RELAY_CLIENT_SIGNATURE_HEADER) || "";
   if (!isIP(address) || !signaturePattern.test(supplied)) return peer;
   const expected = signature(address, secret);
   return timingSafeEqual(Buffer.from(supplied), Buffer.from(expected))

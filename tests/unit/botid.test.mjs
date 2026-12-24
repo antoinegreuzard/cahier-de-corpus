@@ -96,10 +96,7 @@ test("BotID relay signs only a verified submission and preserves session cookies
       assert.equal(init.headers.get("cookie"), "cahier_session=previous");
       assert.equal(init.headers.has("authorization"), false);
       assert.equal(init.headers.has("x-forwarded-for"), false);
-      assert.equal(
-        init.headers.get(RELAY_CLIENT_ADDRESS_HEADER),
-        "192.0.2.15",
-      );
+      assert.equal(init.headers.get(RELAY_CLIENT_ADDRESS_HEADER), "192.0.2.15");
       assert.equal(
         init.headers.get(RELAY_CLIENT_SIGNATURE_HEADER),
         identity[RELAY_CLIENT_SIGNATURE_HEADER],

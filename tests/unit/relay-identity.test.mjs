@@ -44,10 +44,7 @@ test("key relay copies only a well-formed opaque identity pair", () => {
   const identity = relayIdentity("2001:db8::10", secret);
   const destination = new Headers();
   forwardRelayIdentity(new Headers(identity), destination);
-  assert.equal(
-    destination.get(RELAY_CLIENT_ADDRESS_HEADER),
-    "2001:db8::10",
-  );
+  assert.equal(destination.get(RELAY_CLIENT_ADDRESS_HEADER), "2001:db8::10");
   assert.equal(
     destination.get(RELAY_CLIENT_SIGNATURE_HEADER),
     identity[RELAY_CLIENT_SIGNATURE_HEADER],
@@ -65,8 +62,14 @@ test("key relay copies only a well-formed opaque identity pair", () => {
 test("local relay selects a trusted client address and bypasses Next only for backend routes", () => {
   const forwarded = { "x-forwarded-for": "203.0.113.1, 192.0.2.40" };
   assert.equal(relayClientAddress(forwarded, "172.18.0.1", true), "192.0.2.40");
-  assert.equal(relayClientAddress(forwarded, "172.18.0.1", false), "172.18.0.1");
-  assert.equal(relayClientAddress(forwarded, "198.51.100.2", true), "198.51.100.2");
+  assert.equal(
+    relayClientAddress(forwarded, "172.18.0.1", false),
+    "172.18.0.1",
+  );
+  assert.equal(
+    relayClientAddress(forwarded, "198.51.100.2", true),
+    "198.51.100.2",
+  );
   assert.equal(
     relayClientAddress({ "x-forwarded-for": "forged" }, "127.0.0.1", true),
     "127.0.0.1",

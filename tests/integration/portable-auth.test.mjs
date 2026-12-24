@@ -120,6 +120,55 @@ test("portable reader keys update last use and lose access immediately when revo
   );
 });
 
+test("portable auth rejects a revoked reader key without writing when throttled", async (t) => {
+  const { auth, config, db } = await fixture(t);
+  const { key, grant } = await auth.grant({
+    kind: "key",
+    label: "Lecteur révoqué",
+  });
+  await auth.revoke(grant.id);
+  await db.execute(
+    "INSERT INTO cahier_rate(bucket,hits,expires_at) VALUES (?,?,?)",
+    ["portable-login", 60, "2026-03-16T13:01:00.000Z"],
+  );
+  const transactions = t.mock.method(db, "transaction");
+  const writes = t.mock.method(db, "execute");
+
+  const rejected = await createPortableAuth(db, config).login(
+    login(key),
+    false,
+  );
+  assert.equal(rejected.status, 429);
+  assert.equal(rejected.headers.get("retry-after"), "60");
+  assert.equal(rejected.headers.get("set-cookie"), null);
+  assert.equal(transactions.mock.callCount(), 0);
+  assert.equal(writes.mock.callCount(), 0);
+});
+
+test("portable auth rechecks a reader grant revoked after the lookup", async (t) => {
+  const { auth, config, db } = await fixture(t);
+  const { key, grant } = await auth.grant({
+    kind: "key",
+    label: "Lecteur concurrent",
+  });
+  const revokingAuth = createPortableAuth(
+    {
+      ...db,
+      async query(sql, args) {
+        const rows = await db.query(sql, args);
+        if (rows.some((row) => row.id === grant.id))
+          await auth.revoke(grant.id);
+        return rows;
+      },
+    },
+    config,
+  );
+
+  const rejected = await revokingAuth.login(login(key), false);
+  assert.equal(rejected.status, 401);
+  assert.equal(rejected.headers.get("set-cookie"), null);
+});
+
 test("an upgraded installation accepts its former browser session and revokes both cookies", async (t) => {
   const { db, config, auth } = await fixture(t);
   const current = cookieOf(await auth.login(login(readerToken), false));
@@ -144,6 +193,7 @@ test("an upgraded installation accepts its former browser session and revokes bo
 
 test("portable auth refuses cross-site mutations and keeps throttling across instances", async (t) => {
   const { auth, config, db, advance } = await fixture(t);
+  const { key } = await auth.grant({ kind: "key", label: "Lecteur limité" });
   const denied = await auth.login(
     login(adminToken, { origin: "https://other.example.test" }),
     true,
@@ -167,6 +217,10 @@ test("portable auth refuses cross-site mutations and keeps throttling across ins
     (await reconstructed.login(login("another-invalid"), false)).status,
     429,
   );
+  assert.equal((await reconstructed.login(login(key), false)).status, 200);
+  const repeated = await reconstructed.login(login(key), false);
+  assert.equal(repeated.status, 200);
+  assert.equal(await reconstructed.role(session(cookieOf(repeated))), "reader");
   assert.equal(
     (await reconstructed.login(login(adminToken), true)).status,
     200,

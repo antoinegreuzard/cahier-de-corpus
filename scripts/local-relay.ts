@@ -27,7 +27,8 @@ function withoutHopByHop(headers: IncomingHttpHeaders) {
   const excluded = new Set(hopByHop);
   const connection = headers.connection;
   if (typeof connection === "string")
-    for (const name of connection.split(",")) excluded.add(name.trim().toLowerCase());
+    for (const name of connection.split(","))
+      excluded.add(name.trim().toLowerCase());
   return Object.fromEntries(
     Object.entries(headers).filter(([name]) => !excluded.has(name)),
   );
@@ -44,7 +45,10 @@ function privatePeer(address: string) {
     /^172\.(?:1[6-9]|2[0-9]|3[01])\./.test(normalized)
   )
     return true;
-  return /^f[cd][0-9a-f]{2}:/.test(normalized) || /^fe[89ab][0-9a-f]:/.test(normalized);
+  return (
+    /^f[cd][0-9a-f]{2}:/.test(normalized) ||
+    /^fe[89ab][0-9a-f]:/.test(normalized)
+  );
 }
 
 export function relayClientAddress(
@@ -61,7 +65,11 @@ export function relayClientAddress(
 }
 
 export function localRelayTarget(path: string) {
-  const pathname = new URL(path, "http://relay.invalid").pathname;
+  if (!path.startsWith("/") || path.startsWith("//") || /[\s\\#]/.test(path))
+    return;
+  const target = URL.parse(path, "http://relay.invalid");
+  if (!target) return;
+  const { pathname } = target;
   return pathname === "/api" ||
     pathname.startsWith("/api/") ||
     pathname === "/feed.xml"
@@ -103,10 +111,17 @@ export function createLocalRelay({
   };
   for (const target of Object.values(targets))
     if (target.protocol !== "http:" || target.pathname !== "/")
-      throw new Error("Le relais local requiert des origines HTTP sans chemin.");
+      throw new Error(
+        "Le relais local requiert des origines HTTP sans chemin.",
+      );
 
   const server = createServer((request, response) => {
-    const kind = localRelayTarget(request.url || "/");
+    const path = request.url || "";
+    const kind = localRelayTarget(path);
+    if (!kind) {
+      response.writeHead(400, { connection: "close" }).end();
+      return;
+    }
     const target = targets[kind];
     const address = relayClientAddress(
       request.headers,
@@ -119,7 +134,7 @@ export function createLocalRelay({
         target,
         {
           method: request.method,
-          path: request.url,
+          path,
           headers: requestHeaders(
             request.headers,
             address,
@@ -129,6 +144,10 @@ export function createLocalRelay({
           ),
         },
         (result) => {
+          if (response.destroyed) {
+            result.destroy();
+            return;
+          }
           response.writeHead(
             result.statusCode || 502,
             withoutHopByHop(result.headers),
@@ -142,15 +161,27 @@ export function createLocalRelay({
       return;
     }
     upstream.on("error", () => {
+      if (response.destroyed) return;
       if (response.headersSent) response.destroy();
       else response.writeHead(502).end("Relais local indisponible.");
     });
-    request.on("aborted", () => upstream.destroy());
+    request.once("aborted", () => upstream.destroy());
+    response.once("close", () => {
+      if (!response.writableFinished) upstream.destroy();
+    });
     request.pipe(upstream);
   });
 
   server.on("upgrade", (request, socket, head) => {
-    const kind = localRelayTarget(request.url || "/");
+    const path = request.url || "";
+    const kind = localRelayTarget(path);
+    if (!kind) {
+      socket.once("error", () => socket.destroy());
+      socket.end(
+        "HTTP/1.1 400 Bad Request\r\nConnection: close\r\nContent-Length: 0\r\n\r\n",
+      );
+      return;
+    }
     const target = targets[kind];
     const address = relayClientAddress(
       request.headers,
@@ -173,9 +204,7 @@ export function createLocalRelay({
     headers.connection = "Upgrade";
     headers.upgrade = request.headers.upgrade;
     const upstream = connect(Number(target.port || 80), target.hostname, () => {
-      const lines = [
-        `${request.method} ${request.url || "/"} HTTP/${request.httpVersion}`,
-      ];
+      const lines = [`${request.method} ${path} HTTP/${request.httpVersion}`];
       for (const [name, value] of Object.entries(headers)) {
         if (value === undefined) continue;
         for (const item of Array.isArray(value) ? value : [value])
