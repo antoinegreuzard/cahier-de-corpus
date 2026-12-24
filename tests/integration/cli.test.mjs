@@ -14,12 +14,25 @@ import { execFileSync } from "node:child_process";
 import { parseEnv, stripVTControlCharacters } from "node:util";
 import { openStore } from "../../server/store.ts";
 
-test("CLI imports a source directory and historical manifest, publishes once and retains versions", async (t) => {
+test("CLI imports documents and a historical manifest, publishes once and retains versions", async (t) => {
   const root = await mkdtemp(join(tmpdir(), "cahier-cli-"));
   t.after(() => rm(root, { recursive: true, force: true }));
-  const inbox = join(root, "inbox");
-  await mkdir(inbox);
-  await writeFile(join(inbox, "suivi.md"), "# Suivi\nPremière observation.");
+  const inbox = join(
+    root,
+    process.platform === "linux" ? "inbox" : "inbox.zip",
+  );
+  const content = "# Suivi\nPremière observation.";
+  if (process.platform === "linux") {
+    await mkdir(inbox);
+    await writeFile(join(inbox, "suivi.md"), content);
+  } else {
+    execFileSync("python3", [
+      "-c",
+      'import sys, zipfile; z = zipfile.ZipFile(sys.argv[1], "w"); z.writestr("suivi.md", sys.argv[2]); z.close()',
+      inbox,
+      content,
+    ]);
+  }
   const env = { ...process.env, DATA_DIR: join(root, "data") };
   const run = (script, ...args) =>
     execFileSync(process.execPath, [resolve("scripts", script), ...args], {

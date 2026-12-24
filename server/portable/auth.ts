@@ -220,6 +220,26 @@ export function createPortableAuth(
       if (!adminOnly && timingSafeEqual(identity, reader))
         return db.transaction((tx) => issue(tx, request, now, "reader"));
     }
+    if (!adminOnly && isReaderKey(value)) {
+      const keyHash = hash(value);
+      const activeGrant =
+        "SELECT id FROM cahier_grants WHERE key_hash=? AND revoked_at IS NULL";
+      // Keep inactive keys out of a write transaction when login is throttled.
+      if ((await db.query(activeGrant, [keyHash])).length) {
+        const session = await db.transaction(async (tx) => {
+          await tx.execute(
+            "UPDATE cahier_grants SET last_used_at=? WHERE key_hash=? AND revoked_at IS NULL",
+            [at, keyHash],
+          );
+          // Recheck after locking the grant in case it was revoked after the lookup.
+          const [grant] = await tx.query<{ id: string }>(activeGrant, [
+            keyHash,
+          ]);
+          if (grant) return issue(tx, request, now, "reader", grant.id);
+        });
+        if (session) return session;
+      }
+    }
     const active = (
       await db.query<{ hits: number }>(
         "SELECT hits FROM cahier_rate WHERE bucket=? AND expires_at>?",
@@ -233,23 +253,6 @@ export function createPortableAuth(
         { "Retry-After": "60" },
       );
     if (active && Number(active.hits) >= failedLimit) return limited();
-    if (!adminOnly && isReaderKey(value)) {
-      const session = await db.transaction(async (tx) => {
-        const keyHash = hash(value);
-        await tx.execute(
-          "UPDATE cahier_grants SET last_used_at=? WHERE key_hash=? AND revoked_at IS NULL",
-          [at, keyHash],
-        );
-        const grant = (
-          await tx.query<{ id: string }>(
-            "SELECT id FROM cahier_grants WHERE key_hash=? AND revoked_at IS NULL",
-            [keyHash],
-          )
-        )[0];
-        if (grant) return issue(tx, request, now, "reader", grant.id);
-      });
-      if (session) return session;
-    }
     const expires = new Date(now.getTime() + 60_000).toISOString();
     const recorded = await db.transaction(async (tx) => {
       await tx.execute(startRate, [failedBucket, at]);
