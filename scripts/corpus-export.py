@@ -8,6 +8,7 @@ import json
 import os
 from pathlib import Path
 import re
+import shutil
 import stat
 import tempfile
 import zipfile
@@ -51,7 +52,7 @@ def normalize(path, folder_id, expected_folder_path=None):
 
 def open_regular_beneath(base_fd, relative):
     directory_flags = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
-    file_flags = os.O_RDONLY | os.O_NOFOLLOW
+    file_flags = os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK
     if hasattr(os, "O_CLOEXEC"):
         directory_flags |= os.O_CLOEXEC
         file_flags |= os.O_CLOEXEC
@@ -92,46 +93,44 @@ def copy_and_hash(source, destination, expected_size):
 
 
 def write_pack(output, index, group, base_fd):
-    temporary = None
-    try:
-        with tempfile.NamedTemporaryFile(prefix=".corpus-pack-", suffix=".zip", dir=output, delete=False) as stream:
-            temporary = Path(stream.name)
-            manifest = []
-            with zipfile.ZipFile(stream, "w", zipfile.ZIP_DEFLATED) as archive:
-                for f in group:
-                    source, metadata = open_regular_beneath(base_fd, f["path"])
-                    with source:
-                        require(metadata.st_size == f["bytes"], "FILE_SIZE_MISMATCH")
-                        with archive.open("files/" + f["libraryId"], "w") as destination:
-                            digest = copy_and_hash(source, destination, f["bytes"])
-                    manifest.append(dict(libraryId=f["libraryId"], metadataAfter=f, sha256=digest))
-                archive.writestr("manifest.json", json.dumps(dict(files=manifest)))
-        require(temporary.stat().st_size <= 8 * 1024 * 1024, "CORPUS_PACK_TOO_LARGE")
-        target = output / f"pack-{index:04d}.zip"
-        os.replace(temporary, target)
-        temporary = None
-        return dict(path=str(target.resolve()), files=len(group), sha256=hashlib.sha256(target.read_bytes()).hexdigest())
-    finally:
-        if temporary is not None:
-            temporary.unlink(missing_ok=True)
-
-
-def stage_single(output, index, f, base_fd):
-    temporary = None
-    target = output / f"{index:04d}"
-    try:
-        with tempfile.NamedTemporaryFile(prefix=".single-", dir=output, delete=False) as destination:
-            temporary = Path(destination.name)
+    target = output / f"pack-{index:04d}.zip"
+    manifest = []
+    with zipfile.ZipFile(target, "w", zipfile.ZIP_DEFLATED) as archive:
+        for f in group:
             source, metadata = open_regular_beneath(base_fd, f["path"])
             with source:
                 require(metadata.st_size == f["bytes"], "FILE_SIZE_MISMATCH")
-                digest = copy_and_hash(source, destination, f["bytes"])
-        os.replace(temporary, target)
-        temporary = None
-        return dict(libraryId=f["libraryId"], metadataAfter=f, sha256=digest, localPath=str(target.resolve()))
-    finally:
+                with archive.open("files/" + f["libraryId"], "w") as destination:
+                    digest = copy_and_hash(source, destination, f["bytes"])
+            manifest.append(dict(libraryId=f["libraryId"], metadataAfter=f, sha256=digest))
+        archive.writestr("manifest.json", json.dumps(dict(files=manifest)))
+    require(target.stat().st_size <= 8 * 1024 * 1024, "CORPUS_PACK_TOO_LARGE")
+    return dict(path=str(target), files=len(group), sha256=hashlib.sha256(target.read_bytes()).hexdigest())
+
+
+def stage_single(output, index, f, base_fd):
+    target = output / f"{index:04d}"
+    source, metadata = open_regular_beneath(base_fd, f["path"])
+    with source:
+        require(metadata.st_size == f["bytes"], "FILE_SIZE_MISMATCH")
+        with target.open("wb") as destination:
+            digest = copy_and_hash(source, destination, f["bytes"])
+    return dict(libraryId=f["libraryId"], metadataAfter=f, sha256=digest, localPath=str(target))
+
+
+def save_json(path, value):
+    temporary = None
+    try:
+        with tempfile.NamedTemporaryFile(mode="w", encoding="utf-8", prefix=f".{path.name}-",
+                                         dir=path.parent, delete=False) as stream:
+            temporary = Path(stream.name)
+            json.dump(value, stream, ensure_ascii=False, indent=2)
+            stream.write("\n")
+        os.replace(temporary, path)
+    except BaseException:
         if temporary is not None:
             temporary.unlink(missing_ok=True)
+        raise
 
 
 def main():
@@ -147,11 +146,10 @@ def main():
         parser.error("CAHIER_CORPUS_FOLDER_ID doit contenir l'identifiant du dossier Library.")
     folder_path = os.environ.get("CAHIER_CORPUS_FOLDER_PATH", "").strip()
     before = normalize(args.inventory, folder_id, folder_path)
-    output = Path(args.output).resolve(); output.mkdir(parents=True, exist_ok=True)
-    def save(name, value):
-        (output / name).write_text(json.dumps(value, ensure_ascii=False, indent=2) + "\n")
-    save("manifest.json", before)
+    output = Path(args.output).resolve()
     if not args.files:
+        output.mkdir(parents=True, exist_ok=True)
+        save_json(output / "manifest.json", before)
         print(json.dumps(dict(files=len(before["files"]), bytes=sum(f["bytes"] for f in before["files"]))))
         return
     require(args.after, "A fresh after-inventory is required")
@@ -177,15 +175,24 @@ def main():
     base_flags = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
     if hasattr(os, "O_CLOEXEC"):
         base_flags |= os.O_CLOEXEC
-    base_fd = os.open(base, base_flags)
+    output.mkdir(parents=True, exist_ok=True)
+    # Keep completed generations available to consumers of earlier transfers.
+    generation = Path(tempfile.mkdtemp(prefix="transfer-", dir=output))
     try:
-        packs = [write_pack(output, index, group, base_fd) for index, group in enumerate(groups)]
-        if singles:
-            single_output = Path(tempfile.mkdtemp(prefix="single-files-", dir=output))
-            singles = [stage_single(single_output, index, f, base_fd) for index, f in enumerate(singles)]
-    finally:
-        os.close(base_fd)
-    save("transfer.json", dict(packs=packs, singleFiles=singles, sourceFiles=len(selected)))
+        base_fd = os.open(base, base_flags)
+        try:
+            packs = [write_pack(generation, index, group, base_fd) for index, group in enumerate(groups)]
+            if singles:
+                single_output = generation / "single-files"
+                single_output.mkdir()
+                singles = [stage_single(single_output, index, f, base_fd) for index, f in enumerate(singles)]
+        finally:
+            os.close(base_fd)
+        save_json(output / "manifest.json", before)
+        save_json(output / "transfer.json", dict(packs=packs, singleFiles=singles, sourceFiles=len(selected)))
+    except Exception:
+        shutil.rmtree(generation)
+        raise
     print(json.dumps(dict(packs=len(packs), singleFiles=len(singles), files=len(selected))))
 
 
