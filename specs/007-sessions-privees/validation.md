@@ -14,6 +14,8 @@ vérifier plusieurs aspects ; sa présence ne certifie pas tous les détails UI.
 | FR-006 / AC-006     | US2 / T004       | [tests/browser/ssr.spec.mjs](../../tests/browser/ssr.spec.mjs)<br>[tests/integration/reader-access.test.mjs](../../tests/integration/reader-access.test.mjs)                                                                                       |
 | FR-007 / AC-007     | US3 / T005       | [tests/integration/security.test.mjs](../../tests/integration/security.test.mjs)<br>[tests/integration/reader-access.test.mjs](../../tests/integration/reader-access.test.mjs)<br>[tests/cloud/worker.test.mjs](../../tests/cloud/worker.test.mjs) |
 | FR-008 / AC-008     | US3 / T005       | [tests/integration/security.test.mjs](../../tests/integration/security.test.mjs)<br>[tests/cloud/security-availability.test.mjs](../../tests/cloud/security-availability.test.mjs)                                                                 |
+| FR-009 / AC-009     | US3 / T009       | [tests/browser/outage.spec.mjs](../../tests/browser/outage.spec.mjs)                                                                                                                                                                               |
+| FR-010 / AC-010     | US2 / T010       | [tests/browser/outage.spec.mjs](../../tests/browser/outage.spec.mjs)                                                                                                                                                                               |
 
 ## Portée des preuves
 

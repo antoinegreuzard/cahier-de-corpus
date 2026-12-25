@@ -1,3 +1,4 @@
+import { comparePaths } from "../shared/collation.ts";
 import type { Store } from "./archive.ts";
 import type { PublicationItem, PublicationSummary } from "../shared/types.ts";
 import { corpusUrl, isRootArchive } from "../shared/corpus.ts";
@@ -81,7 +82,7 @@ export function publicationCatalog(
     changes.sort(
       (a, b) =>
         Number(a.path.includes("/")) - Number(b.path.includes("/")) ||
-        a.path.localeCompare(b.path, "fr", { numeric: true }),
+        comparePaths(a.path, b.path),
     );
     return (cached = { id, previous, files: current.length, changes });
   }

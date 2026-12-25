@@ -2,7 +2,13 @@ import type { Access } from "./types.ts";
 import { corpusSeed } from "./page-paths.ts";
 import { documentSearchPath } from "./search.ts";
 
-export type DataState<T> = { loading: boolean; data: T | null; error: string };
+export type DataState<T> = {
+  loading: boolean;
+  data: T | null;
+  error: string;
+  /** The last refresh failed; data is the previous successful response. */
+  stale?: boolean;
+};
 export type Seeds = Record<string, DataState<unknown>>;
 export type PageData = { access: Access; seeds: Seeds };
 export const pageViews = [

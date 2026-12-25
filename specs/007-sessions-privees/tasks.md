@@ -45,3 +45,8 @@ tâche documentaire terminée et ne sont pas une autorisation de déploiement.
 
 - [x] T007 [US1] Vérifier les huit heures non glissantes et l’invalidation du cookie précédent lors de la reconnexion, pour les lecteurs et administrateurs. Ajouter les assertions de FR-001 dans `tests/api.test.mjs`.
 - [x] T008 Exécuter `npm run verify` avec ces assertions et consigner les résultats dans `specs/validation.md`. Dépend de T007.
+
+## Pannes passagères
+
+- [x] T009 [US3] Signaler une déconnexion non confirmée (FR-009) et tester la reprise dans `tests/browser/outage.spec.mjs`.
+- [x] T010 [US2] Conserver les données affichées pendant une panne passagère (FR-010) et tester le refus d’accès et l’absence dans `tests/browser/outage.spec.mjs`.

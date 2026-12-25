@@ -1,3 +1,4 @@
+import { comparePaths } from "../shared/collation.ts";
 import type { Store } from "./archive.ts";
 import type { CorpusAccess } from "./corpus-blobs.ts";
 import { blobKey } from "./corpus-blobs.ts";
@@ -152,7 +153,7 @@ export function contentIndex(
             Number(a.path.startsWith("Archives/")) -
               Number(b.path.startsWith("Archives/")) ||
             a.path.split("/").length - b.path.split("/").length ||
-            a.path.localeCompare(b.path, "fr", { numeric: true }),
+            comparePaths(a.path, b.path),
         );
       if (state.snapshot !== snapshot) {
         state.snapshot = snapshot;

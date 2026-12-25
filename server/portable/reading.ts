@@ -1,3 +1,4 @@
+import { comparePaths } from "../../shared/collation.ts";
 import { corpusUrl } from "../../shared/corpus.ts";
 import {
   DOCX_PREVIEW_BYTES,
@@ -53,8 +54,6 @@ const integer = (
   );
   return value;
 };
-const sequence = (a: string, b: string) =>
-  a.localeCompare(b, "fr", { numeric: true });
 const filenameOf = (path: string) => path.slice(path.lastIndexOf("/") + 1);
 const titleOf = (filename: string) =>
   filename.replace(/\.[^.]+$/, "").replace(/[_-]+/g, " ");
@@ -235,7 +234,7 @@ export function portableReading(
           ...new Set(
             entries.map((entry) => folderOf(entry.path)).filter(Boolean),
           ),
-        ].sort(sequence)
+        ].sort(comparePaths)
       : q || options.format
         ? []
         : [
@@ -245,7 +244,7 @@ export function portableReading(
                 .filter((path) => path.includes("/"))
                 .map((path) => prefix + path.split("/")[0] + "/"),
             ),
-          ].sort(sequence);
+          ].sort(comparePaths);
     return {
       run,
       files,
@@ -300,7 +299,7 @@ export function portableReading(
           : sort === "recent"
             ? (Date.parse(b.modifiedAt || "") || 0) -
               (Date.parse(a.modifiedAt || "") || 0)
-            : 0) || sequence(a.path, b.path),
+            : 0) || comparePaths(a.path, b.path),
     );
     const page = files.slice(offset, offset + limit);
     const snippets = await pageSnippets(
@@ -429,7 +428,7 @@ export function portableReading(
     if (member) requireCorpus(item, "ARCHIVE_MEMBER_NOT_FOUND");
     const siblings = (members || (await corpus.rows(run.id)))
       .filter((entry) => folderOf(entry.path) === folderOf(member || path))
-      .sort((a, b) => sequence(a.path, b.path));
+      .sort((a, b) => comparePaths(a.path, b.path));
     const at = siblings.findIndex((entry) => entry.path === (member || path));
     const revisions = member
       ? []

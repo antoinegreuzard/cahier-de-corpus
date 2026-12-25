@@ -21,10 +21,15 @@ import {
 import { usePathname } from "next/navigation";
 import { SITE_MONOGRAM, SITE_NAME } from "../shared/branding.ts";
 import { AppLink, LinkProgress } from "./AppLink.tsx";
-import { api, endSession, usePublicDemo } from "./data.tsx";
+import { logout, usePublicDemo, useRefresh, useStaleData } from "./data.tsx";
+import { errorMessage } from "../shared/errors.ts";
 export function Shell({ children }: { children: ReactNode }) {
   const demo = usePublicDemo();
+  const stale = useStaleData();
+  const { changed } = useRefresh();
   const [menuOpen, setMenuOpen] = useState(false);
+  const [leaving, setLeaving] = useState(false);
+  const [logoutError, setLogoutError] = useState("");
   const menuButton = useRef<HTMLButtonElement>(null);
   const page = usePathname();
   useEffect(() => {
@@ -181,9 +186,17 @@ export function Shell({ children }: { children: ReactNode }) {
               <button
                 className="icon-button"
                 aria-label="Fermer la session"
+                disabled={leaving}
                 onClick={async () => {
-                  await api("/api/session", { method: "DELETE" });
-                  endSession();
+                  setLeaving(true);
+                  setLogoutError("");
+                  try {
+                    await logout();
+                  } catch (error) {
+                    setLogoutError(errorMessage(error));
+                  } finally {
+                    setLeaving(false);
+                  }
                 }}
               >
                 <LogOut size={15} />
@@ -202,7 +215,25 @@ export function Shell({ children }: { children: ReactNode }) {
             )}
           </span>
         </header>
-        <div className="content">{children}</div>
+        <div className="content">
+          {logoutError && (
+            <p className="notice error" role="alert">
+              {logoutError}
+            </p>
+          )}
+          <div role="status">
+            {stale && (
+              <p className="notice stale">
+                Actualisation impossible. Les dernières données reçues restent
+                affichées.{" "}
+                <button type="button" onClick={changed}>
+                  Réessayer
+                </button>
+              </p>
+            )}
+          </div>
+          {children}
+        </div>
         <footer>
           <span>
             {SITE_NAME} <span className="footer-dot">·</span> Archives de

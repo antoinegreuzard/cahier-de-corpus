@@ -33,6 +33,7 @@ puis vérifier chaque résultat sans dépendre d’un autre parcours de ce domai
 - **AC-004 · FR-004** — Étant donné une session valide et un contrôle retardé, lorsque l’action « revenir au carnet » est effectuée, alors un état de vérification remplace les données jusqu’à confirmation.
 - **AC-005 · FR-005** — Étant donné une vérification de session échouant au réseau, lorsque l’action « attendre puis réessayer » est effectuée, alors les archives restent masquées et le contrôle peut réussir sans ressaisir la clé.
 - **AC-006 · FR-006** — Étant donné une session devenue expirée ou révoquée en arrière-plan, lorsque l’action « revenir à la page » est effectuée, alors les anciennes archives ne sont pas réaffichées et l’état d’accès courant est repris.
+- **AC-010 · FR-010** — Étant donné une page chargée, lorsque l’action « actualiser pendant une panne du réseau ou du service » est effectuée, alors les dernières données restent lisibles avec un avertissement et Réessayer ; un refus d’accès ou un document retiré remplace toujours le contenu.
 
 ### US3 — Terminer ou refuser une session (priorité P2)
 
@@ -43,6 +44,7 @@ puis vérifier chaque résultat sans dépendre d’un autre parcours de ce domai
 
 - **AC-007 · FR-007** — Étant donné un utilisateur connecté et une session durable, lorsque l’action « se déconnecter ou redémarrer puis changer l’époque des clés » est effectuée, alors le redémarrage seul préserve l’accès ; déconnexion ou rotation le refuse.
 - **AC-008 · FR-008** — Étant donné des tentatives invalides répétées et un lecteur légitime, lorsque l’action « tenter connexion et écriture » est effectuée, alors les essais abusifs sont limités ; une bonne clé fonctionne et les écritures non autorisées échouent.
+- **AC-009 · FR-009** — Étant donné une session ouverte et un service injoignable, lorsque l’action « se déconnecter » est effectuée, alors un message indique que la déconnexion n’est pas confirmée et l’action peut être relancée.
 
 ### Cas limites
 
@@ -60,6 +62,8 @@ succès ; les conditions de mise en service manuelles restent distinctes du logi
 - **FR-006** (US2) : Revérifier accès et rôle au retour d’historique ou d’onglet ; ne lancer qu’un contrôle simultané et annuler le contrôle lorsque l’onglet devient masqué.
 - **FR-007** (US3) : Invalider la session à la déconnexion, expiration, révocation ou changement d’époque des justificatifs ; conserver les sessions durables valides après redémarrage Cloudflare.
 - **FR-008** (US3) : Limiter les mauvaises clés sans bloquer une clé valide derrière le même réseau et refuser les écritures d’un lecteur ou d’une origine étrangère.
+- **FR-009** (US3) : Signaler une déconnexion non confirmée et permettre de la relancer.
+- **FR-010** (US2) : Conserver les données affichées lors d’une panne passagère de l’actualisation, avec un avertissement ; ne jamais les conserver après un refus d’accès ou une absence.
 
 ### Entités métier
 
@@ -70,8 +74,8 @@ succès ; les conditions de mise en service manuelles restent distinctes du logi
 ## Critères de succès
 
 - **SC-001** : le parcours « Accéder au carnet privé » produit tous les résultats de AC-001, AC-002, AC-003 ; aucun refus attendu ne devient un succès et aucun état indiqué comme incomplet n’est présenté comme terminé.
-- **SC-002** : le parcours « Restaurer et revérifier une session » produit tous les résultats de AC-004, AC-005, AC-006 ; aucun refus attendu ne devient un succès et aucun état indiqué comme incomplet n’est présenté comme terminé.
-- **SC-003** : le parcours « Terminer ou refuser une session » produit tous les résultats de AC-007, AC-008 ; aucun refus attendu ne devient un succès et aucun état indiqué comme incomplet n’est présenté comme terminé.
+- **SC-002** : le parcours « Restaurer et revérifier une session » produit tous les résultats de AC-004, AC-005, AC-006, AC-010 ; aucun refus attendu ne devient un succès et aucun état indiqué comme incomplet n’est présenté comme terminé.
+- **SC-003** : le parcours « Terminer ou refuser une session » produit tous les résultats de AC-007, AC-008, AC-009 ; aucun refus attendu ne devient un succès et aucun état indiqué comme incomplet n’est présenté comme terminé.
 
 ## Hypothèses, dépendances et exclusions
 

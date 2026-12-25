@@ -1,3 +1,4 @@
+import { comparePaths } from "../shared/collation.ts";
 import { createHash } from "node:crypto";
 import { z } from "zod";
 import type { Store } from "./archive.ts";
@@ -790,7 +791,7 @@ export function createCorpus(
             (Date.parse(a.modifiedAt || "") || 0)
           : options?.sort === "size"
             ? b.bytes - a.bytes
-            : 0) || a.path.localeCompare(b.path, "fr", { numeric: true }),
+            : 0) || comparePaths(a.path, b.path),
     );
     return {
       snapshot: key,
