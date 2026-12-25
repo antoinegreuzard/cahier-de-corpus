@@ -1,3 +1,4 @@
+import { comparePaths } from "../shared/collation.ts";
 import { applicationHref } from "../shared/navigation.ts";
 import type { Express } from "express";
 import { Readable } from "node:stream";
@@ -301,7 +302,7 @@ export async function corpusInfo(access: CorpusAccess, query: URLSearchParams) {
 function neighbors(files: { path: string }[], path: string) {
   const siblings = files
     .filter((f) => folderOf(f.path) === folderOf(path))
-    .sort((a, b) => a.path.localeCompare(b.path, "fr", { numeric: true }));
+    .sort((a, b) => comparePaths(a.path, b.path));
   const at = siblings.findIndex((f) => f.path === path);
   return {
     previous: siblings[at - 1]?.path || null,

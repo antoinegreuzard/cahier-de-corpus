@@ -1,3 +1,4 @@
+import { comparePaths } from "../shared/collation.ts";
 import type { Store } from "./archive.ts";
 import type { Corpus } from "./corpus.ts";
 import { sha } from "./corpus.ts";
@@ -44,7 +45,7 @@ export function compareCatalogDocuments(
       : sort === "size"
         ? b.bytes - a.bytes
         : Number(a.path.includes("/")) - Number(b.path.includes("/"));
-  return primary || a.path.localeCompare(b.path, "fr", { numeric: true });
+  return primary || comparePaths(a.path, b.path);
 }
 
 // Build cards from indexed metadata, never by loading thousands of originals.

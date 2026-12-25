@@ -1314,6 +1314,11 @@ main {
   color: #964e3e;
   border: 1px solid #e6c4b9;
 }
+.notice.stale {
+  background: #f6efd9;
+  color: #6b5519;
+  border: 1px solid #e3d5a8;
+}
 .notice button {
   color: inherit;
   background: none;

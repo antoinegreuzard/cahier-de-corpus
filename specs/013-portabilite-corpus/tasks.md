@@ -8,3 +8,4 @@
 - [ ] T006 [US3] FR-004 Vérifier sur des projets isolés les moteurs et sources listés dans le plan, ainsi que la planification Vercel. Le dossier et SQLite disposent d’une recette réelle sur Cloudflare. [Vérifications restantes](plan.md#vérifications-restantes)
 - [x] T007 [US1] FR-001 Migrer les réglages historiques vers les noms génériques et vérifier la reprise d’une archive SQLite et des sessions existantes.
 - [x] T008 [US2] FR-002 Afficher la source et les limites selon l’installation, puis valider le connecteur Work lorsqu’il est activé.
+- [x] T009 [US1] FR-005 Sauvegarder la base et les originaux du profil portable, puis vérifier la restauration.

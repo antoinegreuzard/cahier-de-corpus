@@ -33,6 +33,16 @@ Si le dossier source est temporairement indisponible, Node ouvre son archive au 
 
 Pour initialiser OneDrive, enregistrer une application Entra avec la plateforme Web, l’URI `http://localhost:8765/callback` et la permission Graph déléguée `Files.Read`. Sur la machine qui ouvre le navigateur, lancer `node scripts/onedrive-auth.ts` avec les variables de client, de tenant et de fichier de jeton. L’outil ouvre un rappel local avec PKCE et écrit le jeton de renouvellement dans le fichier privé configuré. Si la recette est effectuée sur une autre machine, installer ce fichier sur le volume de l’API avant de démarrer la synchronisation. [Flux OAuth Microsoft](https://learn.microsoft.com/en-us/entra/identity-platform/v2-oauth2-auth-code-flow)
 
+### Sauvegarder une installation Node avec SQLite
+
+```sh
+DATA_DIR=/chemin/des/donnees node scripts/backup.ts /chemin/des/sauvegardes
+```
+
+La commande fonctionne pendant que l’instance tourne. Pour le profil historique, elle crée un fichier `.sqlite` qui contient aussi les originaux. Pour le profil portable, elle crée un dossier avec `cahier.sqlite` et `originaux/`. Pour le restaurer, arrêter l’instance, copier le contenu de ce dossier dans un `DATA_DIR` vide, puis démarrer avec les mêmes réglages de source. Avec PostgreSQL ou MariaDB, sauvegarder la base avec les outils du moteur, puis le dossier `originaux` de `DATA_DIR`.
+
+Les clés d’accès (`admin-token` et `viewer-token`) et les jetons des sources ne sont pas copiés. Les conserver séparément. La sauvegarde contient les documents privés : la placer dans un stockage privé et tester sa restauration.
+
 ## Choisir un moteur pour une nouvelle instance
 
 | Hébergement du site et de l’API | SQLite                | PostgreSQL                       | MariaDB                          | Originaux et tâches                   |

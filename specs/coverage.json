@@ -645,7 +645,8 @@
         "src/data.tsx",
         "server/app.ts",
         "worker/storage.ts",
-        "server/login-limit.ts"
+        "server/login-limit.ts",
+        "src/Shell.tsx"
       ],
       "requirements": [
         {
@@ -734,6 +735,22 @@
             "tests/integration/security.test.mjs",
             "tests/cloud/security-availability.test.mjs"
           ],
+          "manual": null
+        },
+        {
+          "id": "FR-009",
+          "story": "US3",
+          "acceptance": "AC-009",
+          "task": "T009",
+          "tests": ["tests/browser/outage.spec.mjs"],
+          "manual": null
+        },
+        {
+          "id": "FR-010",
+          "story": "US2",
+          "acceptance": "AC-010",
+          "task": "T010",
+          "tests": ["tests/browser/outage.spec.mjs"],
           "manual": null
         }
       ]
@@ -1166,7 +1183,8 @@
         "shared/backend.ts",
         "server/source-sync.ts",
         "server/node-corpus.ts",
-        "docs/hosting.md"
+        "docs/hosting.md",
+        "server/portable/backup.ts"
       ],
       "requirements": [
         {
@@ -1212,6 +1230,14 @@
             "tests/deployment/vercel-native.test.mjs"
           ],
           "manual": "La recette sur un déploiement réel reste distincte"
+        },
+        {
+          "id": "FR-005",
+          "story": "US1",
+          "acceptance": "AC-005",
+          "task": "T009",
+          "tests": ["tests/integration/portable-backup.test.mjs"],
+          "manual": null
         }
       ]
     }

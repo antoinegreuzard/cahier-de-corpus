@@ -1,5 +1,6 @@
 import { timingSafeEqual } from "node:crypto";
 import { z } from "zod";
+import { comparePaths } from "../../shared/collation.ts";
 import { corpusLinkRoots } from "../../shared/corpus.ts";
 import {
   pagePaths,
@@ -405,7 +406,7 @@ export async function createPortableRuntime(
               ...catalog.folders,
               ...notePaths.map(folderOf).filter(Boolean),
             ]),
-          ].sort((a, b) => a.localeCompare(b, "fr", { numeric: true })),
+          ].sort(comparePaths),
           formats: [
             ...new Set([...catalog.formats, ...notePaths.map(fileFormat)]),
           ].sort(),

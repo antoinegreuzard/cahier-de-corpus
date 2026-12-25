@@ -26,7 +26,7 @@ import { AppLink } from "./AppLink.tsx";
 import { IndexAdmin } from "./IndexAdmin.tsx";
 import { ReaderAccessAdmin } from "./ReaderAccessAdmin.tsx";
 import { HomeDocumentsAdmin } from "./HomeDocumentsAdmin.tsx";
-import { api, endSession, useData, usePageData } from "./data.tsx";
+import { api, logout, useData, usePageData } from "./data.tsx";
 import {
   categories,
   date,
@@ -327,7 +327,10 @@ function AdminWorkspace({ overview, changed, refresh }: AdminProps) {
     sourceDate: "",
     sourceUrl: "",
   });
-  async function run(fn: () => Promise<string>) {
+  async function run(
+    fn: () => Promise<string>,
+    hint = " Les imports déjà confirmés sont conservés ; un nouvel import identique ne crée pas de doublon.",
+  ) {
     setBusy(true);
     setError("");
     setMessage("");
@@ -336,7 +339,7 @@ function AdminWorkspace({ overview, changed, refresh }: AdminProps) {
       setMessage(msg);
       changed();
     } catch (e) {
-      setError(errorMessage(e));
+      setError(errorMessage(e) + hint);
     } finally {
       setBusy(false);
     }
@@ -514,10 +517,9 @@ function AdminWorkspace({ overview, changed, refresh }: AdminProps) {
           className="text-link"
           onClick={() =>
             run(async () => {
-              await api("/api/admin/session", { method: "DELETE" });
-              endSession();
+              await logout();
               return "";
-            })
+            }, "")
           }
         >
           Se déconnecter
@@ -531,8 +533,7 @@ function AdminWorkspace({ overview, changed, refresh }: AdminProps) {
       )}
       {error && (
         <div className="notice error" role="alert">
-          {error} Les imports déjà confirmés sont conservés ; un nouvel import
-          identique ne crée pas de doublon.
+          {error}
         </div>
       )}
       <ReaderAccessAdmin />
