@@ -4,6 +4,53 @@ import { resolveCorpusLink } from "../shared/corpus.ts";
 import { applicationHref } from "../shared/navigation.ts";
 
 export const DOCUMENT_LINK_LIMIT = 256;
+// The index caps each file's bytes. Also bound the parsed tree, above what
+// ordinary files reach within that cap.
+export const DOCUMENT_COMPLEXITY_LIMITS = {
+  depth: 256,
+  nodes: 262144,
+  containers: 16,
+};
+const complexityError = () => Error("DOCUMENT_LINK_COMPLEXITY_LIMIT");
+function traverse<Node extends { children?: Node[] }>(
+  root: Node,
+  visit: (node: Node) => void,
+) {
+  const pending = [{ node: root, depth: 0 }];
+  let visited = 0;
+  while (pending.length) {
+    const current = pending.pop()!;
+    visited++;
+    if (visited > DOCUMENT_COMPLEXITY_LIMITS.nodes) throw complexityError();
+    visit(current.node);
+    const descendants = current.node.children || [];
+    if (!descendants.length) continue;
+    if (
+      current.depth >= DOCUMENT_COMPLEXITY_LIMITS.depth ||
+      visited + pending.length + descendants.length >
+        DOCUMENT_COMPLEXITY_LIMITS.nodes
+    )
+      throw complexityError();
+    for (let i = descendants.length - 1; i >= 0; i--)
+      pending.push({ node: descendants[i], depth: current.depth + 1 });
+  }
+}
+// Micromark's cost grows quadratically with quotes and lists nested on one
+// line, before any tree exists. Refuse such lines without parsing them.
+function boundContainers(body: string) {
+  const marker = /[ \t]*(?:>|(?:[-+*]|\d{1,9}[.)])(?=[ \t]))/y;
+  for (const line of body.split(/\r\n?|\n/)) {
+    marker.lastIndex = 0;
+    let count = 0;
+    while (count <= DOCUMENT_COMPLEXITY_LIMITS.containers && marker.test(line))
+      count++;
+    if (
+      count > DOCUMENT_COMPLEXITY_LIMITS.containers &&
+      !/^[ \t]*([-*])(?:[ \t]*\1)+[ \t]*$/.test(line)
+    )
+      throw complexityError();
+  }
+}
 const htmlBlock =
   /^(address|article|aside|blockquote|br|caption|dd|details|div|dl|dt|fieldset|figcaption|figure|footer|form|h[1-6]|header|hr|li|main|nav|ol|p|pre|section|summary|table|tbody|td|tfoot|th|thead|tr|ul)$/;
 const hiddenHtmlText = new Set(["script", "style", "template", "noscript"]);
@@ -72,7 +119,11 @@ function collectDocumentLinks(body: string, isHtml: boolean, text?: string[]) {
           pending.push({ node: node.childNodes[i], includeText });
     }
   } else {
-    const tree = fromMarkdown(body);
+    boundContainers(body);
+    // Emphasis never changes a link target, and resolving it is quadratic.
+    const tree = fromMarkdown(body, {
+      extensions: [{ disable: { null: ["attention"] } }],
+    });
     const definitions = new Map<string, string>();
     type Node = {
       type: string;
@@ -80,13 +131,11 @@ function collectDocumentLinks(body: string, isHtml: boolean, text?: string[]) {
       identifier?: string;
       children?: Node[];
     };
-    const collect = (node: Node) => {
+    traverse<Node>(tree, (node) => {
       if (node.type === "definition" && node.identifier && node.url)
         definitions.set(node.identifier, node.url);
-      for (const child of node.children || []) collect(child);
-    };
-    collect(tree);
-    const walk = (node: Node) => {
+    });
+    traverse<Node>(tree, (node) => {
       if (["link", "image"].includes(node.type) && node.url) add(node.url);
       if (
         ["linkReference", "imageReference"].includes(node.type) &&
@@ -95,9 +144,7 @@ function collectDocumentLinks(body: string, isHtml: boolean, text?: string[]) {
         const href = definitions.get(node.identifier);
         if (href) add(href);
       }
-      for (const child of node.children || []) walk(child);
-    };
-    walk(tree);
+    });
   }
   return [...links];
 }

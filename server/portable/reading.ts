@@ -20,8 +20,9 @@ import {
   corpusMime,
   htmlHeaders,
   renderCorpusHtml,
+  ARCHIVE_RESOURCE_BYTES,
 } from "../corpus-reader.ts";
-import { inspectCorpusZip } from "../corpus-zip.ts";
+import { inspectCorpusZip, openCorpusZip } from "../corpus-zip.ts";
 import { requireCorpus, sha } from "../corpus.ts";
 import {
   compareCatalogDocuments,
@@ -387,24 +388,32 @@ export function portableReading(
       },
     };
   }
-  async function inspectArchive(
+  async function withArchive<T>(
     row: PortableEntry,
-    member?: string,
-    limit?: number,
+    use: (
+      access: { blobs: ReturnType<typeof snapshotBlobs> },
+      source: { bytes: number; sha256: string },
+    ) => Promise<T>,
   ) {
     const release = await corpus.storage.pin(row.storage_key!);
     requireCorpus(release, "ARCHIVE_UNAVAILABLE");
     try {
-      return await inspectCorpusZip(
+      return await use(
         { blobs: snapshotBlobs([row]) },
         { bytes: Number(row.byte_count), sha256: row.content_hash! },
-        member,
-        limit,
       );
     } finally {
       await release();
     }
   }
+  const inspectArchive = (
+    row: PortableEntry,
+    member?: string,
+    limit?: number,
+  ) =>
+    withArchive(row, (access, source) =>
+      inspectCorpusZip(access, source, member, limit),
+    );
   async function fileContext(query: URLSearchParams) {
     const run = await publishedRun(query.get("snapshot"));
     const path = query.get("path") || "";
@@ -526,27 +535,41 @@ export function portableReading(
           : textPreview(data, !member && file.bytes > limit);
       if (mode === "text") return { body: data.toString("utf8") };
       const entries = member ? [] : await corpus.rows(run.id);
-      const html = await renderCorpusHtml(
-        data.toString("utf8"),
-        target,
-        run.id,
-        {
-          blobs: snapshotBlobs(entries),
-          corpus: {
-            linkRoots: () => linkRoots,
-            find(path: string) {
-              const entry = entries.find((entry) => entry.path === path);
-              return entry ? portableFile(entry) : null;
+      const body = data.toString("utf8");
+      const render = (resource?: Parameters<typeof renderCorpusHtml>[4]) =>
+        renderCorpusHtml(
+          body,
+          target,
+          run.id,
+          {
+            blobs: snapshotBlobs(entries),
+            corpus: {
+              linkRoots: () => linkRoots,
+              find(path: string) {
+                const entry = entries.find((entry) => entry.path === path);
+                return entry ? portableFile(entry) : null;
+              },
             },
           },
-        },
-        member
-          ? async (resource) => {
-              const { content: bytes } = await inspectArchive(row, resource);
-              return bytes ? { bytes, mime: corpusMime(resource) } : null;
+          resource,
+        );
+      // Index the archive once for every resource of the page.
+      const html = member
+        ? await withArchive(row, async (access, source) => {
+            const archive = await openCorpusZip(access, source);
+            try {
+              return await render(async (resource, remainingBytes) => {
+                const bytes = await archive.read(
+                  resource,
+                  Math.min(remainingBytes, ARCHIVE_RESOURCE_BYTES),
+                );
+                return bytes ? { bytes, mime: corpusMime(resource) } : null;
+              });
+            } finally {
+              archive.close();
             }
-          : undefined,
-      );
+          })
+        : await render();
       return new Response(html, {
         headers: { ...htmlHeaders, Vary: "Sec-Fetch-Dest, Sec-Fetch-Site" },
       });

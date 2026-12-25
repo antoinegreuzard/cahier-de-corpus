@@ -1,5 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
+import { ReaderAccess } from "../../server/reader-access.ts";
 import { openStore } from "../../server/store.ts";
 import { archiveExport } from "../../server/archive-export.ts";
 import { CORPUS_CHUNK } from "../../server/corpus-storage.ts";
@@ -112,7 +113,7 @@ test("an export starts without reading originals, fixes its publication cutoff a
   assert.ok(originalsRead > 0);
 });
 
-test("HTTP exports apply backpressure, reject concurrent exports, and release capacity when the client disconnects", async (t) => {
+test("HTTP exports apply backpressure and run one export at a time per access, released on disconnect", async (t) => {
   const { createApp } = await import("../../server/app.ts");
   const { once } = await import("node:events");
   const { randomBytes } = await import("node:crypto");
@@ -140,7 +141,11 @@ test("HTTP exports apply backpressure, reject concurrent exports, and release ca
     };
   };
   const token = randomBytes(32).toString("hex"),
-    reader = randomBytes(32).toString("hex");
+    reader = randomBytes(32).toString("hex"),
+    otherReader = new ReaderAccess(store.db).create({
+      kind: "key",
+      label: "Independent reader",
+    }).key;
   const server = createApp({ store, token, viewerToken: reader }).listen(
     0,
     "127.0.0.1",
@@ -168,7 +173,35 @@ test("HTTP exports apply backpressure, reject concurrent exports, and release ca
   );
   const blocked = await fetch(base + "/api/export", { headers });
   assert.equal(blocked.status, 429);
+  assert.equal(blocked.headers.get("retry-after"), "60");
+  const secondLogin = await fetch(base + "/api/session", {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({ token: reader }),
+  });
+  assert.equal(secondLogin.status, 200);
+  const secondCookie = secondLogin.headers.get("set-cookie").split(";")[0];
+  assert.equal(
+    (
+      await fetch(base + "/api/export", {
+        headers: { cookie: secondCookie },
+      })
+    ).status,
+    429,
+  );
+  const otherLogin = await fetch(base + "/api/session", {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({ token: otherReader }),
+  });
+  assert.equal(otherLogin.status, 200);
+  const otherCookie = otherLogin.headers.get("set-cookie").split(";")[0];
+  const independent = await fetch(base + "/api/export", {
+    headers: { cookie: otherCookie },
+  });
+  assert.equal(independent.status, 200);
   await first.body.cancel();
+  await independent.body.cancel();
   let next;
   for (let i = 0; i < 40; i++) {
     next = await fetch(base + "/api/export", { headers });

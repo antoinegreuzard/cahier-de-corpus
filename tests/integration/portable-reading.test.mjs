@@ -761,3 +761,94 @@ test("the portable reader protects and navigates versioned originals, archives a
     },
   );
 });
+
+test("the portable reader publishes complex notes and indexes a previewed archive once", async (t) => {
+  const root = await mkdtemp(join(tmpdir(), "cahier-portable-bounds-"));
+  const db = openLocalSqlite(join(root, "runtime.sqlite"));
+  t.after(async () => {
+    await db.close();
+    await rm(root, { force: true, recursive: true });
+  });
+  const diagnostics = t.mock.method(console, "error", () => {});
+  const records = new Map([
+    ["dense.md", Buffer.from(">".repeat(20_000) + " marqueur")],
+    [
+      "lot.zip",
+      zipFiles([
+        [
+          "atlas.html",
+          Array.from({ length: 30 }, (_, i) => `<img src="${i % 3}.png">`).join(
+            "",
+          ),
+        ],
+        ...[0, 1, 2].map((i) => [`${i}.png`, image]),
+      ]),
+    ],
+  ]);
+  const blobs = privateFileBlobs(join(root, "blobs"));
+  const runtime = await createPortableRuntime({
+    db,
+    blobs,
+    adminToken,
+    readerToken,
+    publicOrigin: readerOrigin,
+    clock: () => new Date("2030-07-01T18:12:00Z"),
+    source: {
+      kind: "google-drive",
+      identity: "portable-bounds-fixture",
+      inventory: async () =>
+        [...records].map(([path, body]) => ({
+          id: path,
+          path,
+          revision: "1",
+          bytes: body.byteLength,
+          modifiedAt: null,
+          mime: null,
+        })),
+      open: async (entry) => new Response(records.get(entry.id)).body,
+    },
+  });
+  const request = (path, options = {}) =>
+    runtime.fetch(
+      new Request(readerOrigin + path, {
+        ...options,
+        headers: {
+          authorization: `Bearer ${adminToken}`,
+          origin: readerOrigin,
+          ...options.headers,
+        },
+      }),
+    );
+  assert.equal(
+    (await request("/api/admin/corpus-sync", { method: "POST" })).status,
+    202,
+  );
+  for (let step = 0; step < 20 && (await runtime.tick()); step++);
+  const found = await (
+    await request("/api/corpus?scope=content&q=marqueur")
+  ).json();
+  assert.deepEqual(
+    found.files.map(({ path }) => path),
+    ["dense.md"],
+  );
+  assert.ok(
+    diagnostics.mock.calls.some(
+      ({ arguments: [message] }) =>
+        message === "READING_INDEX_LINK_EXTRACTION_FAILED",
+    ),
+  );
+  const open = t.mock.method(blobs, "open");
+  const preview = await request(
+    "/api/corpus/file?path=lot.zip&member=atlas.html&mode=html",
+    {
+      headers: { "sec-fetch-dest": "iframe", "sec-fetch-site": "same-origin" },
+    },
+  );
+  assert.equal(preview.status, 200);
+  assert.equal(
+    (await preview.text()).match(/data:image\/png;base64/g).length,
+    30,
+  );
+  // One read for the page itself, one shared by all of its resources.
+  assert.equal(open.mock.callCount(), 2);
+});

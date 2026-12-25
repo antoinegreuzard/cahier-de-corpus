@@ -584,10 +584,12 @@ test("authenticated browsing: HTML isolation, links, ZIP member provenance, down
   });
   corpus.commit(id, m, new Date("2026-10-24T15:00Z"));
   corpus.publishDue(new Date("2026-10-24T18:00Z"));
+  let blobReads = 0;
   const access = {
     corpus,
     blobs: {
       async get(key, range) {
+        blobReads++;
         const b = objects.get(key);
         if (!b) return null;
         const data = range
@@ -675,9 +677,11 @@ test("authenticated browsing: HTML isolation, links, ZIP member provenance, down
   assert.equal(await (await get(u("raw.bin", "download"))).text(), "binary");
   const members = await (await get(u("Sources/source.zip", "members"))).json();
   assert.equal(members.members[0].path, "protocole.json");
+  const readsBeforeArchivePreview = blobReads;
   const archivedHtml = await get(u("Sources/source.zip", "html", "atlas.html"));
   assert.equal(archivedHtml.status, 200);
   const archiveBody = await archivedHtml.text();
+  assert.equal(blobReads - readsBeforeArchivePreview, 1);
   assert.match(archiveBody, /data:image\/png;base64/);
   assert.match(archiveBody, /href="#local"/);
   assert.match(
@@ -723,4 +727,54 @@ test("authenticated browsing: HTML isolation, links, ZIP member provenance, down
   assert.match(missingImage, /fichier absent/);
   objects.delete(blobKey(sha("binary")));
   assert.equal((await get(u("raw.bin", "download"))).status, 422);
+});
+test("archive HTML resources are cached and bounded by resolved path", async () => {
+  const requested = [];
+  const html = await renderCorpusHtml(
+    '<img src="same.png"><img src="./same.png"><img src="missing.png"><img src="./missing.png"><img src="empty.png"><img src="./empty.png">',
+    "folder/page.html",
+    "snapshot",
+    { corpus: {} },
+    async (path, remainingBytes) => {
+      requested.push({ path, remainingBytes });
+      if (path.endsWith("same.png"))
+        return { bytes: Buffer.from("image"), mime: "image/png" };
+      if (path.endsWith("empty.png"))
+        return { bytes: Buffer.alloc(0), mime: "image/png" };
+      return null;
+    },
+  );
+  assert.deepEqual(
+    requested.map(({ path }) => path),
+    ["folder/same.png", "folder/missing.png", "folder/empty.png"],
+  );
+  assert.equal(html.match(/data:image\/png;base64,aW1hZ2U=/g).length, 2);
+  assert.equal(html.match(/fichier absent/g).length, 2);
+  assert.ok(requested.every(({ remainingBytes }) => remainingBytes > 0));
+
+  const attempted = [];
+  const render = (count, resource) =>
+    renderCorpusHtml(
+      Array.from(
+        { length: count },
+        (_, index) => `<img src="resource-${index}.png">`,
+      ).join(""),
+      "folder/page.html",
+      "snapshot",
+      { corpus: {} },
+      async (path) => {
+        attempted.push(path);
+        return resource;
+      },
+    );
+  const empty = { bytes: Buffer.alloc(0), mime: "image/png" };
+  // A gallery stays readable, and missing members cost nothing to look up.
+  await render(2_000, empty);
+  await render(3_000, null);
+  attempted.length = 0;
+  await assert.rejects(
+    render(2_500, empty),
+    /PREVIEW_TOO_LARGE_DOWNLOAD_ORIGINAL/,
+  );
+  assert.equal(attempted.length, 2_001);
 });

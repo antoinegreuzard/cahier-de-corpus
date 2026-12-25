@@ -12,7 +12,8 @@ import { documentCatalog } from "../../server/document-catalog.ts";
 import { CORPUS_DATABASE_BUDGET } from "../../server/corpus-retention.ts";
 import { readingFixture } from "../helpers/reading-fixture.mjs";
 import { zipEntries } from "../helpers/library-bundle.mjs";
-import { inspectCorpusZip } from "../../server/corpus-zip.ts";
+import { DOCUMENT_COMPLEXITY_LIMITS } from "../../server/document-links.ts";
+import { inspectCorpusZip, openCorpusZip } from "../../server/corpus-zip.ts";
 import { highlightParts } from "../../shared/highlight.ts";
 import {
   searchOptions,
@@ -336,6 +337,25 @@ test("missing blobs, concurrent batches and index errors leave a resumable check
   assert.equal(reading.status().complete, true);
   assert.ok(store.getSetting("readingIndex"));
 });
+test("complex documents become partial without pausing later indexing", async (t) => {
+  const { access, reading } = setup(t);
+  const diagnostics = t.mock.method(console, "error", () => {});
+  await access.publish([
+    ["a-deep.md", ">".repeat(20_000) + " hidden"],
+    ["b-searchable.md", "ordinary searchable content"],
+  ]);
+  reading.configure(true);
+  await reading.step();
+  assert.equal(reading.status().complete, true);
+  assert.equal(reading.status().paused, "");
+  assert.equal(reading.status().partial, 1);
+  assert.equal(reading.search("searchable").hits[0].path, "b-searchable.md");
+  assert.equal(reading.relations("a-deep.md").partial, true);
+  assert.deepEqual(
+    diagnostics.mock.calls.map((call) => call.arguments),
+    [["READING_INDEX_LINK_EXTRACTION_FAILED"]],
+  );
+});
 test("content endpoints require sessions; maintenance requires admin and rejects cross-origin requests", async (t) => {
   const { store, access, reading } = setup(t);
   await access.publish([["a.md", "# privé\nneedle"]]);
@@ -464,6 +484,20 @@ test("link and highlighting parsers treat hostile text as data and cap work", ()
     ).length,
     256,
   );
+  // These inputs took from seconds to minutes when parsed.
+  for (const marker of [">", "- ", "1. ", "> - "])
+    assert.throws(
+      () => extractLinks(marker.repeat(50_000) + "x"),
+      /DOCUMENT_LINK_COMPLEXITY_LIMIT/,
+    );
+  assert.throws(
+    () => extractLinks("a\n\n".repeat(DOCUMENT_COMPLEXITY_LIMITS.nodes / 2)),
+    /DOCUMENT_LINK_COMPLEXITY_LIMIT/,
+  );
+  assert.deepEqual(extractLinks("*a_ ".repeat(8000) + "\n\n**[x](x.md)**"), [
+    "x.md",
+  ]);
+  assert.deepEqual(extractLinks("- ".repeat(200) + "\n\n[x](x.md)"), ["x.md"]);
   const parts = highlightParts("Étude <script>abc</script> étude", "etude abc");
   assert.equal(
     parts.map((p) => p.text).join(""),
@@ -510,6 +544,38 @@ test("ZIP inspection reuses central-directory chunks and preserves exact member 
   assert.equal(result.content.toString(), "original 1199");
   assert.ok(reads < 20, `${reads} blob reads`);
 });
+test("ZIP sessions reject declared oversize members before extraction", async (t) => {
+  const { access } = setup(t);
+  const zip = zipEntries([
+    ["piece.txt", Buffer.from("ordinary content").toString("base64")],
+  ]);
+  await access.publish([["Sources/session.zip", zip]]);
+  const get = access.blobs.get;
+  let reads = 0;
+  access.blobs.get = (...args) => {
+    reads++;
+    return get(...args);
+  };
+  const archive = await openCorpusZip(
+    access,
+    access.corpus.find("Sources/session.zip"),
+  );
+  try {
+    const indexedReads = reads;
+    await assert.rejects(
+      archive.read("piece.txt", 1),
+      /ARCHIVE_PREVIEW_UNAVAILABLE/,
+    );
+    assert.equal(reads, indexedReads);
+    assert.equal(
+      (await archive.read("piece.txt")).toString(),
+      "ordinary content",
+    );
+  } finally {
+    archive.close();
+  }
+});
+
 test("identical bytes in HTML and text retain their own parsing and searchable format", async (t) => {
   const { access, reading } = setup(t);
   const body = '<a href="target.md">secretmarker</a>';

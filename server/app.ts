@@ -120,7 +120,7 @@ export function createApp({
   const allowIndexRequest = requestLimit(1_200);
   const hasAdminKey = (req: Request) =>
     equal(req.get("authorization")?.replace(/^Bearer /, ""), token);
-  let exporting = false;
+  const exporting = new Set<string>();
   app.disable("x-powered-by");
   app.use((req, res, next) => {
     res.set({
@@ -160,23 +160,44 @@ export function createApp({
   app.all("/feed.xml", (_req, res) => {
     res.set("Cache-Control", "no-store").status(410).end();
   });
-  const roles = new WeakMap<Request, Role | null>();
-  const lookupRole = (req: Request): Role | null => {
-    if (hasAdminKey(req)) return "admin";
-    const [cookie] = presentedSessions(req);
-    const session = cookie && sessions.get(cookie);
+  // `principal` shares an allowance; `client` tells its sessions apart.
+  type Identity = { role: Role; principal: string; client: string };
+  const identities = new WeakMap<Request, Identity | null>();
+  const lookupIdentity = (req: Request): Identity | null => {
+    if (hasAdminKey(req))
+      return { role: "admin", principal: "role:admin", client: "admin" };
+    const [id] = presentedSessions(req);
+    const session = id && sessions.get(id);
     if (!session || session.expiry <= Date.now()) return null;
     if (session.grantId)
       return session.role === "reader" && readers.active(session.grantId)
-        ? "reader"
+        ? {
+            role: "reader",
+            principal: `grant:${session.grantId}`,
+            client: session.grantId,
+          }
         : null;
-    return session.role;
+    return {
+      role: session.role,
+      principal: `role:${session.role}`,
+      client: id,
+    };
+  };
+  const identity = (req: Request) => {
+    if (!identities.has(req)) identities.set(req, lookupIdentity(req));
+    return identities.get(req)!;
   };
   const role = (req: Request) => {
-    if (!roles.has(req)) roles.set(req, lookupRole(req));
-    return roles.get(req)!;
+    return identity(req)?.role || null;
   };
   const authed = (req: Request) => role(req) === "admin";
+  // People sharing one key must not exhaust each other's download slots.
+  const downloadClient = (req: Request) =>
+    authed(req)
+      ? undefined
+      : `reader:${identity(req)?.client || clientAddress(req)}`;
+  const exportPrincipal = (req: Request) =>
+    identity(req)?.principal || `address:${clientAddress(req)}`;
   const issueSession = (
     req: Request,
     res: Response,
@@ -317,7 +338,7 @@ export function createApp({
     },
   );
   app.use(express.json({ limit: "16mb" }));
-  if (corpusAccess) mountCorpus(app, corpusAccess);
+  if (corpusAccess) mountCorpus(app, corpusAccess, downloadClient);
   const catalog = documentCatalog(store, corpusAccess?.corpus);
   const home = homeDocuments(store, catalog);
   app.get("/api/home-documents", (_req, res) =>
@@ -538,12 +559,14 @@ export function createApp({
         : res.status(404).json({ error: "Publication introuvable." });
     },
   );
-  app.get("/api/export", async (_req, res) => {
-    if (exporting)
-      return res.status(429).json({
-        error: "Un export est déjà en cours. Réessayez après sa fin.",
-      });
-    exporting = true;
+  app.get("/api/export", async (req, res) => {
+    const principal = exportPrincipal(req);
+    if (exporting.has(principal))
+      return tooManyRequests(
+        res,
+        "Un export est déjà en cours avec cet accès. Réessayez après sa fin.",
+      );
+    exporting.add(principal);
     try {
       res.attachment("cahier-de-corpus-archives.json").type("application/json");
       await pipeline(
@@ -557,7 +580,7 @@ export function createApp({
     } catch {
       if (!res.destroyed) res.destroy();
     } finally {
-      exporting = false;
+      exporting.delete(principal);
     }
   });
   app.get("/api/admin/session", (req, res) =>

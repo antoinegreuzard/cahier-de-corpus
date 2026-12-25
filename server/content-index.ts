@@ -259,9 +259,19 @@ export function contentIndex(
         }
         const body = (await boundedBody(object.body, length)).toString("utf8");
         // A concurrent publication cannot expose new content through an older snapshot.
-        const links = extractLinks(body, html(file.path));
+        let links: string[] = [],
+          linkExtractionPartial = false;
+        try {
+          links = extractLinks(body, html(file.path));
+        } catch {
+          // Parser and traversal failures make only this document incomplete.
+          console.error("READING_INDEX_LINK_EXTRACTION_FAILED");
+          linkExtractionPartial = true;
+        }
         const partial = Number(
-          length < file.bytes || links.length >= DOCUMENT_LINK_LIMIT,
+          length < file.bytes ||
+            links.length >= DOCUMENT_LINK_LIMIT ||
+            linkExtractionPartial,
         );
         db.transaction(() => {
           db.prepare(

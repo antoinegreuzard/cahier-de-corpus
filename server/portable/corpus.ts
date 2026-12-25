@@ -54,6 +54,16 @@ type Retry = {
   capacity?: { file: string; bytes: number };
 };
 
+// A document too complex to parse keeps its original and its searchable text.
+function markdownLinks(text: string) {
+  try {
+    return extractLinks(text);
+  } catch {
+    console.error("READING_INDEX_LINK_EXTRACTION_FAILED");
+    return [];
+  }
+}
+
 async function retryFor(db: SqlExecutor, id: string) {
   const pending = JSON.parse(
     (await setting(db, "retry")) || "null",
@@ -474,7 +484,7 @@ export function portableCorpus(
       const { text: indexed, links } =
         kind === 1
           ? extractHtmlIndex(text)
-          : { text, links: indexable ? extractLinks(text) : [] };
+          : { text, links: indexable ? markdownLinks(text) : [] };
       await owned(active, async (tx) => {
         await storage.complete(tx, key, bytes);
         if (external) await storage.markDirty(tx);
