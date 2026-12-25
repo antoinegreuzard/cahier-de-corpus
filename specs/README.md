@@ -1,6 +1,6 @@
 # Catalogue fonctionnel Spec Kit
 
-Le comportement existant est formalisé dans **10 domaines et 81 exigences**,
+Le comportement existant est formalisé dans **10 domaines et 83 exigences**,
 avec scénarios d’acceptation, critères de succès, plans, contrats, tâches de
 formalisation et liens vers les tests ou recettes manuelles. Le périmètre couvre
 les routes et parcours du dépôt au 31 octobre 2026. Il ne prétend pas couvrir
@@ -10,7 +10,7 @@ une fonctionnalité future ni certifier la production.
 | ------------------------------------------------------------------------------------------------ | --------- | --------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | [Lecture, recherche et accueil](001-lecture-recherche/spec.md)                                   | 9         | [Plan](001-lecture-recherche/plan.md) · [Tâches](001-lecture-recherche/tasks.md) · [Validation](001-lecture-recherche/validation.md)                      |
 | [Transfert, publication et conservation du corpus](002-corpus-complet/spec.md)                   | 8         | [Plan](002-corpus-complet/plan.md) · [Tâches](002-corpus-complet/tasks.md) · [Validation](002-corpus-complet/validation.md)                               |
-| [Connexion et transferts Work](003-connecteur-work/spec.md)                                      | 9         | [Plan](003-connecteur-work/plan.md) · [Tâches](003-connecteur-work/tasks.md) · [Validation](003-connecteur-work/validation.md)                            |
+| [Connexion et transferts Work](003-connecteur-work/spec.md)                                      | 11        | [Plan](003-connecteur-work/plan.md) · [Tâches](003-connecteur-work/tasks.md) · [Validation](003-connecteur-work/validation.md)                            |
 | [Synchronisation CLI historique des quatre documents](004-synchronisation-library/spec.md)       | 8         | [Plan](004-synchronisation-library/plan.md) · [Tâches](004-synchronisation-library/tasks.md) · [Validation](004-synchronisation-library/validation.md)    |
 | [Réception planifiée et calendrier de publication](005-acces-planifie/spec.md)                   | 8         | [Plan](005-acces-planifie/plan.md) · [Tâches](005-acces-planifie/tasks.md) · [Validation](005-acces-planifie/validation.md)                               |
 | [Comptes et autorisations de consultation](006-connexion-comptes/spec.md)                        | 7         | [Plan](006-connexion-comptes/plan.md) · [Tâches](006-connexion-comptes/tasks.md) · [Validation](006-connexion-comptes/validation.md)                      |
@@ -22,7 +22,7 @@ une fonctionnalité future ni certifier la production.
 ## Recette d’outillage GitHub
 
 Le dossier [011 — Issue GitHub de test](011-test-issue-github/spec.md) ajoute
-six exigences de procédure aux 81 exigences produit. Son [plan](011-test-issue-github/plan.md),
+six exigences de procédure aux 83 exigences produit. Son [plan](011-test-issue-github/plan.md),
 ses [tâches](011-test-issue-github/tasks.md) et sa [validation](011-test-issue-github/validation.md)
 sont référencés dans la matrice. Le [protocole de recette](011-test-issue-github/recette.md) décrit les contrôles sur un dépôt de test et distingue la vérification d’une issue de la conversion de tâches.
 

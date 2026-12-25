@@ -39,6 +39,131 @@ function setup(t) {
   t.after(() => store.close());
   return { store, corpus: createCorpus(store) };
 }
+test("uploads merge into the received corpus without blocking later Library versions", (t) => {
+  const { store } = setup(t);
+  const corpus = createCorpus(store, DEMO_CORPUS_FOLDER_ID);
+  const upload = (path, content) => ({
+    path,
+    bytes: content.length,
+    sha256: sha(content),
+  });
+  assert.throws(
+    () => createCorpus(store).beginUploads({ files: [upload("a.txt", "a")] }),
+    /CORPUS_FOLDER_NOT_CONFIGURED/,
+  );
+  const m = manifest([
+    meta("a", "é.txt", 1, { mime: "text/plain" }),
+    meta("b", "b.txt", 1, { modifiedAt: null }),
+  ]);
+  const first = corpus.begin(m).run.id;
+  corpus.received(first, "libfile_a", m.files[0], sha("a"));
+  corpus.received(first, "libfile_b", m.files[1], sha("b"));
+  corpus.commit(first, m);
+  for (const [files, code] of [
+    [[], /INVALID_CORPUS_UPLOAD/],
+    [[upload("export.zip", "z")], /INVALID_CORPUS_UPLOAD/],
+    [
+      [upload("x.txt", "1"), upload("x.txt", "2")],
+      /DUPLICATE_CORPUS_ID_OR_PATH/,
+    ],
+  ])
+    assert.throws(() => corpus.beginUploads({ files }), code);
+  // Identical content is recognized even when the source had no date.
+  assert.equal(
+    corpus.beginUploads({ files: [upload("b.txt", "b")] }).runId,
+    first,
+  );
+  const lot = [upload("e\u0301.txt", "aa"), upload("new.txt", "n")];
+  const { runId, missing } = corpus.beginUploads({ files: lot });
+  assert.equal(corpus.beginUploads({ files: lot }).runId, runId);
+  assert.deepEqual(missing.map((f) => f.path).sort(), ["new.txt", "é.txt"]);
+  for (const { libraryId } of missing) {
+    const { file, sha256 } = corpus.awaitingUpload(runId, libraryId);
+    assert.equal(file.modifiedAt, null);
+    corpus.received(runId, libraryId, file, sha256);
+  }
+  assert.throws(
+    () => corpus.awaitingUpload(runId, "libfile_b"),
+    /CORPUS_FILE_NOT_IN_MANIFEST/,
+  );
+  const receipt = corpus.commitUploads(runId);
+  assert.equal(receipt.files, 3);
+  assert.equal(receipt.changed, 2);
+  // The Library keeps its identity for the file; its inventory stays complete
+  // and therefore removes a file that only ever came from an upload.
+  const next = corpus.begin(m).run.id;
+  assert.throws(() => corpus.commitUploads(next), /CORPUS_UPLOAD_RUN_REQUIRED/);
+  corpus.received(next, "libfile_b", m.files[1], sha("b"));
+  assert.equal(corpus.commit(next, m).files, 2);
+});
+test("uploads alone can create, replace and prune a corpus with confirmed removals", (t) => {
+  const { store } = setup(t);
+  const corpus = createCorpus(store, DEMO_CORPUS_FOLDER_ID);
+  const files = (contents) =>
+    Object.entries(contents).map(([path, content]) => ({
+      path,
+      bytes: content.length,
+      sha256: sha(content),
+    }));
+  const receive = (lot) => {
+    const started = corpus.beginUploads(lot);
+    for (const { libraryId } of started.missing) {
+      const { file, sha256 } = corpus.awaitingUpload(started.runId, libraryId);
+      corpus.received(started.runId, libraryId, file, sha256);
+    }
+    return started;
+  };
+  assert.deepEqual(corpus.receivedFiles(), { total: 0, files: [] });
+  const first = receive({
+    files: files({ "a.txt": "a", "b.txt": "b", "c.txt": "c" }),
+    complete: true,
+  });
+  assert.equal(first.removedCount, 0);
+  assert.equal(corpus.commitUploads(first.runId).files, 3);
+  assert.deepEqual(
+    corpus.receivedFiles(1).files.map((f) => f.path),
+    ["b.txt", "c.txt"],
+  );
+  for (const lot of [
+    { files: [], remove: ["absent.txt"] },
+    { files: files({ "a.txt": "z" }), remove: ["a.txt"] },
+  ])
+    assert.throws(() => corpus.beginUploads(lot), /CORPUS_REMOVAL_NOT_FOUND/);
+  assert.throws(
+    () =>
+      corpus.beginUploads({
+        files: files({ "a.txt": "a" }),
+        remove: ["b.txt"],
+        complete: true,
+      }),
+    /INVALID_CORPUS_UPLOAD/,
+  );
+  const second = receive({ files: [], remove: ["b.txt"] });
+  assert.deepEqual(second.removed, ["b.txt"]);
+  assert.throws(
+    () => corpus.commitUploads(second.runId),
+    /CORPUS_REMOVALS_NOT_CONFIRMED/,
+  );
+  assert.equal(corpus.commitUploads(second.runId, 1).files, 2);
+  const third = receive({
+    files: files({ "a.txt": "a", "d.txt": "d" }),
+    complete: true,
+  });
+  assert.deepEqual(third.removed, ["c.txt"]);
+  assert.equal(third.missing.length, 1);
+  assert.equal(corpus.commitUploads(third.runId, 1).changed, 2);
+  // A file removed earlier comes back with its identity and version history.
+  const fourth = receive({ files: files({ "b.txt": "b2" }) });
+  assert.equal(corpus.commitUploads(fourth.runId).files, 3);
+  assert.equal(
+    store.db
+      .prepare(
+        "SELECT version FROM corpus_entries WHERE run_id=? AND path='b.txt'",
+      )
+      .get(fourth.runId).version,
+    2,
+  );
+});
 test("unchanged validated manifests do not write snapshots; missing timestamps still require byte verification", (t) => {
   const { store, corpus } = setup(t);
   const m = manifest([meta("a", "a.txt", 1)]);

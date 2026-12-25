@@ -1,6 +1,7 @@
 # Contrat d’interface : Connexion et transferts Work
 
 - OAuth/PKCE ouvre le connecteur MCP ; lecteur et consentement intersite refusés.
+- Applications acceptées : ChatGPT et Claude, chacune avec ses propres outils. Claude utilise `cahier_files_list`, `cahier_files_begin`, `cahier_files_inventory`, `PUT /api/connect/upload/<identifiant>` et `cahier_files_commit`.
 - Le contrat historique à quatre fichiers reste distinct du transfert corpus v3 de 002.
 - Téléchargements Work vérifiés côté serveur ; secrets et URL sensibles absents des messages d’erreur.
 

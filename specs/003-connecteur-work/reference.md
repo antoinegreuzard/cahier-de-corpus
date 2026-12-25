@@ -26,6 +26,44 @@ La [procédure officielle](https://developers.openai.com/plugins/deploy/connect-
 reste soumise aux politiques du compte concernant les MCP personnalisés.
 Aucune clé administrative ou Cloudflare n’est à saisir dans Work.
 
+## Connexion depuis Claude
+
+1. Dans Claude, ajouter un connecteur personnalisé avec la même URL MCP, par
+   exemple `https://corpus-demo.exemple.workers.dev/api/mcp`.
+2. Se connecter au site avec le compte administrateur, puis **Reprendre la
+   connexion** et **Autoriser**.
+3. Activer l’exécution de code dans Claude et autoriser le domaine du Worker dans
+   ses accès réseau : les fichiers partent de cet environnement.
+4. Demander par exemple : « Ajoute ce fichier au corpus dans `Notes/` ».
+
+Claude ne transmet pas de fichiers par `openai/fileParams`. Ses outils sont :
+
+- `cahier_files_list` : chemins, tailles et empreintes du dernier corpus reçu ;
+- `cahier_files_begin` : prépare un lot de 500 fichiers au plus (`files`), avec
+  des chemins à retirer (`remove`) ou un inventaire complet (`complete: true`) ;
+- `cahier_files_inventory` : adresse pour envoyer le même lot en JSON, jusqu’à
+  20 000 fichiers ;
+- `cahier_files_commit` : valide le lot. Si des fichiers sont retirés, leur
+  nombre exact doit être confirmé dans `removed`.
+
+Chaque fichier manquant reçoit une adresse d’envoi. Le ticket, valable une heure,
+voyage dans l’en-tête `Authorization`, jamais dans l’URL. La publication suit
+l’horaire habituel. Limite : 100 Mo par fichier, celle des requêtes Cloudflare de
+l’offre gratuite. Chaque lot recopie l’inventaire du corpus : regrouper les
+fichiers plutôt que multiplier les lots.
+
+### Claude seul ou avec ChatGPT
+
+Claude peut créer et tenir le corpus sans ChatGPT. `CAHIER_CORPUS_FOLDER_ID` reste
+requis pour activer le connecteur ; sans Bibliothèque, choisir 32 caractères
+hexadécimaux. Sans `complete` ni `remove`, un lot ne retire rien.
+
+Avec les deux applications, le dernier inventaire complet l’emporte. Un transfert
+depuis la Bibliothèque ChatGPT retire du site les fichiers ajoutés seulement par
+Claude et rétablit sa version des autres. Pour confier le corpus à Claude, arrêter
+la tâche de transfert ChatGPT. Les versions remplacées ou retirées restent
+soumises à la conservation habituelle.
+
 ## Source et format
 
 Le connecteur est disponible lorsque l’installation fournit `OAUTH_KV`, `CAHIER_BACKEND_URL` et `CAHIER_CORPUS_FOLDER_ID`. Cet identifiant désigne le dossier de la Bibliothèque autorisé. Renseigner `CAHIER_CORPUS_FOLDER_PATH` pour valider aussi son chemin absolu. Le contrat historique à quatre documents utilise une liste JSON `CAHIER_LIBRARY_SCOPE` de quatre objets contenant `libraryId`, `filename` et `category`. Configurer ces valeurs à partir du dossier de son instance. Exemple fictif :
@@ -93,8 +131,8 @@ Tester d’abord la configuration dans un espace Work dédié. Vérifier le fuse
 
 ## Exploitation
 
-OAuth utilise la bibliothèque Cloudflare, PKCE, la découverte CIMD du client
-ChatGPT officiel et le scope `cahier.sync` limité à `/api/mcp`. Le consentement
+OAuth utilise la bibliothèque Cloudflare, PKCE, la découverte CIMD des clients
+officiels ChatGPT et Claude et le scope `cahier.sync` limité à `/api/mcp`. Le consentement
 exige une session administrateur et un formulaire lié au navigateur. L’endpoint
 `/api/connect/token` prend aussi en charge la révocation OAuth standard.
 

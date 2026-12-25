@@ -16,6 +16,8 @@ import {
 } from "../shared/corpus.ts";
 
 export const CORPUS_FILE_LIMIT = 256 * 1024 * 1024;
+// Cloudflare refuses larger request bodies on the Free plan.
+export const CORPUS_UPLOAD_LIMIT = 100_000_000;
 export const CORPUS_MANIFEST_LIMIT = 12 * 1024 * 1024;
 export const sha = (data: string | Uint8Array) =>
   createHash("sha256").update(data).digest("hex");
@@ -116,6 +118,21 @@ function sourceManifest(raw: unknown, sourceId: string) {
   }
   return { ...parsed.data, files };
 }
+export type CorpusUpload = {
+  path: string;
+  bytes: number;
+  sha256: string;
+  mime?: string;
+};
+export type CorpusUploadLot = {
+  files: CorpusUpload[];
+  remove?: string[];
+  // The lot describes the whole corpus: received files it omits are removed.
+  complete?: boolean;
+};
+const uploadTransport = (sha256: string) => `file_upload_${sha256}`;
+const uploadedDigest = (file: CorpusFile) =>
+  file.transportId.slice(uploadTransport("").length);
 type EntryRow = {
   library_id: string;
   path: string;
@@ -208,7 +225,9 @@ export function createCorpus(
         : [],
     };
   }
-  function begin(raw: unknown, now = new Date()) {
+  // additive: the caller changes only files whose digest is in transportId, so
+  // any stored content with the same fingerprint is known to be identical.
+  function begin(raw: unknown, now = new Date(), additive = false) {
     const m = parseManifest(raw),
       digest = sha(JSON.stringify(m));
     const rememberRoot = () => {
@@ -222,7 +241,11 @@ export function createCorpus(
     };
     const base = head(),
       id = sha(JSON.stringify([base, digest]));
-    if (base && run(base).manifest_hash === digest && m.files.every(canReuse)) {
+    if (
+      base &&
+      run(base).manifest_hash === digest &&
+      (additive || m.files.every(canReuse))
+    ) {
       rememberRoot();
       return status(base);
     }
@@ -278,17 +301,18 @@ export function createCorpus(
         const fp = fingerprint(f);
         // A null Library version is not an invented revision. Reuse requires
         // stable transport identity, size, path and an actual source timestamp.
-        const old = canReuse(f)
-          ? prior?.fingerprint === fp &&
-            prior.sha256 &&
-            !pruned.has(prior.sha256)
-            ? prior
-            : db
-                .prepare<EntryRow>(
-                  "SELECT * FROM corpus_entries WHERE library_id=? AND fingerprint=? AND sha256 IS NOT NULL AND NOT EXISTS (SELECT 1 FROM corpus_pruned_content p WHERE p.sha256=corpus_entries.sha256) ORDER BY rowid DESC LIMIT 1",
-                )
-                .get(f.libraryId, fp)
-          : undefined;
+        const old =
+          additive || canReuse(f)
+            ? prior?.fingerprint === fp &&
+              prior.sha256 &&
+              !pruned.has(prior.sha256)
+              ? prior
+              : db
+                  .prepare<EntryRow>(
+                    "SELECT * FROM corpus_entries WHERE library_id=? AND fingerprint=? AND sha256 IS NOT NULL AND NOT EXISTS (SELECT 1 FROM corpus_pruned_content p WHERE p.sha256=corpus_entries.sha256) ORDER BY rowid DESC LIMIT 1",
+                  )
+                  .get(f.libraryId, fp)
+            : undefined;
         rows.push([
           f.libraryId,
           f.path,
@@ -312,6 +336,150 @@ export function createCorpus(
       );
     });
     return status(id);
+  }
+  const entries = (runId: string) =>
+    db
+      .prepare<EntryRow>("SELECT * FROM corpus_entries WHERE run_id=?")
+      .all(runId);
+  function uploadManifest(files: CorpusFile[]) {
+    requireCorpus(typeof source === "string", "CORPUS_FOLDER_NOT_CONFIGURED");
+    // Uploads have no source folder of their own when no Library was received.
+    const path = options.folderPath ?? savedLinkRoots().at(-1) ?? "/";
+    return {
+      schema_version: 3,
+      folder: { id: source, path },
+      complete: true,
+      files,
+    };
+  }
+  const uploadRunSetting = "corpusUploadRun";
+  function removedBy(r: Run, present: EntryRow[]) {
+    const kept = new Set(present.map((e) => e.library_id));
+    return (r.base ? entries(r.base) : [])
+      .filter((e) => visible(e.path) && !kept.has(e.library_id))
+      .map((e) => e.path)
+      .sort();
+  }
+  // Merge a lot with the latest received corpus. Files it does not mention stay
+  // in place unless it is complete or removes them by name.
+  function beginUploads(
+    { files: uploads, remove = [], complete = false }: CorpusUploadLot,
+    now = new Date(),
+  ) {
+    requireCorpus(
+      uploads.length + remove.length > 0 &&
+        !(complete && remove.length) &&
+        uploads.every((f) => !isRootArchive(f.path)),
+      "INVALID_CORPUS_UPLOAD",
+    );
+    const key = (path: string) => path.normalize("NFC");
+    requireCorpus(
+      new Set(uploads.map((f) => key(f.path))).size === uploads.length,
+      "DUPLICATE_CORPUS_ID_OR_PATH",
+    );
+    const base = head();
+    const current = new Map(
+      (base ? entries(base) : []).map((e) => [
+        key(e.path),
+        { sha256: e.sha256, file: JSON.parse(e.metadata) as CorpusFile },
+      ]),
+    );
+    const listed = new Set(uploads.map((f) => key(f.path)));
+    for (const path of remove.map(key)) {
+      requireCorpus(
+        current.has(path) && !listed.has(path),
+        "CORPUS_REMOVAL_NOT_FOUND",
+      );
+      current.delete(path);
+    }
+    if (complete)
+      for (const path of current.keys())
+        if (!listed.has(path)) current.delete(path);
+    for (const { path, bytes, sha256, mime } of uploads) {
+      const prior = current.get(key(path));
+      if (prior?.sha256 === sha256) continue;
+      current.set(key(path), {
+        sha256,
+        file: {
+          libraryId:
+            prior?.file.libraryId ??
+            `libfile_upload${sha(key(path)).slice(0, 32)}`,
+          path: prior?.file.path ?? path,
+          transportId: uploadTransport(sha256),
+          // An upload carries no source revision or date. Do not invent them.
+          revision: null,
+          modifiedAt: null,
+          bytes,
+          mime: mime ?? prior?.file.mime ?? null,
+        },
+      });
+    }
+    const started = begin(
+      uploadManifest([...current.values()].map((e) => e.file)),
+      now,
+      true,
+    );
+    requireCorpus(started.run, "CORPUS_RUN_NOT_FOUND");
+    const { id, state } = started.run;
+    const present = entries(id);
+    if (state === "staging") store.setSetting(uploadRunSetting, id);
+    const removed = state === "staging" ? removedBy(started.run, present) : [];
+    return {
+      runId: id,
+      state,
+      counts: started.counts,
+      removedCount: removed.length,
+      removed: removed.slice(0, 100),
+      missing: present
+        .filter((e) => !e.sha256)
+        .map((e) => {
+          const file = JSON.parse(e.metadata) as CorpusFile;
+          const { libraryId, path, bytes } = file;
+          return { libraryId, path, bytes, sha256: uploadedDigest(file) };
+        }),
+    };
+  }
+  function awaitingUpload(runId: string, libraryId: string) {
+    requireCorpus(run(runId).state === "staging", "CORPUS_RUN_CLOSED");
+    const file = JSON.parse(entry(runId, libraryId).metadata) as CorpusFile;
+    requireCorpus(
+      file.transportId.startsWith(uploadTransport("")),
+      "CORPUS_FILE_NOT_IN_MANIFEST",
+    );
+    return { file, sha256: uploadedDigest(file) };
+  }
+  function commitUploads(runId: string, removed = 0, now = new Date()) {
+    const r = run(runId);
+    // A Library transfer needs its own second inventory. Accept only a lot.
+    requireCorpus(
+      r.receipt || store.getSetting(uploadRunSetting) === runId,
+      "CORPUS_UPLOAD_RUN_REQUIRED",
+    );
+    const present = entries(runId);
+    requireCorpus(
+      r.receipt || removedBy(r, present).length === removed,
+      "CORPUS_REMOVALS_NOT_CONFIRMED",
+    );
+    return commit(
+      runId,
+      uploadManifest(present.map((e) => JSON.parse(e.metadata) as CorpusFile)),
+      now,
+    );
+  }
+  // Latest received inventory, published or not: the base of the next lot.
+  function receivedFiles(offset = 0) {
+    const id = head();
+    const files = (id ? entries(id) : [])
+      .filter((e) => visible(e.path))
+      .sort((a, b) => (a.path < b.path ? -1 : 1));
+    return {
+      total: files.length,
+      files: files.slice(offset, offset + 500).map((e) => ({
+        path: e.path,
+        bytes: (JSON.parse(e.metadata) as CorpusFile).bytes,
+        sha256: e.sha256,
+      })),
+    };
   }
   function expected(runId: string, id: string, after: unknown) {
     requireCorpus(run(runId).state === "staging", "CORPUS_RUN_CLOSED");
@@ -688,6 +856,10 @@ export function createCorpus(
     expected,
     received,
     commit,
+    beginUploads,
+    awaitingUpload,
+    commitUploads,
+    receivedFiles,
     publishDue,
     pending,
     connection,
