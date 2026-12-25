@@ -1,14 +1,14 @@
 import { comparePaths } from "../shared/collation.ts";
 import { applicationHref } from "../shared/navigation.ts";
-import type { Express } from "express";
-import { Readable } from "node:stream";
+import type { Express, Request, Response } from "express";
+import { Readable, type Writable } from "node:stream";
 import { pipeline } from "node:stream/promises";
 import { parse, serialize, type DefaultTreeAdapterMap } from "parse5";
 import type { CorpusAccess } from "./corpus-blobs.ts";
 import { blobKey } from "./corpus-blobs.ts";
 import { CorpusError, requireCorpus, sha } from "./corpus.ts";
 import { corpusUrl, resolveCorpusLink } from "../shared/corpus.ts";
-import { inspectCorpusZip } from "./corpus-zip.ts";
+import { inspectCorpusZip, openCorpusZip } from "./corpus-zip.ts";
 import { searchOptions, folderOf, fileFormat } from "../shared/search.ts";
 import {
   DOCX_PREVIEW_BYTES,
@@ -16,6 +16,70 @@ import {
   previewKind,
 } from "../shared/file-preview.ts";
 import { docxPreview, textPreview } from "./file-preview.ts";
+
+const CORPUS_STREAM_IDLE_MS = 15_000;
+const CORPUS_STREAM_MAX_MS = 120_000;
+// Slowest sustained rate accepted, so large originals outlive the base limit.
+const CORPUS_STREAM_MIN_BYTES_PER_MS = 64;
+// Matches a browser's parallel connections. Pages with more images wait.
+const CORPUS_STREAMS_PER_READER = 6;
+const CORPUS_STREAMS_WAITING = 200;
+
+// SQLite originals stay retention-pinned until this source reader is canceled.
+// Enforce bounds here instead of relying on proxy connection behavior.
+export async function pipeCorpusBody(
+  body: ReadableStream<Uint8Array>,
+  bytes: number,
+  res: Writable,
+  disconnected: AbortSignal,
+) {
+  const reader = body.getReader();
+  const timeout = new AbortController();
+  const signal = AbortSignal.any([disconnected, timeout.signal]);
+  const maximum = setTimeout(
+    () => timeout.abort(),
+    CORPUS_STREAM_MAX_MS + bytes / CORPUS_STREAM_MIN_BYTES_PER_MS,
+  );
+  let idle: ReturnType<typeof setTimeout> | undefined;
+  let cancellation: Promise<void> | undefined;
+  const cancel = () => {
+    cancellation ??= reader.cancel().catch(() => {});
+    return cancellation;
+  };
+  const resetIdle = () => {
+    if (idle) clearTimeout(idle);
+    idle = setTimeout(() => timeout.abort(), CORPUS_STREAM_IDLE_MS);
+  };
+  const abort = () => void cancel();
+  signal.addEventListener("abort", abort, { once: true });
+  if (signal.aborted) abort();
+  else resetIdle();
+  try {
+    await pipeline(
+      Readable.from(
+        (async function* () {
+          while (true) {
+            const { done, value } = await reader.read();
+            if (done) {
+              if (idle) clearTimeout(idle);
+              idle = undefined;
+              break;
+            }
+            resetIdle();
+            yield value;
+          }
+        })(),
+      ),
+      res,
+      { signal },
+    );
+  } finally {
+    clearTimeout(maximum);
+    if (idle) clearTimeout(idle);
+    signal.removeEventListener("abort", abort);
+    await cancel();
+  }
+}
 
 export function corpusMime(path: string) {
   const ext = fileFormat(path);
@@ -81,6 +145,10 @@ export const htmlHeaders = {
     "sandbox allow-scripts; default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data:; font-src data:; connect-src 'none'; form-action 'none'; base-uri 'none'; frame-ancestors 'self'",
 };
 type Resource = { bytes: Buffer; mime: string };
+const EMBEDDED_PREVIEW_BYTES = 32 * 1024 * 1024;
+export const ARCHIVE_RESOURCE_BYTES = 24 * 1024 * 1024;
+// Members extracted for one page; missing references need no read.
+const ARCHIVE_RESOURCE_LIMIT = 2_000;
 export async function renderCorpusHtml(
   html: string,
   path: string,
@@ -90,19 +158,34 @@ export async function renderCorpusHtml(
       Partial<Pick<CorpusAccess["corpus"], "linkRoots">>;
     blobs: CorpusAccess["blobs"];
   },
-  archiveResource?: (path: string) => Promise<Resource | null>,
+  archiveResource?: (
+    path: string,
+    remainingBytes: number,
+  ) => Promise<Resource | null>,
 ) {
   const doc = parse(html);
   const roots = access.corpus.linkRoots?.();
   let embedded = Buffer.byteLength(html);
+  const archiveResources = new Map<string, Promise<Resource | null>>();
+  let extracted = 0;
   const load = async (href: string, base = path): Promise<Resource | null> => {
     const ref = resolveCorpusLink(base, href, roots);
     if (!ref) return null;
     if (archiveResource) {
-      const resource = await archiveResource(ref.path);
+      let pending = archiveResources.get(ref.path);
+      if (!pending) {
+        pending = archiveResource(ref.path, EMBEDDED_PREVIEW_BYTES - embedded);
+        archiveResources.set(ref.path, pending);
+        if (await pending) extracted++;
+        requireCorpus(
+          extracted <= ARCHIVE_RESOURCE_LIMIT,
+          "PREVIEW_TOO_LARGE_DOWNLOAD_ORIGINAL",
+        );
+      }
+      const resource = await pending;
       embedded += resource?.bytes.length || 0;
       requireCorpus(
-        embedded <= 32 * 1024 * 1024,
+        embedded <= EMBEDDED_PREVIEW_BYTES,
         "PREVIEW_TOO_LARGE_DOWNLOAD_ORIGINAL",
       );
       return resource;
@@ -111,7 +194,7 @@ export async function renderCorpusHtml(
     if (!f || f.bytes > 20 * 1024 * 1024) return null;
     embedded += f.bytes;
     requireCorpus(
-      embedded <= 32 * 1024 * 1024,
+      embedded <= EMBEDDED_PREVIEW_BYTES,
       "PREVIEW_TOO_LARGE_DOWNLOAD_ORIGINAL",
     );
     const obj = await access.blobs.get(blobKey(f.sha256), undefined, snapshot);
@@ -309,8 +392,52 @@ function neighbors(files: { path: string }[], path: string) {
     next: siblings[at + 1]?.path || null,
   };
 }
-export function mountCorpus(app: Express, access: CorpusAccess) {
+export function mountCorpus(
+  app: Express,
+  access: CorpusAccess,
+  streamPrincipal: (request: Request) => string | undefined = () => undefined,
+) {
   const { corpus, blobs } = access;
+  const streams = new Map<
+    string,
+    { active: number; waiting: (() => void)[] }
+  >();
+  // Resolves to a release function once a slot is free, or null when refused.
+  const reserveStream = async (request: Request, res: Response) => {
+    const principal = streamPrincipal(request);
+    if (!principal) return () => {};
+    const queue = streams.get(principal) || { active: 0, waiting: [] };
+    streams.set(principal, queue);
+    if (queue.active < CORPUS_STREAMS_PER_READER) queue.active++;
+    else {
+      if (queue.waiting.length >= CORPUS_STREAMS_WAITING) return null;
+      // A finishing stream hands its slot over, so `active` stays unchanged.
+      const granted = await new Promise<boolean>((resolve) => {
+        const settle = (value: boolean) => {
+          clearTimeout(timer);
+          res.off("close", leave);
+          resolve(value);
+        };
+        const grant = () => settle(true);
+        const leave = () => {
+          queue.waiting.splice(queue.waiting.indexOf(grant), 1);
+          settle(false);
+        };
+        const timer = setTimeout(leave, CORPUS_STREAM_MAX_MS);
+        res.once("close", leave);
+        queue.waiting.push(grant);
+      });
+      if (!granted) return null;
+    }
+    let released = false;
+    return () => {
+      if (released) return;
+      released = true;
+      const next = queue.waiting.shift();
+      if (next) next();
+      else if (!--queue.active) streams.delete(principal);
+    };
+  };
   app.get("/api/corpus", (req, res) => {
     try {
       res.json(
@@ -431,43 +558,49 @@ export function mountCorpus(app: Express, access: CorpusAccess) {
       }
       if (member) {
         requireCorpus(mime === "application/zip", "NOT_ARCHIVE");
-        const contents = await inspectCorpusZip(access, archive, member);
-        const memberInfo = contents.members.find(
-          (entry) => entry.path === member,
-        );
-        requireCorpus(memberInfo, "ARCHIVE_MEMBER_NOT_FOUND");
-        const memberMime = corpusMime(member);
-        requireCorpus(contents.content, "ARCHIVE_MEMBER_NOT_FOUND");
-        if (mode === "text")
-          return res.json({ body: contents.content.toString("utf8") });
-        if (mode === "html") {
-          requireCorpus(memberMime === "text/html", "NOT_HTML");
-          const html = await renderCorpusHtml(
-            contents.content.toString("utf8"),
-            member,
-            snapshot!,
-            access,
-            async (resource) => {
-              const data = await inspectCorpusZip(access, archive, resource);
-              return data.content
-                ? { bytes: data.content, mime: corpusMime(resource) }
-                : null;
-            },
+        const contents = await openCorpusZip(access, archive);
+        try {
+          const memberInfo = contents.members.find(
+            (entry) => entry.path === member,
           );
-          res.set(htmlHeaders);
-          return res.send(html);
+          requireCorpus(memberInfo, "ARCHIVE_MEMBER_NOT_FOUND");
+          const memberMime = corpusMime(member);
+          const content = await contents.read(member);
+          requireCorpus(content, "ARCHIVE_MEMBER_NOT_FOUND");
+          if (mode === "text")
+            return res.json({ body: content.toString("utf8") });
+          if (mode === "html") {
+            requireCorpus(memberMime === "text/html", "NOT_HTML");
+            const html = await renderCorpusHtml(
+              content.toString("utf8"),
+              member,
+              snapshot!,
+              access,
+              async (resource, remainingBytes) => {
+                const bytes = await contents.read(
+                  resource,
+                  Math.min(remainingBytes, ARCHIVE_RESOURCE_BYTES),
+                );
+                return bytes ? { bytes, mime: corpusMime(resource) } : null;
+              },
+            );
+            res.set(htmlHeaders);
+            return res.send(html);
+          }
+          const inline =
+            mode === "view" &&
+            /^(image\/(png|jpeg|webp)|application\/pdf)$/.test(memberMime);
+          res.set({
+            "Content-Type": memberMime,
+            "Content-Disposition": `${inline ? "inline" : "attachment"}; filename*=UTF-8''${encodeURIComponent(member.split("/").at(-1)!)}`,
+            "Content-Security-Policy":
+              "sandbox; default-src 'none'; frame-ancestors 'self'",
+            "X-Frame-Options": "SAMEORIGIN",
+          });
+          return res.send(content);
+        } finally {
+          contents.close();
         }
-        const inline =
-          mode === "view" &&
-          /^(image\/(png|jpeg|webp)|application\/pdf)$/.test(memberMime);
-        res.set({
-          "Content-Type": memberMime,
-          "Content-Disposition": `${inline ? "inline" : "attachment"}; filename*=UTF-8''${encodeURIComponent(member.split("/").at(-1)!)}`,
-          "Content-Security-Policy":
-            "sandbox; default-src 'none'; frame-ancestors 'self'",
-          "X-Frame-Options": "SAMEORIGIN",
-        });
-        return res.send(contents.content);
       }
       if (mode === "members")
         return res.json(await inspectCorpusZip(access, archive));
@@ -478,13 +611,26 @@ export function mountCorpus(app: Express, access: CorpusAccess) {
       )
         return res.status(415).json({ error: "Aperçu texte indisponible." });
       if (mode === "html") requireCorpus(mime === "text/html", "NOT_HTML");
-      const object = await blobs.get(
-        blobKey(file.sha256),
-        undefined,
-        snapshot ?? undefined,
-      );
-      requireCorpus(object, "ORIGINAL_UNAVAILABLE");
+      // Reserve before blobs.get(), which acquires the SQLite retention pin.
+      const releaseStream =
+        mode === "text" || mode === "html"
+          ? undefined
+          : await reserveStream(req, res);
+      if (releaseStream === null) {
+        if (res.destroyed) return;
+        return res.set("Retry-After", "15").status(429).json({
+          error:
+            "Trop de téléchargements sont déjà en cours. Réessayez dans un instant.",
+        });
+      }
+      let object: Awaited<ReturnType<typeof blobs.get>> = null;
       try {
+        object = await blobs.get(
+          blobKey(file.sha256),
+          undefined,
+          snapshot ?? undefined,
+        );
+        requireCorpus(object, "ORIGINAL_UNAVAILABLE");
         if (mode === "text") {
           return res.json({
             body: (await boundedBody(object.body, 24 * 1024 * 1024)).toString(
@@ -513,25 +659,26 @@ export function mountCorpus(app: Express, access: CorpusAccess) {
           "X-Frame-Options": "SAMEORIGIN",
           "Content-Length": String(file.bytes),
         });
-        const reader = object.body.getReader();
+        const disconnected = new AbortController();
+        const abort = () => disconnected.abort();
+        req.once("aborted", abort);
+        res.once("close", abort);
+        if (req.aborted || res.destroyed) abort();
         try {
-          await pipeline(
-            Readable.from(
-              (async function* () {
-                while (true) {
-                  const { done, value } = await reader.read();
-                  if (done) break;
-                  yield value;
-                }
-              })(),
-            ),
+          await pipeCorpusBody(
+            object.body,
+            file.bytes,
             res,
+            disconnected.signal,
           );
         } finally {
-          await reader.cancel();
+          req.off("aborted", abort);
+          res.off("close", abort);
         }
       } finally {
-        if (!object.body.locked) await object.body.cancel().catch(() => {});
+        if (object && !object.body.locked)
+          await object.body.cancel().catch(() => {});
+        releaseStream?.();
       }
     } catch (error) {
       const pruned =

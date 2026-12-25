@@ -78,75 +78,117 @@ export async function inspectCorpusZip(
   member?: string,
   limit = 24 * 1024 * 1024,
 ) {
-  const zip = await open(access, file);
-  return new Promise<{
-    members: { path: string; bytes: number }[];
-    content?: Buffer;
-  }>((resolve, reject) => {
-    const members: { path: string; bytes: number }[] = [];
-    let done = false;
-    let selected: yauzl.Entry | undefined;
-    const names = new Set<string>();
-    let entries = 0;
-    const fail = () => {
-      if (!done) {
-        done = true;
-        zip.close();
-        reject(new CorpusError("ARCHIVE_PREVIEW_UNAVAILABLE"));
-      }
+  const archive = await openCorpusZip(access, file);
+  try {
+    return {
+      members: archive.members,
+      content:
+        member === undefined ? undefined : await archive.read(member, limit),
     };
-    zip.on("error", fail);
-    zip.on("end", () => {
-      if (done) return;
-      if (!selected) {
+  } finally {
+    archive.close();
+  }
+}
+
+export async function openCorpusZip(
+  access: Pick<CorpusAccess, "blobs">,
+  file: ArchiveSource,
+) {
+  const zip = await open(access, file);
+  try {
+    const { members, entries } = await new Promise<{
+      members: { path: string; bytes: number }[];
+      entries: Map<string, yauzl.Entry>;
+    }>((resolve, reject) => {
+      const members: { path: string; bytes: number }[] = [];
+      let done = false;
+      const names = new Set<string>();
+      const indexed = new Map<string, yauzl.Entry>();
+      let entryCount = 0;
+      const fail = () => {
+        if (done) return;
         done = true;
-        zip.close();
-        resolve({ members });
-        return;
-      }
-      const e = selected;
-      zip.openReadStream(e, (error, stream) => {
-        if (error || !stream) return fail();
-        const chunks: Buffer[] = [];
-        let size = 0;
-        stream.on("error", fail);
-        stream.on("data", (b: Buffer) => {
-          size += b.length;
-          if (size > limit) {
-            stream.destroy();
-            fail();
-          } else chunks.push(b);
-        });
-        stream.on("end", () => {
-          if (done) return;
-          const content = Buffer.concat(chunks);
-          if (
-            content.length !== e.uncompressedSize ||
-            crc32(content) !== e.crc32
-          )
-            return fail();
-          done = true;
-          zip.close();
-          resolve({ members, content });
-        });
+        zip.removeListener("error", fail);
+        reject(new CorpusError("ARCHIVE_PREVIEW_UNAVAILABLE"));
+      };
+      zip.on("error", fail);
+      zip.on("end", () => {
+        if (done) return;
+        done = true;
+        zip.removeListener("error", fail);
+        resolve({ members, entries: indexed });
       });
-    });
-    zip.on("entry", (e: yauzl.Entry) => {
-      if (++entries > 20000 || names.has(e.fileName)) return fail();
-      names.add(e.fileName);
-      if (e.fileName.endsWith("/")) return zip.readEntry();
-      if (
-        !safeCorpusPath(e.fileName) ||
-        ((e.externalFileAttributes >>> 16) & 0xf000) === 0xa000
-      )
-        return fail();
-      members.push({ path: e.fileName, bytes: e.uncompressedSize });
-      if (member === e.fileName) {
-        if (e.uncompressedSize > limit) return fail();
-        selected = e;
-      }
+      zip.on("entry", (e: yauzl.Entry) => {
+        if (++entryCount > 20000 || names.has(e.fileName)) return fail();
+        names.add(e.fileName);
+        if (e.fileName.endsWith("/")) return zip.readEntry();
+        if (
+          !safeCorpusPath(e.fileName) ||
+          ((e.externalFileAttributes >>> 16) & 0xf000) === 0xa000
+        )
+          return fail();
+        members.push({ path: e.fileName, bytes: e.uncompressedSize });
+        indexed.set(e.fileName, e);
+        zip.readEntry();
+      });
       zip.readEntry();
     });
-    zip.readEntry();
-  });
+    let closed = false;
+    return {
+      members,
+      async read(member: string, limit = 24 * 1024 * 1024) {
+        const entry = entries.get(member);
+        if (!entry) return undefined;
+        requireCorpus(
+          entry.uncompressedSize <= limit,
+          "ARCHIVE_PREVIEW_UNAVAILABLE",
+        );
+        return new Promise<Buffer>((resolve, reject) => {
+          let done = false;
+          const fail = () => {
+            if (!done) {
+              done = true;
+              zip.removeListener("error", fail);
+              reject(new CorpusError("ARCHIVE_PREVIEW_UNAVAILABLE"));
+            }
+          };
+          zip.once("error", fail);
+          zip.openReadStream(entry, (error, stream) => {
+            if (error || !stream) return fail();
+            const chunks: Buffer[] = [];
+            let size = 0;
+            stream.on("error", fail);
+            stream.on("data", (chunk: Buffer) => {
+              size += chunk.length;
+              if (size > limit) {
+                stream.destroy();
+                fail();
+              } else chunks.push(chunk);
+            });
+            stream.on("end", () => {
+              if (done) return;
+              const content = Buffer.concat(chunks);
+              if (
+                content.length !== entry.uncompressedSize ||
+                crc32(content) !== entry.crc32
+              )
+                return fail();
+              done = true;
+              zip.removeListener("error", fail);
+              resolve(content);
+            });
+          });
+        });
+      },
+      close() {
+        if (!closed) {
+          closed = true;
+          zip.close();
+        }
+      },
+    };
+  } catch (error) {
+    zip.close();
+    throw error;
+  }
 }

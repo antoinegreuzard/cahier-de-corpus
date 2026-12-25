@@ -44,7 +44,7 @@ puis vérifier chaque résultat sans dépendre d’un autre parcours de ce domai
 puis vérifier chaque résultat sans dépendre d’un autre parcours de ce domaine.
 
 - **AC-008 · FR-008** — Étant donné des notes publiées et des versions encore privées, lorsque l’action « exporter le carnet » est effectuée, alors seules les archives publiées figurent dans un manifeste réimportable ; /feed.xml ne fournit aucun contenu.
-- **AC-009 · FR-009** — Étant donné un export en cours et une nouvelle publication, lorsque l’action « demander un second export puis interrompre le premier » est effectuée, alors le premier garde son périmètre initial ; le second est refusé puis la capacité redevient disponible.
+- **AC-009 · FR-009** — Étant donné un export en cours et une nouvelle publication, lorsque l’action « demander un second export puis interrompre le premier » est effectuée, alors le premier garde son périmètre initial ; le second est refusé pour le même accès, puis la capacité redevient disponible. Un autre accès peut exporter pendant ce temps.
 - **AC-010 · FR-010** — Étant donné un manifeste déjà importé et un ancien stockage, lorsque l’action « réimporter puis redémarrer » est effectuée, alors les identités et originaux restent lisibles sans nouvelles versions artificielles.
 
 ### Cas limites
@@ -63,7 +63,7 @@ succès ; les conditions de mise en service manuelles restent distinctes du logi
 - **FR-006** (US2) : Permettre publication manuelle administrative ou quotidienne à 20 h Paris, sans doublon et avec rattrapage après indisponibilité.
 - **FR-007** (US2) : Permettre recherche dans le texte et les métadonnées, comparaison textuelle des versions et téléchargement exact d’un original publié.
 - **FR-008** (US3) : Exporter uniquement les versions publiées du carnet, leurs originaux et métadonnées, sans secrets ni objets du corpus complet.
-- **FR-009** (US3) : Figer le périmètre au début de l’export, borner sa mémoire, refuser un export simultané et libérer sa capacité après interruption.
+- **FR-009** (US3) : Figer le périmètre au début de l’export, borner sa mémoire, refuser un export simultané du même accès, sans bloquer les autres, et libérer sa capacité après interruption.
 - **FR-010** (US3) : Réimporter un export historique sans doublonner les versions connues et conserver la lisibilité des anciennes archives après migration et redémarrage.
 
 ### Entités métier
