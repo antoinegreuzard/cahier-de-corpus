@@ -402,7 +402,7 @@ export async function handleMcp(
     sessionIdGenerator: undefined,
     enableJsonResponse: true,
     // 500 long paths do not fit in the limit used for file references.
-    maxRequestBodySize: client.app === "claude" ? 262144 : 65536,
+    maxRequestBodySize: client.app === "claude" ? 2 * 1024 * 1024 : 65536,
   });
   await server.connect(transport);
   try {
