@@ -39,7 +39,7 @@ puis vérifier chaque résultat sans dépendre d’un autre parcours de ce domai
 - **AC-004 · FR-004** — Étant donné une URL de fichier redirigée ou un contenu excessif, lorsque l’action « tenter son téléchargement » est effectuée, alors le transfert échoue sans envoyer de justificatif vers un autre hôte.
 - **AC-007 · FR-007** — Étant donné un aperçu réussi puis un état du site modifié, lorsque l’action « importer la proposition puis rejouer un import confirmé » est effectuée, alors l’aperçu obsolète exige une nouvelle vérification ; le rejeu confirmé rend le même reçu sans version ni notification supplémentaire ; les versions importées restent non publiées.
 - **AC-009 · FR-009** — Étant donné un ZIP supplémentaire, trop grand ou malformé, lorsque l’action « vérifier l’export » est effectuée, alors il est refusé avant import, sans altérer les quatre originaux existants.
-- **AC-011 · FR-011** — Étant donné un corpus reçu et un lot envoyé par Claude, lorsque l’action « envoyer les fichiers puis valider » est effectuée, alors les fichiers cités sont ajoutés ou reçoivent une version, les autres restent en place, et un ticket invalide ou des octets différents sont refusés.
+- **AC-011 · FR-011** — Étant donné un corpus reçu et un lot envoyé par Claude, lorsque l’action « envoyer les fichiers puis valider » est effectuée, alors les fichiers cités sont ajoutés ou reçoivent une version, les autres restent en place sauf retrait demandé et confirmé, et un ticket invalide ou des octets différents sont refusés.
 
 ### US3 — Interpréter les reçus (priorité P2)
 
@@ -69,7 +69,7 @@ succès ; les conditions de mise en service manuelles restent distinctes du logi
 - **FR-008** (US1) : Distinguer les permissions du transfert historique et du corpus étendu et désactiver Work en préproduction.
 - **FR-009** (US2) : Limiter le ZIP historique v2 à 10 Mio, son total décompressé à 20 Mio, chaque original à 10 Mio et le manifeste à 64 Kio ; exiger exactement les quatre fichiers canoniques et leur manifeste.
 - **FR-010** (US1) : Accepter les applications officielles ChatGPT et Claude, identifiées par leur document de métadonnées OAuth, chacune limitée à sa propre adresse de retour et à ses outils.
-- **FR-011** (US2) : Recevoir de Claude des fichiers envoyés directement avec un ticket temporaire lié au lot, contrôler taille et SHA-256, et fusionner le lot avec le dernier corpus reçu sans rien supprimer.
+- **FR-011** (US2) : Recevoir de Claude des fichiers envoyés directement avec un ticket temporaire lié au lot, contrôler taille et SHA-256, et fusionner le lot avec le dernier corpus reçu. Permettre un premier corpus, un inventaire complet et des retraits confirmés sans dépendre de ChatGPT.
 
 ### Entités métier
 

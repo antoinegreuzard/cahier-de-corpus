@@ -30,7 +30,7 @@ import {
   CORPUS_MANIFEST_LIMIT,
   parseCorpusManifest,
   requireCorpus,
-  type CorpusUpload,
+  type CorpusUploadLot,
 } from "../server/corpus.ts";
 import {
   readManifest,
@@ -531,7 +531,7 @@ export class CahierArchive extends DurableObject<RetentionEnvironment> {
           3 * CORPUS_MANIFEST_LIMIT,
           this.corpusBlobs.pinned(),
         );
-        const started = this.corpus.beginUploads(args.files as CorpusUpload[]);
+        const started = this.corpus.beginUploads(args.lot as CorpusUploadLot);
         if (started.state === "staging")
           this.corpusRetention.anticipate(started.runId);
         return finish({ ...started, storage: this.corpusRetention.progress() });
@@ -546,10 +546,15 @@ export class CahierArchive extends DurableObject<RetentionEnvironment> {
           args.body as ReadableStream<Uint8Array>,
         );
       if (operation === "upload-commit") {
-        const receipt = this.corpus.commitUploads(String(args.runId));
+        const receipt = this.corpus.commitUploads(
+          String(args.runId),
+          Number(args.removed) || 0,
+        );
         await this.schedule();
         return finish(receipt);
       }
+      if (operation === "upload-list")
+        return this.corpus.receivedFiles(Number(args.offset) || 0);
       if (operation === "status")
         return {
           ...this.corpus.status(

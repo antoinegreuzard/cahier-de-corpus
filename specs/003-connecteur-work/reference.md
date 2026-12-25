@@ -36,20 +36,33 @@ Aucune clé administrative ou Cloudflare n’est à saisir dans Work.
    ses accès réseau : les fichiers partent de cet environnement.
 4. Demander par exemple : « Ajoute ce fichier au corpus dans `Notes/` ».
 
-Claude ne transmet pas de fichiers par `openai/fileParams`. `cahier_files_begin`
-reçoit les chemins, tailles et SHA-256 (500 fichiers au plus) et rend, pour chaque
-fichier manquant, une adresse d’envoi et un ticket valable une heure. Le ticket
-voyage dans l’en-tête `Authorization`, jamais dans l’URL. `cahier_files_commit`
-valide le lot ; la publication suit l’horaire habituel. Limite : 100 Mo par
-fichier, celle des requêtes Cloudflare de l’offre gratuite. Chaque lot recopie
-l’inventaire du corpus : regrouper les fichiers plutôt que multiplier les lots.
+Claude ne transmet pas de fichiers par `openai/fileParams`. Ses outils sont :
 
-Un lot de Claude ajoute ou met à jour, sans jamais supprimer. L’inventaire envoyé
-par ChatGPT reste en revanche **complet** : un transfert ultérieur depuis la
-Bibliothèque retire du site les fichiers ajoutés seulement par Claude et rétablit
-la version de la Bibliothèque pour ceux qu’elle contient. Les versions remplacées
-restent soumises à la conservation habituelle. Pour garder un ajout, le placer
-aussi dans la Bibliothèque.
+- `cahier_files_list` : chemins, tailles et empreintes du dernier corpus reçu ;
+- `cahier_files_begin` : prépare un lot de 500 fichiers au plus (`files`), avec
+  des chemins à retirer (`remove`) ou un inventaire complet (`complete: true`) ;
+- `cahier_files_inventory` : adresse pour envoyer le même lot en JSON, jusqu’à
+  20 000 fichiers ;
+- `cahier_files_commit` : valide le lot. Si des fichiers sont retirés, leur
+  nombre exact doit être confirmé dans `removed`.
+
+Chaque fichier manquant reçoit une adresse d’envoi. Le ticket, valable une heure,
+voyage dans l’en-tête `Authorization`, jamais dans l’URL. La publication suit
+l’horaire habituel. Limite : 100 Mo par fichier, celle des requêtes Cloudflare de
+l’offre gratuite. Chaque lot recopie l’inventaire du corpus : regrouper les
+fichiers plutôt que multiplier les lots.
+
+### Claude seul ou avec ChatGPT
+
+Claude peut créer et tenir le corpus sans ChatGPT. `CAHIER_CORPUS_FOLDER_ID` reste
+requis pour activer le connecteur ; sans Bibliothèque, choisir 32 caractères
+hexadécimaux. Sans `complete` ni `remove`, un lot ne retire rien.
+
+Avec les deux applications, le dernier inventaire complet l’emporte. Un transfert
+depuis la Bibliothèque ChatGPT retire du site les fichiers ajoutés seulement par
+Claude et rétablit sa version des autres. Pour confier le corpus à Claude, arrêter
+la tâche de transfert ChatGPT. Les versions remplacées ou retirées restent
+soumises à la conservation habituelle.
 
 ## Source et format
 

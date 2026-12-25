@@ -6,13 +6,18 @@ import { TransferError } from "../server/library-transfer.ts";
 import { transferFailure } from "../server/transfer-failure.ts";
 import { SITE_NAME } from "../shared/branding.ts";
 import { previousInstallationNamespace } from "../shared/installation-names.ts";
-import { CORPUS_UPLOAD_LIMIT, safeCorpusPath } from "../server/corpus.ts";
 import { archive, type ConnectionIdentity } from "./connection.ts";
 import {
   connectionOrigins,
   type ConnectionClient,
 } from "./connection-clients.ts";
-import { createUploadTicket, UPLOAD_PATH } from "./upload-ticket.ts";
+import {
+  createUploadTicket,
+  INVENTORY,
+  UPLOAD_PATH,
+  uploadInstructions,
+  uploadLot,
+} from "./upload-ticket.ts";
 
 const fileSchema = z.object({
   download_url: z.string().max(16384),
@@ -120,42 +125,47 @@ export async function handleMcp(
   // short-lived ticket used to send the bytes straight to the Worker.
   if (client.app === "claude") {
     registerTool(
+      "cahier_files_list",
+      {
+        title: "Lister les fichiers du corpus",
+        description:
+          "Chemins, tailles et SHA-256 du dernier corpus reçu, publié ou en attente de publication. Pages de 500 fichiers : avancer offset jusqu’à total. À consulter avant un envoi pour reprendre les chemins existants et repérer ce qui a changé.",
+        inputSchema: { offset: z.number().int().min(0).optional() },
+        annotations,
+        _meta: { securitySchemes: corpusSecurity },
+      },
+      (args) => corpusCall("upload-list", args),
+    );
+    registerTool(
       "cahier_files_begin",
       {
         title: "Préparer un envoi de fichiers",
         description:
-          'Prépare l’ajout ou la mise à jour de fichiers dans le corpus. files : chemin relatif dans le corpus, taille en octets et SHA-256 de chaque original, calculés sur les octets réels. Les fichiers non cités restent en place et rien n’est supprimé. Regrouper les fichiers en un seul lot. Vérifier d’abord les chemins avec l’utilisateur : un chemin existant reçoit une nouvelle version. Si state vaut staging, envoyer ensuite les octets inchangés de chaque élément de missing vers son uploadUrl, depuis l’environnement d’exécution de code : curl --fail-with-body -T FICHIER -H "Authorization: Bearer TICKET" UPLOAD_URL. Puis appeler cahier_files_commit. Sinon, tout est déjà présent. Relancer avec les mêmes fichiers rend le même runId, les fichiers restants et un nouveau ticket. Ne jamais afficher le ticket. Aucun fichier publié ne change.',
-        inputSchema: {
-          files: z
-            .array(
-              z.object({
-                path: z.string().refine(safeCorpusPath),
-                bytes: z.number().int().min(1).max(CORPUS_UPLOAD_LIMIT),
-                sha256: z.string().regex(/^[a-f0-9]{64}$/),
-                mime: z.string().min(1).max(200).optional(),
-              }),
-            )
-            .min(1)
-            .max(500),
-        },
+          'Prépare un lot : fichiers à ajouter ou à mettre à jour (files), chemins à retirer (remove). files : chemin relatif dans le corpus, taille en octets et SHA-256 de chaque original, calculés sur les octets réels. Par défaut les fichiers non cités restent en place. complete=true décrit le corpus entier et retire tout fichier non cité : réserver à un dossier source complet, sans remove. Au-delà de 500 fichiers, utiliser cahier_files_inventory. Regrouper les fichiers en un seul lot et vérifier d’abord les chemins avec l’utilisateur. Si state vaut staging, envoyer les octets inchangés de chaque élément de missing vers son uploadUrl, depuis l’environnement d’exécution de code : curl --fail-with-body -T FICHIER -H "Authorization: Bearer TICKET" UPLOAD_URL. Puis appeler cahier_files_commit. Sinon, tout est déjà présent. Relancer avec le même lot rend le même runId, les fichiers restants et un nouveau ticket. Ne jamais afficher le ticket. Aucun fichier publié ne change.',
+        inputSchema: uploadLot(500),
         annotations: { ...annotations, readOnlyHint: false },
         _meta: { securitySchemes: corpusSecurity },
       },
-      ({ files }) =>
-        corpusCall("upload-begin", { files }, (result) => {
-          if (result.state !== "staging") return result;
-          const ticket = createUploadTicket(
-            env,
-            identity.userId,
-            String(result.runId),
-          );
-          const missing = result.missing as { libraryId: string }[];
+      (lot) =>
+        corpusCall("upload-begin", { lot }, (result) =>
+          uploadInstructions(env, identity.userId, result),
+        ),
+    );
+    registerTool(
+      "cahier_files_inventory",
+      {
+        title: "Préparer un grand envoi de fichiers",
+        description:
+          'Pour un lot de plus de 500 fichiers (20 000 au plus). Rend une adresse et un ticket pour y envoyer un fichier JSON contenant les mêmes champs que cahier_files_begin ({"files":[…],"complete":true}) : curl --fail-with-body -T inventaire.json -H "Authorization: Bearer TICKET" UPLOAD_URL. La réponse est celle de cahier_files_begin, avec un nouveau ticket pour les fichiers. L’enregistrer dans un fichier et la traiter par script. Ne jamais afficher le ticket.',
+        inputSchema: {},
+        annotations,
+        _meta: { securitySchemes: corpusSecurity },
+      },
+      () =>
+        corpusCall("status", {}, () => {
+          const ticket = createUploadTicket(env, identity.userId, INVENTORY);
           return {
-            ...result,
-            missing: missing.map(({ libraryId, ...file }) => ({
-              ...file,
-              uploadUrl: `${env.CAHIER_BACKEND_URL}${UPLOAD_PATH}${libraryId}`,
-            })),
+            uploadUrl: `${env.CAHIER_BACKEND_URL}${UPLOAD_PATH}${INVENTORY}`,
             ticket: ticket.token,
             ticketExpiresAt: ticket.expiresAt,
           };
@@ -166,9 +176,16 @@ export async function handleMcp(
       {
         title: "Valider un envoi de fichiers",
         description:
-          "Valide atomiquement le lot préparé par cahier_files_begin une fois tous ses fichiers reçus. Rend un reçu durable. Publication automatique à 20 h Paris, ou après validation si cette heure est passée. CORPUS_INCOMPLETE : terminer les envois. CORPUS_BASE_CHANGED_REINVENTORY_REQUIRED : le corpus a changé entre-temps, reprendre avec cahier_files_begin. Répéter rend le même reçu sans doublon.",
-        inputSchema: { runId: z.string() },
-        annotations: { ...annotations, readOnlyHint: false },
+          "Valide atomiquement le dernier lot préparé une fois tous ses fichiers reçus. Si removedCount n’est pas nul, montrer à l’utilisateur les chemins retirés et obtenir son accord, puis passer ce nombre dans removed. Rend un reçu durable. Publication automatique à 20 h Paris, ou après validation si cette heure est passée. CORPUS_INCOMPLETE : terminer les envois. CORPUS_REMOVALS_NOT_CONFIRMED : removed ne correspond pas à removedCount. CORPUS_UPLOAD_RUN_REQUIRED ou CORPUS_BASE_CHANGED_REINVENTORY_REQUIRED : reprendre la préparation du lot. Répéter rend le même reçu sans doublon.",
+        inputSchema: {
+          runId: z.string(),
+          removed: z.number().int().min(0).optional(),
+        },
+        annotations: {
+          ...annotations,
+          readOnlyHint: false,
+          destructiveHint: true,
+        },
         _meta: { securitySchemes: corpusSecurity },
       },
       (args) => corpusCall("upload-commit", args),

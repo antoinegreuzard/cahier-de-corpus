@@ -1,9 +1,29 @@
 import { createHmac, timingSafeEqual } from "node:crypto";
+import { z } from "zod";
+import { CORPUS_UPLOAD_LIMIT, safeCorpusPath } from "../server/corpus.ts";
 
 export const UPLOAD_PATH = "/api/connect/upload/";
 const TICKET_TTL = 60 * 60_000;
 
 type Keys = Pick<Env, "CAHIER_ADMIN_TOKEN" | "CAHIER_VIEWER_TOKEN">;
+export const INVENTORY = "inventory";
+const path = z.string().refine(safeCorpusPath);
+export const uploadLot = (limit: number) => ({
+  files: z
+    .array(
+      z.object({
+        path,
+        bytes: z.number().int().min(1).max(CORPUS_UPLOAD_LIMIT),
+        sha256: z.string().regex(/^[a-f0-9]{64}$/),
+        mime: z.string().min(1).max(200).optional(),
+      }),
+    )
+    .max(limit),
+  remove: z.array(path).max(limit).optional(),
+  complete: z.boolean().optional(),
+});
+
+// runId is INVENTORY for a ticket that may only submit a lot description.
 type Ticket = { userId: string; runId: string; expiresAt: number };
 
 // Rotating either private key revokes outstanding tickets, as it does tokens.
@@ -48,4 +68,24 @@ export function readUploadTicket(
     Buffer.from(payload, "base64url").toString("utf8"),
   ) as Ticket;
   return ticket.expiresAt > now ? ticket : null;
+}
+
+// Adds what the client needs to send the missing bytes of a prepared lot.
+export function uploadInstructions(
+  env: Keys & { CAHIER_BACKEND_URL: string },
+  userId: string,
+  result: Record<string, unknown>,
+) {
+  if (result.state !== "staging") return result;
+  const ticket = createUploadTicket(env, userId, String(result.runId));
+  const missing = result.missing as { libraryId: string }[];
+  return {
+    ...result,
+    missing: missing.map(({ libraryId, ...file }) => ({
+      ...file,
+      uploadUrl: `${env.CAHIER_BACKEND_URL}${UPLOAD_PATH}${libraryId}`,
+    })),
+    ticket: ticket.token,
+    ticketExpiresAt: ticket.expiresAt,
+  };
 }

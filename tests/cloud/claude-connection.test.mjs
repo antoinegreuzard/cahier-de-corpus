@@ -137,7 +137,7 @@ test("Claude connector: consent, direct uploads and coexistence with Library tra
     const html = await page.text();
     assert.equal(page.status, 200, html);
     assert.match(html, /Autoriser Claude/);
-    assert.match(html, /sans supprimer les autres/);
+    assert.match(html, /en mettre à jour ou en retirer/);
     assert.match(
       page.headers.get("content-security-policy"),
       /form-action 'self' https:\/\/chatgpt\.com https:\/\/claude\.ai;/,
@@ -213,7 +213,9 @@ test("Claude connector: consent, direct uploads and coexistence with Library tra
     assert.deepEqual(
       (await rpc("tools/list", {})).tools.map((tool) => tool.name),
       [
+        "cahier_files_list",
         "cahier_files_begin",
+        "cahier_files_inventory",
         "cahier_files_commit",
         "cahier_corpus_status",
         "get_profile",
@@ -223,11 +225,10 @@ test("Claude connector: consent, direct uploads and coexistence with Library tra
       (await rpc("tools/list", {}, "https://evil.example")).status,
       403,
     );
-    // Without any received corpus there is no configured root to merge into.
-    assert.deepEqual(
-      await call("cahier_files_begin", { files: [describe("a.md", "a")] }),
-      { error: "CORPUS_FOLDER_NOT_CONFIGURED" },
-    );
+    assert.deepEqual(await call("cahier_files_list", {}), {
+      total: 0,
+      files: [],
+    });
   });
 
   await publish(await receiveLibrary());
@@ -323,5 +324,44 @@ test("Claude connector: consent, direct uploads and coexistence with Library tra
     });
     const receipt = await commitLibrary(runId);
     assert.equal(receipt.files, 2, receipt.error);
+  });
+
+  await t.test("a complete inventory replaces the corpus", async () => {
+    const all = Object.fromEntries(
+      Array.from({ length: 501 }, (_, i) => [`Dossier/${i}.txt`, `n° ${i}`]),
+    );
+    const body = JSON.stringify({
+      files: Object.entries(all).map(([path, text]) => describe(path, text)),
+      complete: true,
+    });
+    const { uploadUrl, ticket } = await call("cahier_files_inventory", {});
+    // A lot ticket cannot submit another inventory, nor the reverse.
+    assert.equal((await upload(uploadUrl, prepared.ticket, body)).status, 400);
+    assert.equal(
+      (await upload(prepared.missing[0].uploadUrl, ticket, "x")).status,
+      422,
+    );
+    assert.equal((await upload(uploadUrl, ticket, "{}")).status, 400);
+    const response = await upload(uploadUrl, ticket, body);
+    const lot = await response.json();
+    assert.equal(response.status, 200, JSON.stringify(lot));
+    assert.equal(lot.missing.length, 501);
+    assert.equal(lot.removedCount, 2);
+    for (let i = 0; i < lot.missing.length; i += 25)
+      await Promise.all(
+        lot.missing.slice(i, i + 25).map(async (file) => {
+          const sent = await upload(file.uploadUrl, lot.ticket, all[file.path]);
+          assert.equal(sent.status, 200, await sent.text());
+        }),
+      );
+    const { runId } = lot;
+    assert.deepEqual(await call("cahier_files_commit", { runId }), {
+      error: "CORPUS_REMOVALS_NOT_CONFIRMED",
+    });
+    const receipt = await call("cahier_files_commit", { runId, removed: 2 });
+    assert.equal(receipt.files, 501, receipt.error);
+    const list = await call("cahier_files_list", { offset: 500 });
+    assert.equal(list.total, 501);
+    assert.equal(list.files.length, 1);
   });
 });

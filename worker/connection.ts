@@ -12,8 +12,18 @@ import { previousInstallationNamespace } from "../shared/installation-names.ts";
 import { handleMcp } from "./mcp.ts";
 import { archive } from "./archive.ts";
 import { connectionClient, connectionOrigins } from "./connection-clients.ts";
-import { readUploadTicket, UPLOAD_PATH } from "./upload-ticket.ts";
-import { CORPUS_UPLOAD_LIMIT } from "../server/corpus.ts";
+import {
+  INVENTORY,
+  readUploadTicket,
+  UPLOAD_PATH,
+  uploadInstructions,
+  uploadLot,
+} from "./upload-ticket.ts";
+import { z } from "zod";
+import {
+  CORPUS_MANIFEST_LIMIT,
+  CORPUS_UPLOAD_LIMIT,
+} from "../server/corpus.ts";
 
 export { archive };
 
@@ -86,6 +96,28 @@ function authServer(env: WorkEnv, issuer: string, resource: string) {
     onError: () => undefined,
   });
 }
+async function boundedBody(
+  body: ReadableStream<Uint8Array> | null,
+  limit: number,
+) {
+  const reader = body?.getReader();
+  const chunks: Uint8Array[] = [];
+  let size = 0;
+  if (reader) {
+    try {
+      while (true) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        size += value.byteLength;
+        if (size > limit) return null;
+        chunks.push(value);
+      }
+    } finally {
+      await reader.cancel();
+    }
+  }
+  return Buffer.concat(chunks);
+}
 async function receiveUpload(request: Request, env: WorkEnv, id: string) {
   const reply = (body: Record<string, unknown>, status: number) =>
     Response.json(body, { status, headers: { "Cache-Control": "no-store" } });
@@ -94,6 +126,22 @@ async function receiveUpload(request: Request, env: WorkEnv, id: string) {
   const ticket = readUploadTicket(env, request.headers.get("authorization"));
   if (!ticket || ticket.userId !== (await archive(env).connectionUserId()))
     return reply({ error: "UPLOAD_TICKET_INVALID" }, 401);
+  if (id === INVENTORY && ticket.runId === INVENTORY) {
+    let lot: unknown;
+    try {
+      const body = await boundedBody(request.body, CORPUS_MANIFEST_LIMIT);
+      if (!body) return reply({ error: "INVENTORY_TOO_LARGE" }, 413);
+      lot = z.object(uploadLot(20000)).parse(JSON.parse(body.toString("utf8")));
+    } catch {
+      return reply({ error: "INVALID_CORPUS_UPLOAD" }, 400);
+    }
+    const result = (await archive(env).corpusOperation("upload-begin", {
+      lot,
+    })) as Record<string, unknown>;
+    return "error" in result
+      ? reply(result, 422)
+      : reply(uploadInstructions(env, ticket.userId, result), 200);
+  }
   if (!/^libfile_[a-zA-Z0-9]+$/.test(id) || !request.body)
     return reply({ error: "INVALID_CORPUS_UPLOAD" }, 400);
   if (Number(request.headers.get("content-length")) > CORPUS_UPLOAD_LIMIT)
@@ -196,7 +244,7 @@ export async function connectionRoute(
         const accessDescription = !scopes.includes("cahier.corpus")
           ? "Accès administrateur limité aux quatre documents configurés : consulter leur état, vérifier un export de la Bibliothèque et préparer les nouvelles versions pour la publication habituelle."
           : client.app === "claude"
-            ? "Ajouter des fichiers au corpus ou en mettre à jour, sans supprimer les autres, conserver leur historique et préparer leur publication à 20 h Paris ou après la fin de l’envoi en cas de retard."
+            ? "Consulter la liste des fichiers du corpus, en ajouter, en mettre à jour ou en retirer, conserver leur historique et préparer leur publication à 20 h Paris ou après la fin de l’envoi en cas de retard."
             : "Accès au dossier de la Bibliothèque configuré et à tous ses sous-dossiers : transférer les originaux, conserver leur historique et préparer une publication complète à 20 h Paris ou après la fin du transfert en cas de retard.";
         const permissions = connectionScopes(details.scope, previous).map(
           (scope) => escape(scopeLabels.get(scope) || scope),
@@ -212,23 +260,9 @@ export async function connectionRoute(
         return page("<h1>Origine refusée</h1>", undefined, 403);
       if (Number(request.headers.get("content-length")) > 16384)
         return new Response(null, { status: 413 });
-      const reader = canonical.body?.getReader();
-      const chunks: Uint8Array[] = [];
-      let size = 0;
-      if (reader) {
-        try {
-          while (true) {
-            const { done, value } = await reader.read();
-            if (done) break;
-            size += value.byteLength;
-            if (size > 16384) return new Response(null, { status: 413 });
-            chunks.push(value);
-          }
-        } finally {
-          await reader.cancel();
-        }
-      }
-      const form = new URLSearchParams(Buffer.concat(chunks).toString("utf8"));
+      const body = await boundedBody(canonical.body, 16384);
+      if (!body) return new Response(null, { status: 413 });
+      const form = new URLSearchParams(body.toString("utf8"));
       const handle = form.get("handle") || "";
       if (form.get("decision") !== "approve") {
         const denied = await oauth.denyConsent(canonical, handle);
