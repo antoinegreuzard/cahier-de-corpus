@@ -286,7 +286,9 @@
         "worker/mcp.ts",
         "server/library-transfer.ts",
         "server/work-file.ts",
-        "server/sync-status.ts"
+        "server/sync-status.ts",
+        "worker/connection-clients.ts",
+        "worker/upload-ticket.ts"
       ],
       "requirements": [
         {
@@ -368,6 +370,26 @@
           "acceptance": "AC-009",
           "task": "T004",
           "tests": ["tests/integration/library-transfer.test.mjs"],
+          "manual": null
+        },
+        {
+          "id": "FR-010",
+          "story": "US1",
+          "acceptance": "AC-010",
+          "task": "T009",
+          "tests": ["tests/cloud/claude-connection.test.mjs"],
+          "manual": null
+        },
+        {
+          "id": "FR-011",
+          "story": "US2",
+          "acceptance": "AC-011",
+          "task": "T010",
+          "tests": [
+            "tests/cloud/claude-connection.test.mjs",
+            "tests/integration/corpus.test.mjs",
+            "tests/unit/upload-ticket.test.mjs"
+          ],
           "manual": null
         }
       ]

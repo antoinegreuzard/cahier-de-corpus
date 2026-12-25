@@ -45,3 +45,5 @@ tâche documentaire terminée et ne sont pas une autorisation de déploiement.
 
 - [x] T007 [US3] Contrôler la connexion du plugin et lire le dernier reçu avec `get_profile` et `cahier_sync_status` ; consigner la preuve partielle de FR-006 dans `specs/validation.md`.
 - [x] T008 [US3] Décrire deux essais Work v3 pour FR-006 : transfert de fichiers fictifs et rejeu des mêmes données. Vérifier les reçus et préciser le périmètre de la recette dans `specs/validation.md`.
+- [x] T009 [US1] FR-010 — Autoriser Claude dans `worker/connection.ts` et `worker/connection-clients.ts` ; tests dans `tests/cloud/claude-connection.test.mjs`.
+- [x] T010 [US2] FR-011 — Recevoir et fusionner les envois directs dans `worker/mcp.ts`, `worker/upload-ticket.ts` et `server/corpus.ts` ; tests cloud et intégration.

@@ -25,7 +25,7 @@ Les lecteurs prennent en charge le texte et plusieurs formats structurés. Les i
 
 Les connexions par clé ouvrent des sessions de huit heures. Les profils historiques Node et Cloudflare acceptent également les comptes OAuth. L’administration peut déléguer des accès en consultation et les révoquer. La publication rend les nouvelles versions accessibles aux lecteurs autorisés. [Spécification des comptes](specs/006-connexion-comptes/spec.md) · [Spécification des sessions](specs/007-sessions-privees/spec.md)
 
-Le connecteur Work/MCP transfère le corpus dans le profil Cloudflare historique. Les nouvelles installations peuvent synchroniser un dossier, Google Drive, OneDrive ou Amazon S3. Les transferts reprennent les fichiers déjà vérifiés et la publication s’effectue après validation du lot. [Transfert du corpus](specs/002-corpus-complet/spec.md) · [Connexion Work/MCP](specs/003-connecteur-work/spec.md)
+Le connecteur MCP reçoit le corpus depuis ChatGPT Work, ou des ajouts depuis Claude, dans le profil Cloudflare historique. Les nouvelles installations peuvent synchroniser un dossier, Google Drive, OneDrive ou Amazon S3. Les transferts reprennent les fichiers déjà vérifiés et la publication s’effectue après validation du lot. [Transfert du corpus](specs/002-corpus-complet/spec.md) · [Connexion Work/MCP](specs/003-connecteur-work/spec.md)
 
 ## Développer et vérifier
 

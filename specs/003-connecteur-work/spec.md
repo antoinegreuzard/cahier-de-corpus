@@ -26,6 +26,7 @@ puis vérifier chaque résultat sans dépendre d’un autre parcours de ce domai
 - **AC-001 · FR-001** — Étant donné un lecteur ou une origine étrangère, lorsque l’action « demander le consentement » est effectuée, alors l’accès est refusé ; un administrateur peut consentir avec protection du retour.
 - **AC-002 · FR-002** — Étant donné une connexion consentie, lorsque l’action « redémarrer, renouveler puis révoquer » est effectuée, alors les opérations autorisées survivent au redémarrage puis sont refusées après révocation.
 - **AC-008 · FR-008** — Étant donné un jeton sans permission corpus ou un aperçu isolé, lorsque l’action « demander les outils du corpus ou Work » est effectuée, alors les opérations hors permission et les intégrations désactivées sont refusées.
+- **AC-010 · FR-010** — Étant donné une demande de connexion de ChatGPT ou de Claude, lorsque l’action « demander le consentement » est effectuée, alors seule l’adresse de retour officielle de cette application est acceptée et toute autre application est refusée.
 
 ### US2 — Vérifier et réceptionner un transfert (priorité P2)
 
@@ -38,6 +39,7 @@ puis vérifier chaque résultat sans dépendre d’un autre parcours de ce domai
 - **AC-004 · FR-004** — Étant donné une URL de fichier redirigée ou un contenu excessif, lorsque l’action « tenter son téléchargement » est effectuée, alors le transfert échoue sans envoyer de justificatif vers un autre hôte.
 - **AC-007 · FR-007** — Étant donné un aperçu réussi puis un état du site modifié, lorsque l’action « importer la proposition puis rejouer un import confirmé » est effectuée, alors l’aperçu obsolète exige une nouvelle vérification ; le rejeu confirmé rend le même reçu sans version ni notification supplémentaire ; les versions importées restent non publiées.
 - **AC-009 · FR-009** — Étant donné un ZIP supplémentaire, trop grand ou malformé, lorsque l’action « vérifier l’export » est effectuée, alors il est refusé avant import, sans altérer les quatre originaux existants.
+- **AC-011 · FR-011** — Étant donné un corpus reçu et un lot envoyé par Claude, lorsque l’action « envoyer les fichiers puis valider » est effectuée, alors les fichiers cités sont ajoutés ou reçoivent une version, les autres restent en place, et un ticket invalide ou des octets différents sont refusés.
 
 ### US3 — Interpréter les reçus (priorité P2)
 
@@ -66,6 +68,8 @@ succès ; les conditions de mise en service manuelles restent distinctes du logi
 - **FR-007** (US2) : Séparer aperçu en lecture seule et import lié à sa proposition ; refuser une proposition devenue obsolète et rendre le reçu atomique et idempotent. Un import confirmé prépare les versions sans jamais les publier.
 - **FR-008** (US1) : Distinguer les permissions du transfert historique et du corpus étendu et désactiver Work en préproduction.
 - **FR-009** (US2) : Limiter le ZIP historique v2 à 10 Mio, son total décompressé à 20 Mio, chaque original à 10 Mio et le manifeste à 64 Kio ; exiger exactement les quatre fichiers canoniques et leur manifeste.
+- **FR-010** (US1) : Accepter les applications officielles ChatGPT et Claude, identifiées par leur document de métadonnées OAuth, chacune limitée à sa propre adresse de retour et à ses outils.
+- **FR-011** (US2) : Recevoir de Claude des fichiers envoyés directement avec un ticket temporaire lié au lot, contrôler taille et SHA-256, et fusionner le lot avec le dernier corpus reçu sans rien supprimer.
 
 ### Entités métier
 
@@ -75,8 +79,8 @@ succès ; les conditions de mise en service manuelles restent distinctes du logi
 
 ## Critères de succès
 
-- **SC-001** : le parcours « Consentir à une connexion limitée » produit tous les résultats de AC-001, AC-002, AC-008 ; aucun refus attendu ne devient un succès et aucun état indiqué comme incomplet n’est présenté comme terminé.
-- **SC-002** : le parcours « Vérifier et réceptionner un transfert » produit tous les résultats de AC-003, AC-004, AC-007, AC-009 ; aucun refus attendu ne devient un succès et aucun état indiqué comme incomplet n’est présenté comme terminé.
+- **SC-001** : le parcours « Consentir à une connexion limitée » produit tous les résultats de AC-001, AC-002, AC-008, AC-010 ; aucun refus attendu ne devient un succès et aucun état indiqué comme incomplet n’est présenté comme terminé.
+- **SC-002** : le parcours « Vérifier et réceptionner un transfert » produit tous les résultats de AC-003, AC-004, AC-007, AC-009, AC-011 ; aucun refus attendu ne devient un succès et aucun état indiqué comme incomplet n’est présenté comme terminé.
 - **SC-003** : le parcours « Interpréter les reçus » produit tous les résultats de AC-005, AC-006 ; aucun refus attendu ne devient un succès et aucun état indiqué comme incomplet n’est présenté comme terminé.
 
 ## Hypothèses, dépendances et exclusions

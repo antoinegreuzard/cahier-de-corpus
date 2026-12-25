@@ -30,8 +30,13 @@ import {
   CORPUS_MANIFEST_LIMIT,
   parseCorpusManifest,
   requireCorpus,
+  type CorpusUpload,
 } from "../server/corpus.ts";
-import { readManifest, receiveCorpusFile } from "./corpus-transfer.ts";
+import {
+  readManifest,
+  receiveCorpusFile,
+  receiveCorpusUpload,
+} from "./corpus-transfer.ts";
 import { readCorpusPack, PACK_LIMIT } from "../server/corpus-pack.ts";
 import { downloadWorkFile } from "../server/work-file.ts";
 import {
@@ -480,14 +485,20 @@ export class CahierArchive extends DurableObject<RetentionEnvironment> {
       !/^[a-f0-9]{32}$/.test(folderId ?? "")
     )
       return { error: "CORPUS_FOLDER_NOT_CONFIGURED" };
-    const tracked = operation === "begin" || operation === "commit";
+    const phase = operation.replace(/^upload-(begin|commit)$/, "$1");
+    const tracked = phase === "begin" || phase === "commit";
     const previousAlarm = this.corpusRetention.next();
     const at = new Date().toISOString();
     const record = (outcome: string, code?: string) => {
       if (tracked)
         this.store.setSetting(
           "corpusLastAttempt",
-          JSON.stringify({ at, operation, outcome, ...(code ? { code } : {}) }),
+          JSON.stringify({
+            at,
+            operation: phase,
+            outcome,
+            ...(code ? { code } : {}),
+          }),
         );
     };
     const finish = <T>(value: T) => {
@@ -513,6 +524,31 @@ export class CahierArchive extends DurableObject<RetentionEnvironment> {
         if (started.run?.state === "staging")
           this.corpusRetention.anticipate(started.run.id);
         return finish({ ...started, storage: this.corpusRetention.progress() });
+      }
+      if (operation === "upload-begin") {
+        this.corpusRetention.makeRoom(
+          0,
+          3 * CORPUS_MANIFEST_LIMIT,
+          this.corpusBlobs.pinned(),
+        );
+        const started = this.corpus.beginUploads(args.files as CorpusUpload[]);
+        if (started.state === "staging")
+          this.corpusRetention.anticipate(started.runId);
+        return finish({ ...started, storage: this.corpusRetention.progress() });
+      }
+      if (operation === "upload")
+        return await receiveCorpusUpload(
+          this.corpus,
+          (libraryId, key) =>
+            this.corpusR2?.writer(libraryId, key) ?? this.corpusBlobs,
+          String(args.runId),
+          String(args.libraryId),
+          args.body as ReadableStream<Uint8Array>,
+        );
+      if (operation === "upload-commit") {
+        const receipt = this.corpus.commitUploads(String(args.runId));
+        await this.schedule();
+        return finish(receipt);
       }
       if (operation === "status")
         return {

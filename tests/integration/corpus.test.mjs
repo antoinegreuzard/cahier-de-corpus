@@ -39,6 +39,60 @@ function setup(t) {
   t.after(() => store.close());
   return { store, corpus: createCorpus(store) };
 }
+test("uploads merge into the received corpus without blocking later Library versions", (t) => {
+  const { store } = setup(t);
+  const corpus = createCorpus(store, DEMO_CORPUS_FOLDER_ID);
+  const upload = (path, content) => ({
+    path,
+    bytes: content.length,
+    sha256: sha(content),
+  });
+  assert.throws(
+    () => corpus.beginUploads([upload("a.txt", "a")]),
+    /CORPUS_FOLDER_NOT_CONFIGURED/,
+  );
+  const m = manifest([
+    meta("a", "é.txt", 1, { mime: "text/plain" }),
+    meta("b", "b.txt", 1, { modifiedAt: null }),
+  ]);
+  const first = corpus.begin(m).run.id;
+  corpus.received(first, "libfile_a", m.files[0], sha("a"));
+  corpus.received(first, "libfile_b", m.files[1], sha("b"));
+  corpus.commit(first, m);
+  for (const [files, code] of [
+    [[], /INVALID_CORPUS_UPLOAD/],
+    [[upload("export.zip", "z")], /INVALID_CORPUS_UPLOAD/],
+    [
+      [upload("x.txt", "1"), upload("x.txt", "2")],
+      /DUPLICATE_CORPUS_ID_OR_PATH/,
+    ],
+  ])
+    assert.throws(() => corpus.beginUploads(files), code);
+  // Identical content is recognized even when the source had no date.
+  assert.equal(corpus.beginUploads([upload("b.txt", "b")]).runId, first);
+  const lot = [upload("e\u0301.txt", "aa"), upload("new.txt", "n")];
+  const { runId, missing } = corpus.beginUploads(lot);
+  assert.equal(corpus.beginUploads(lot).runId, runId);
+  assert.deepEqual(missing.map((f) => f.path).sort(), ["new.txt", "é.txt"]);
+  for (const { libraryId } of missing) {
+    const { file, sha256 } = corpus.awaitingUpload(runId, libraryId);
+    assert.equal(file.modifiedAt, null);
+    corpus.received(runId, libraryId, file, sha256);
+  }
+  assert.throws(
+    () => corpus.awaitingUpload(runId, "libfile_b"),
+    /CORPUS_FILE_NOT_IN_MANIFEST/,
+  );
+  const receipt = corpus.commitUploads(runId);
+  assert.equal(receipt.files, 3);
+  assert.equal(receipt.changed, 2);
+  // The Library keeps its identity for the file; its inventory stays complete
+  // and therefore removes a file that only ever came from an upload.
+  const next = corpus.begin(m).run.id;
+  assert.throws(() => corpus.commitUploads(next), /CORPUS_UPLOAD_RUN_REQUIRED/);
+  corpus.received(next, "libfile_b", m.files[1], sha("b"));
+  assert.equal(corpus.commit(next, m).files, 2);
+});
 test("unchanged validated manifests do not write snapshots; missing timestamps still require byte verification", (t) => {
   const { store, corpus } = setup(t);
   const m = manifest([meta("a", "a.txt", 1)]);

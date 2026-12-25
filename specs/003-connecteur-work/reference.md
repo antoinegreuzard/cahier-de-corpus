@@ -26,6 +26,31 @@ La [procédure officielle](https://developers.openai.com/plugins/deploy/connect-
 reste soumise aux politiques du compte concernant les MCP personnalisés.
 Aucune clé administrative ou Cloudflare n’est à saisir dans Work.
 
+## Connexion depuis Claude
+
+1. Dans Claude, ajouter un connecteur personnalisé avec la même URL MCP, par
+   exemple `https://corpus-demo.exemple.workers.dev/api/mcp`.
+2. Se connecter au site avec le compte administrateur, puis **Reprendre la
+   connexion** et **Autoriser**.
+3. Activer l’exécution de code dans Claude et autoriser le domaine du Worker dans
+   ses accès réseau : les fichiers partent de cet environnement.
+4. Demander par exemple : « Ajoute ce fichier au corpus dans `Notes/` ».
+
+Claude ne transmet pas de fichiers par `openai/fileParams`. `cahier_files_begin`
+reçoit les chemins, tailles et SHA-256 (500 fichiers au plus) et rend, pour chaque
+fichier manquant, une adresse d’envoi et un ticket valable une heure. Le ticket
+voyage dans l’en-tête `Authorization`, jamais dans l’URL. `cahier_files_commit`
+valide le lot ; la publication suit l’horaire habituel. Limite : 100 Mo par
+fichier, celle des requêtes Cloudflare de l’offre gratuite. Chaque lot recopie
+l’inventaire du corpus : regrouper les fichiers plutôt que multiplier les lots.
+
+Un lot de Claude ajoute ou met à jour, sans jamais supprimer. L’inventaire envoyé
+par ChatGPT reste en revanche **complet** : un transfert ultérieur depuis la
+Bibliothèque retire du site les fichiers ajoutés seulement par Claude et rétablit
+la version de la Bibliothèque pour ceux qu’elle contient. Les versions remplacées
+restent soumises à la conservation habituelle. Pour garder un ajout, le placer
+aussi dans la Bibliothèque.
+
 ## Source et format
 
 Le connecteur est disponible lorsque l’installation fournit `OAUTH_KV`, `CAHIER_BACKEND_URL` et `CAHIER_CORPUS_FOLDER_ID`. Cet identifiant désigne le dossier de la Bibliothèque autorisé. Renseigner `CAHIER_CORPUS_FOLDER_PATH` pour valider aussi son chemin absolu. Le contrat historique à quatre documents utilise une liste JSON `CAHIER_LIBRARY_SCOPE` de quatre objets contenant `libraryId`, `filename` et `category`. Configurer ces valeurs à partir du dossier de son instance. Exemple fictif :
@@ -93,8 +118,8 @@ Tester d’abord la configuration dans un espace Work dédié. Vérifier le fuse
 
 ## Exploitation
 
-OAuth utilise la bibliothèque Cloudflare, PKCE, la découverte CIMD du client
-ChatGPT officiel et le scope `cahier.sync` limité à `/api/mcp`. Le consentement
+OAuth utilise la bibliothèque Cloudflare, PKCE, la découverte CIMD des clients
+officiels ChatGPT et Claude et le scope `cahier.sync` limité à `/api/mcp`. Le consentement
 exige une session administrateur et un formulaire lié au navigateur. L’endpoint
 `/api/connect/token` prend aussi en charge la révocation OAuth standard.
 

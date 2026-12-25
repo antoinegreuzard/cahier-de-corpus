@@ -18,6 +18,28 @@ export async function readManifest(url: string) {
     throw new CorpusError("INVALID_CORPUS_MANIFEST");
   }
 }
+export async function receiveCorpusUpload(
+  corpus: Corpus,
+  writer: (libraryId: string, key: string) => WritableCorpusBlobs,
+  runId: string,
+  libraryId: string,
+  body: ReadableStream<Uint8Array>,
+) {
+  const { file, sha256 } = corpus.awaitingUpload(runId, libraryId);
+  const key = blobKey(sha256);
+  const blobs = writer(libraryId, key);
+  blobs.prepare([{ key, bytes: file.bytes }]);
+  const release = blobs.hold([key]);
+  try {
+    let result!: ReturnType<Corpus["received"]>;
+    await blobs.put(key, body, file.bytes, () => {
+      result = corpus.received(runId, libraryId, file, sha256);
+    });
+    return result;
+  } finally {
+    release();
+  }
+}
 export async function receiveCorpusFile(
   corpus: Corpus,
   blobs: WritableCorpusBlobs,

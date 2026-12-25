@@ -6,7 +6,13 @@ import { TransferError } from "../server/library-transfer.ts";
 import { transferFailure } from "../server/transfer-failure.ts";
 import { SITE_NAME } from "../shared/branding.ts";
 import { previousInstallationNamespace } from "../shared/installation-names.ts";
+import { CORPUS_UPLOAD_LIMIT, safeCorpusPath } from "../server/corpus.ts";
 import { archive, type ConnectionIdentity } from "./connection.ts";
+import {
+  connectionOrigins,
+  type ConnectionClient,
+} from "./connection-clients.ts";
+import { createUploadTicket, UPLOAD_PATH } from "./upload-ticket.ts";
 
 const fileSchema = z.object({
   download_url: z.string().max(16384),
@@ -51,7 +57,11 @@ const statusSchema = z.object({
 });
 export async function handleMcp(
   request: Request,
-  env: Env & { CAHIER_PREVIOUS_NAMESPACE?: string },
+  env: Env & {
+    CAHIER_PREVIOUS_NAMESPACE?: string;
+    CAHIER_BACKEND_URL: string;
+  },
+  client: ConnectionClient,
   identity: ConnectionIdentity,
   scopes: string[] = ["cahier.sync"],
   siteName = SITE_NAME,
@@ -59,7 +69,7 @@ export async function handleMcp(
   const origin = request.headers.get("origin");
   if (
     origin &&
-    origin !== "https://chatgpt.com" &&
+    !connectionOrigins.some((allowed) => allowed === origin) &&
     origin !== env.PUBLIC_APP_ORIGIN
   )
     return new Response(null, { status: 403 });
@@ -88,7 +98,11 @@ export async function handleMcp(
   const corpusSecurity = [
     { type: "oauth2", scopes: ["cahier.sync", "cahier.corpus"] },
   ];
-  async function corpusCall(operation: string, args: Record<string, unknown>) {
+  async function corpusCall(
+    operation: string,
+    args: Record<string, unknown>,
+    complete = (result: Record<string, unknown>) => result,
+  ) {
     if (!scopes.includes("cahier.corpus"))
       return {
         isError: true,
@@ -98,91 +112,184 @@ export async function handleMcp(
             'Bearer error="insufficient_scope", scope="cahier.sync cahier.corpus"',
         },
       };
-    return run(z.record(z.string(), z.unknown()), () =>
+    return run(z.record(z.string(), z.unknown()).transform(complete), () =>
       archive(env).corpusOperation(operation, args),
     );
   }
-  registerTool(
-    "cahier_corpus_begin",
-    {
-      title: "Préparer le corpus complet",
-      description:
-        "Prépare un inventaire récursif complet schema_version 3 du dossier de la Bibliothèque configuré. Renseigner folder.path avec le chemin exact du dossier racine renvoyé par la Bibliothèque. Accepte les versions nulles. Renvoie un runId durable et les premiers fichiers manquants. Anticipe le besoin de stockage. Aucun fichier publié ne change.",
-      inputSchema: { manifest: fileSchema },
-      annotations: { ...annotations, readOnlyHint: false, openWorldHint: true },
-      _meta: {
-        securitySchemes: corpusSecurity,
-        "openai/fileParams": ["manifest"],
+  // Claude has no equivalent of openai/fileParams: its tools return a
+  // short-lived ticket used to send the bytes straight to the Worker.
+  if (client.app === "claude") {
+    registerTool(
+      "cahier_files_begin",
+      {
+        title: "Préparer un envoi de fichiers",
+        description:
+          'Prépare l’ajout ou la mise à jour de fichiers dans le corpus. files : chemin relatif dans le corpus, taille en octets et SHA-256 de chaque original, calculés sur les octets réels. Les fichiers non cités restent en place et rien n’est supprimé. Regrouper les fichiers en un seul lot. Vérifier d’abord les chemins avec l’utilisateur : un chemin existant reçoit une nouvelle version. Si state vaut staging, envoyer ensuite les octets inchangés de chaque élément de missing vers son uploadUrl, depuis l’environnement d’exécution de code : curl --fail-with-body -T FICHIER -H "Authorization: Bearer TICKET" UPLOAD_URL. Puis appeler cahier_files_commit. Sinon, tout est déjà présent. Relancer avec les mêmes fichiers rend le même runId, les fichiers restants et un nouveau ticket. Ne jamais afficher le ticket. Aucun fichier publié ne change.',
+        inputSchema: {
+          files: z
+            .array(
+              z.object({
+                path: z.string().refine(safeCorpusPath),
+                bytes: z.number().int().min(1).max(CORPUS_UPLOAD_LIMIT),
+                sha256: z.string().regex(/^[a-f0-9]{64}$/),
+                mime: z.string().min(1).max(200).optional(),
+              }),
+            )
+            .min(1)
+            .max(500),
+        },
+        annotations: { ...annotations, readOnlyHint: false },
+        _meta: { securitySchemes: corpusSecurity },
       },
-    },
-    ({ manifest }) => corpusCall("begin", { url: manifest.download_url }),
-  );
-  registerTool(
-    "cahier_corpus_status",
-    {
-      title: "Reprendre le transfert du corpus",
-      description:
-        "État durable et page de 100 fichiers encore manquants. Réutiliser runId après interruption. CORPUS_RETENTION_RETRY_REQUIRED : attendre storage.cleanup.retryAt et relire le statut. Reprendre le même envoi dès que deficitBytes vaut zéro et qu’aucun quota journalier ne bloque, même si les reprises des autres erreurs sont épuisées. En cas de manque durable, consulter deficitBytes sans répéter l’envoi.",
-      inputSchema: {
-        runId: z.string().optional(),
-        offset: z.number().int().min(0).optional(),
+      ({ files }) =>
+        corpusCall("upload-begin", { files }, (result) => {
+          if (result.state !== "staging") return result;
+          const ticket = createUploadTicket(
+            env,
+            identity.userId,
+            String(result.runId),
+          );
+          const missing = result.missing as { libraryId: string }[];
+          return {
+            ...result,
+            missing: missing.map(({ libraryId, ...file }) => ({
+              ...file,
+              uploadUrl: `${env.CAHIER_BACKEND_URL}${UPLOAD_PATH}${libraryId}`,
+            })),
+            ticket: ticket.token,
+            ticketExpiresAt: ticket.expiresAt,
+          };
+        }),
+    );
+    registerTool(
+      "cahier_files_commit",
+      {
+        title: "Valider un envoi de fichiers",
+        description:
+          "Valide atomiquement le lot préparé par cahier_files_begin une fois tous ses fichiers reçus. Rend un reçu durable. Publication automatique à 20 h Paris, ou après validation si cette heure est passée. CORPUS_INCOMPLETE : terminer les envois. CORPUS_BASE_CHANGED_REINVENTORY_REQUIRED : le corpus a changé entre-temps, reprendre avec cahier_files_begin. Répéter rend le même reçu sans doublon.",
+        inputSchema: { runId: z.string() },
+        annotations: { ...annotations, readOnlyHint: false },
+        _meta: { securitySchemes: corpusSecurity },
       },
-      annotations,
-      _meta: { securitySchemes: corpusSecurity },
-    },
-    (args) => corpusCall("status", args),
-  );
-  registerTool(
-    "cahier_corpus_file",
-    {
-      title: "Transférer un original du corpus",
-      description:
-        "Transfère un original inchangé en flux vers le stockage privé (256 Mio maximum), vérifie taille et SHA-256. metadataAfter doit correspondre aux métadonnées normalisées de l’inventaire, contrôlées après téléchargement. Aucun code du fichier n’est exécuté et aucune publication effectuée.",
-      inputSchema: {
-        runId: z.string(),
-        libraryId: z.string(),
-        file: fileSchema,
-        sha256: z.string().regex(/^[a-f0-9]{64}$/),
-        metadataAfter: z.record(z.string(), z.unknown()),
+      (args) => corpusCall("upload-commit", args),
+    );
+    registerTool(
+      "cahier_corpus_status",
+      {
+        title: "Reprendre le transfert du corpus",
+        description:
+          "État durable et page de 100 fichiers encore manquants. Réutiliser runId après interruption. CORPUS_RETENTION_RETRY_REQUIRED : attendre storage.cleanup.retryAt et relire le statut. Reprendre le même envoi dès que deficitBytes vaut zéro et qu’aucun quota journalier ne bloque, même si les reprises des autres erreurs sont épuisées. En cas de manque durable, consulter deficitBytes sans répéter l’envoi.",
+        inputSchema: {
+          runId: z.string().optional(),
+          offset: z.number().int().min(0).optional(),
+        },
+        annotations,
+        _meta: { securitySchemes: corpusSecurity },
       },
-      annotations: { ...annotations, readOnlyHint: false, openWorldHint: true },
-      _meta: { securitySchemes: corpusSecurity, "openai/fileParams": ["file"] },
-    },
-    ({ file, ...args }) =>
-      corpusCall("file", { ...args, url: file.download_url }),
-  );
-  registerTool(
-    "cahier_corpus_commit",
-    {
-      title: "Valider le corpus complet",
-      description:
-        "Valide atomiquement un transfert complet après un second inventaire récursif identique. Refuse les fichiers manquants ou les modifications concurrentes. Rend un reçu durable. Publication automatique à 20 h Paris, ou après validation si cette heure est passée. Répéter rend le même reçu sans doublon.",
-      inputSchema: { runId: z.string(), manifest: fileSchema },
-      annotations: { ...annotations, readOnlyHint: false, openWorldHint: true },
-      _meta: {
-        securitySchemes: corpusSecurity,
-        "openai/fileParams": ["manifest"],
+      (args) => corpusCall("status", args),
+    );
+  } else {
+    registerTool(
+      "cahier_corpus_begin",
+      {
+        title: "Préparer le corpus complet",
+        description:
+          "Prépare un inventaire récursif complet schema_version 3 du dossier de la Bibliothèque configuré. Renseigner folder.path avec le chemin exact du dossier racine renvoyé par la Bibliothèque. Accepte les versions nulles. Renvoie un runId durable et les premiers fichiers manquants. Anticipe le besoin de stockage. Aucun fichier publié ne change.",
+        inputSchema: { manifest: fileSchema },
+        annotations: {
+          ...annotations,
+          readOnlyHint: false,
+          openWorldHint: true,
+        },
+        _meta: {
+          securitySchemes: corpusSecurity,
+          "openai/fileParams": ["manifest"],
+        },
       },
-    },
-    ({ runId, manifest }) =>
-      corpusCall("commit", { runId, url: manifest.download_url }),
-  );
-  registerTool(
-    "cahier_corpus_pack",
-    {
-      title: "Transférer un lot du corpus",
-      description:
-        "Reçoit un ZIP de 100 petits fichiers maximum : manifest.json {files:[{libraryId,metadataAfter,sha256}]} et files/<libraryId>. Limites : 8 Mio compressés, 16 Mio décompressés. Valide tout le lot avant de l’enregistrer. Utiliser cahier_corpus_file pour les gros originaux.",
-      inputSchema: { runId: z.string(), archive: fileSchema },
-      annotations: { ...annotations, readOnlyHint: false, openWorldHint: true },
-      _meta: {
-        securitySchemes: corpusSecurity,
-        "openai/fileParams": ["archive"],
+      ({ manifest }) => corpusCall("begin", { url: manifest.download_url }),
+    );
+    registerTool(
+      "cahier_corpus_status",
+      {
+        title: "Reprendre le transfert du corpus",
+        description:
+          "État durable et page de 100 fichiers encore manquants. Réutiliser runId après interruption. CORPUS_RETENTION_RETRY_REQUIRED : attendre storage.cleanup.retryAt et relire le statut. Reprendre le même envoi dès que deficitBytes vaut zéro et qu’aucun quota journalier ne bloque, même si les reprises des autres erreurs sont épuisées. En cas de manque durable, consulter deficitBytes sans répéter l’envoi.",
+        inputSchema: {
+          runId: z.string().optional(),
+          offset: z.number().int().min(0).optional(),
+        },
+        annotations,
+        _meta: { securitySchemes: corpusSecurity },
       },
-    },
-    ({ runId, archive }) =>
-      corpusCall("pack", { runId, url: archive.download_url }),
-  );
+      (args) => corpusCall("status", args),
+    );
+    registerTool(
+      "cahier_corpus_file",
+      {
+        title: "Transférer un original du corpus",
+        description:
+          "Transfère un original inchangé en flux vers le stockage privé (256 Mio maximum), vérifie taille et SHA-256. metadataAfter doit correspondre aux métadonnées normalisées de l’inventaire, contrôlées après téléchargement. Aucun code du fichier n’est exécuté et aucune publication effectuée.",
+        inputSchema: {
+          runId: z.string(),
+          libraryId: z.string(),
+          file: fileSchema,
+          sha256: z.string().regex(/^[a-f0-9]{64}$/),
+          metadataAfter: z.record(z.string(), z.unknown()),
+        },
+        annotations: {
+          ...annotations,
+          readOnlyHint: false,
+          openWorldHint: true,
+        },
+        _meta: {
+          securitySchemes: corpusSecurity,
+          "openai/fileParams": ["file"],
+        },
+      },
+      ({ file, ...args }) =>
+        corpusCall("file", { ...args, url: file.download_url }),
+    );
+    registerTool(
+      "cahier_corpus_commit",
+      {
+        title: "Valider le corpus complet",
+        description:
+          "Valide atomiquement un transfert complet après un second inventaire récursif identique. Refuse les fichiers manquants ou les modifications concurrentes. Rend un reçu durable. Publication automatique à 20 h Paris, ou après validation si cette heure est passée. Répéter rend le même reçu sans doublon.",
+        inputSchema: { runId: z.string(), manifest: fileSchema },
+        annotations: {
+          ...annotations,
+          readOnlyHint: false,
+          openWorldHint: true,
+        },
+        _meta: {
+          securitySchemes: corpusSecurity,
+          "openai/fileParams": ["manifest"],
+        },
+      },
+      ({ runId, manifest }) =>
+        corpusCall("commit", { runId, url: manifest.download_url }),
+    );
+    registerTool(
+      "cahier_corpus_pack",
+      {
+        title: "Transférer un lot du corpus",
+        description:
+          "Reçoit un ZIP de 100 petits fichiers maximum : manifest.json {files:[{libraryId,metadataAfter,sha256}]} et files/<libraryId>. Limites : 8 Mio compressés, 16 Mio décompressés. Valide tout le lot avant de l’enregistrer. Utiliser cahier_corpus_file pour les gros originaux.",
+        inputSchema: { runId: z.string(), archive: fileSchema },
+        annotations: {
+          ...annotations,
+          readOnlyHint: false,
+          openWorldHint: true,
+        },
+        _meta: {
+          securitySchemes: corpusSecurity,
+          "openai/fileParams": ["archive"],
+        },
+      },
+      ({ runId, archive }) =>
+        corpusCall("pack", { runId, url: archive.download_url }),
+    );
+  }
   async function run(
     schema: z.ZodType<Record<string, unknown>>,
     action: () => Promise<unknown>,
@@ -232,61 +339,70 @@ export async function handleMcp(
       };
     },
   );
-  registerTool(
-    "cahier_sync_status",
-    {
-      title: "État du transfert",
-      description:
-        "Dernier reçu et empreintes des quatre documents configurés.",
-      inputSchema: {},
-      outputSchema: statusSchema,
-      annotations,
-      _meta: { securitySchemes },
-    },
-    () => run(statusSchema, () => archive(env).libraryStatus()),
-  );
-  registerTool(
-    "cahier_preview_library",
-    {
-      title: "Vérifier l’export de la Bibliothèque",
-      description:
-        "Vérifie le ZIP Work (manifest.json schema_version 2 et les quatre originaux), compare les octets avec le site et retourne un proposalId. Aucune importation. Les identités et versions de la source sont attestées par le manifeste Work.",
-      inputSchema: { archive: fileSchema },
-      outputSchema: previewSchema,
-      annotations: { ...annotations, openWorldHint: true },
-      _meta: { securitySchemes, "openai/fileParams": ["archive"] },
-    },
-    ({ archive: file }) =>
-      run(previewSchema, async () =>
-        archive(env).libraryPreview(await downloadWorkFile(file.download_url)),
-      ),
-  );
-  registerTool(
-    "cahier_import_library",
-    {
-      title: "Préparer les nouvelles versions",
-      description:
-        "Après cahier_preview_library, enregistre les contenus nouveaux du même ZIP avec le proposalId reçu. Ne publie pas. Répéter une proposition validée rend le reçu sans doublon. Ne signalez à l’utilisateur que notify=true ou une erreur.",
-      inputSchema: {
-        archive: fileSchema,
-        proposalId: z.string().regex(/^[a-f0-9]{64}$/),
+  if (client.app === "chatgpt") {
+    registerTool(
+      "cahier_sync_status",
+      {
+        title: "État du transfert",
+        description:
+          "Dernier reçu et empreintes des quatre documents configurés.",
+        inputSchema: {},
+        outputSchema: statusSchema,
+        annotations,
+        _meta: { securitySchemes },
       },
-      outputSchema: receiptSchema,
-      annotations: { ...annotations, readOnlyHint: false, openWorldHint: true },
-      _meta: { securitySchemes, "openai/fileParams": ["archive"] },
-    },
-    ({ archive: file, proposalId }) =>
-      run(receiptSchema, async () =>
-        archive(env).libraryApply(
-          await downloadWorkFile(file.download_url),
-          proposalId,
+      () => run(statusSchema, () => archive(env).libraryStatus()),
+    );
+    registerTool(
+      "cahier_preview_library",
+      {
+        title: "Vérifier l’export de la Bibliothèque",
+        description:
+          "Vérifie le ZIP Work (manifest.json schema_version 2 et les quatre originaux), compare les octets avec le site et retourne un proposalId. Aucune importation. Les identités et versions de la source sont attestées par le manifeste Work.",
+        inputSchema: { archive: fileSchema },
+        outputSchema: previewSchema,
+        annotations: { ...annotations, openWorldHint: true },
+        _meta: { securitySchemes, "openai/fileParams": ["archive"] },
+      },
+      ({ archive: file }) =>
+        run(previewSchema, async () =>
+          archive(env).libraryPreview(
+            await downloadWorkFile(file.download_url),
+          ),
         ),
-      ),
-  );
+    );
+    registerTool(
+      "cahier_import_library",
+      {
+        title: "Préparer les nouvelles versions",
+        description:
+          "Après cahier_preview_library, enregistre les contenus nouveaux du même ZIP avec le proposalId reçu. Ne publie pas. Répéter une proposition validée rend le reçu sans doublon. Ne signalez à l’utilisateur que notify=true ou une erreur.",
+        inputSchema: {
+          archive: fileSchema,
+          proposalId: z.string().regex(/^[a-f0-9]{64}$/),
+        },
+        outputSchema: receiptSchema,
+        annotations: {
+          ...annotations,
+          readOnlyHint: false,
+          openWorldHint: true,
+        },
+        _meta: { securitySchemes, "openai/fileParams": ["archive"] },
+      },
+      ({ archive: file, proposalId }) =>
+        run(receiptSchema, async () =>
+          archive(env).libraryApply(
+            await downloadWorkFile(file.download_url),
+            proposalId,
+          ),
+        ),
+    );
+  }
   const transport = new WebStandardStreamableHTTPServerTransport({
     sessionIdGenerator: undefined,
     enableJsonResponse: true,
-    maxRequestBodySize: 65536,
+    // 500 long paths do not fit in the limit used for file references.
+    maxRequestBodySize: client.app === "claude" ? 262144 : 65536,
   });
   await server.connect(transport);
   try {

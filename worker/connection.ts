@@ -11,6 +11,9 @@ import { configuredSiteName } from "../shared/branding.ts";
 import { previousInstallationNamespace } from "../shared/installation-names.ts";
 import { handleMcp } from "./mcp.ts";
 import { archive } from "./archive.ts";
+import { connectionClient, connectionOrigins } from "./connection-clients.ts";
+import { readUploadTicket, UPLOAD_PATH } from "./upload-ticket.ts";
+import { CORPUS_UPLOAD_LIMIT } from "../server/corpus.ts";
 
 export { archive };
 
@@ -19,7 +22,6 @@ type WorkEnv = Env & {
   CAHIER_BACKEND_URL: string;
   CAHIER_PREVIOUS_NAMESPACE?: string;
 };
-export const CHATGPT_CLIENT = "https://chatgpt.com/oauth/client.json";
 const AUTHORIZE_PATH = "/api/connect/authorize";
 const scopeLabels = new Map([
   ["cahier.sync", "Transfert des documents configurés"],
@@ -51,7 +53,7 @@ function connectionPage(
   headers.set("Cache-Control", "no-store");
   headers.set(
     "Content-Security-Policy",
-    "default-src 'none'; style-src 'self'; form-action 'self' https://chatgpt.com; base-uri 'none'; frame-ancestors 'none'",
+    `default-src 'none'; style-src 'self'; form-action 'self' ${connectionOrigins.join(" ")}; base-uri 'none'; frame-ancestors 'none'`,
   );
   // Chromium sends Origin: null on form navigation under no-referrer. Keep
   // same-origin POST validation while hiding the authorization URL cross-site.
@@ -59,7 +61,7 @@ function connectionPage(
   headers.set("X-Content-Type-Options", "nosniff");
   headers.set("X-Frame-Options", "DENY");
   return new Response(
-    `<!doctype html><html lang="fr"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Connexion Work · ${escape(name)}</title><link rel="stylesheet" href="/connection.css"><main><p>${escape(name)}</p>${body}</main></html>`,
+    `<!doctype html><html lang="fr"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Connexion · ${escape(name)}</title><link rel="stylesheet" href="/connection.css"><main><p>${escape(name)}</p>${body}</main></html>`,
     { status, headers },
   );
 }
@@ -83,6 +85,26 @@ function authServer(env: WorkEnv, issuer: string, resource: string) {
     // The library otherwise logs protocol errors. Do not log authorization input.
     onError: () => undefined,
   });
+}
+async function receiveUpload(request: Request, env: WorkEnv, id: string) {
+  const reply = (body: Record<string, unknown>, status: number) =>
+    Response.json(body, { status, headers: { "Cache-Control": "no-store" } });
+  if (request.method !== "PUT")
+    return new Response(null, { status: 405, headers: { Allow: "PUT" } });
+  const ticket = readUploadTicket(env, request.headers.get("authorization"));
+  if (!ticket || ticket.userId !== (await archive(env).connectionUserId()))
+    return reply({ error: "UPLOAD_TICKET_INVALID" }, 401);
+  if (!/^libfile_[a-zA-Z0-9]+$/.test(id) || !request.body)
+    return reply({ error: "INVALID_CORPUS_UPLOAD" }, 400);
+  if (Number(request.headers.get("content-length")) > CORPUS_UPLOAD_LIMIT)
+    return reply({ error: "FILE_SIZE_MISMATCH" }, 413);
+  // The archive checks the exact size and digest while streaming.
+  const result = (await archive(env).corpusOperation("upload", {
+    runId: ticket.runId,
+    libraryId: id,
+    body: request.body,
+  })) as Record<string, unknown>;
+  return reply(result, "error" in result ? 422 : 200);
 }
 export async function connectionRoute(
   request: Request,
@@ -119,8 +141,10 @@ export async function connectionRoute(
   const env = {
     ...bindings,
     OAUTH_KV: bindings.OAUTH_KV,
-    CAHIER_BACKEND_URL: bindings.CAHIER_BACKEND_URL,
+    CAHIER_BACKEND_URL: issuer,
   };
+  if (url.pathname.startsWith(UPLOAD_PATH))
+    return receiveUpload(request, env, url.pathname.slice(UPLOAD_PATH.length));
   const resourceUrl = `${issuer}/api/mcp`;
   const name = configuredSiteName(bindings.NEXT_PUBLIC_CAHIER_NAME);
   const previous = previousInstallationNamespace(
@@ -144,12 +168,13 @@ export async function connectionRoute(
         request.headers.get("cookie") || "",
       );
       if (request.method === "GET") {
-        if (url.searchParams.get("client_id") !== CHATGPT_CLIENT)
+        const client = connectionClient(url.searchParams.get("client_id"));
+        if (!client)
           return page("<h1>Application non autorisée</h1>", undefined, 400);
         const parsed = await oauth.parseAuthRequest(canonical);
         // Form-navigation CSP also checks the final OAuth redirect. Only the
-        // official hosted ChatGPT callback origin is supported by this connector.
-        if (new URL(parsed.redirectUri).origin !== "https://chatgpt.com")
+        // client's own hosted callback origin is supported by this connector.
+        if (new URL(parsed.redirectUri).origin !== client.origin)
           return page(
             "<h1>Adresse de retour non autorisée</h1>",
             undefined,
@@ -158,19 +183,21 @@ export async function connectionRoute(
         const scopes = connectionScopes(parsed.scope, previous);
         if (!scopes.includes("cahier.sync"))
           return page(
-            "<h1>Autorisation de transfert Work requise</h1>",
+            "<h1>Autorisation de transfert requise</h1>",
             undefined,
             400,
           );
         if (!identity)
           return page(
-            `<h1>Connecter Work à ${escape(name)}</h1><p>Ouvrez le site et connectez-vous avec votre compte administrateur. Revenez ensuite ici pour reprendre.</p><p><a target="_blank" rel="noopener" href="${escape(env.PUBLIC_APP_ORIGIN)}">Ouvrir ${escape(name)}</a></p><a href="${escape(canonical.url)}">Reprendre la connexion</a>`,
+            `<h1>Connecter ${client.label} à ${escape(name)}</h1><p>Ouvrez le site et connectez-vous avec votre compte administrateur. Revenez ensuite ici pour reprendre.</p><p><a target="_blank" rel="noopener" href="${escape(env.PUBLIC_APP_ORIGIN)}">Ouvrir ${escape(name)}</a></p><a href="${escape(canonical.url)}">Reprendre la connexion</a>`,
           );
         const details = await oauth.describeConsent(parsed);
         const consent = await oauth.beginConsent(parsed);
-        const accessDescription = scopes.includes("cahier.corpus")
-          ? "Accès au dossier de la Bibliothèque configuré et à tous ses sous-dossiers : transférer les originaux, conserver leur historique et préparer une publication complète à 20 h Paris ou après la fin du transfert en cas de retard."
-          : "Accès administrateur limité aux quatre documents configurés : consulter leur état, vérifier un export de la Bibliothèque et préparer les nouvelles versions pour la publication habituelle.";
+        const accessDescription = !scopes.includes("cahier.corpus")
+          ? "Accès administrateur limité aux quatre documents configurés : consulter leur état, vérifier un export de la Bibliothèque et préparer les nouvelles versions pour la publication habituelle."
+          : client.app === "claude"
+            ? "Ajouter des fichiers au corpus ou en mettre à jour, sans supprimer les autres, conserver leur historique et préparer leur publication à 20 h Paris ou après la fin de l’envoi en cas de retard."
+            : "Accès au dossier de la Bibliothèque configuré et à tous ses sous-dossiers : transférer les originaux, conserver leur historique et préparer une publication complète à 20 h Paris ou après la fin du transfert en cas de retard.";
         const permissions = connectionScopes(details.scope, previous).map(
           (scope) => escape(scopeLabels.get(scope) || scope),
         );
@@ -208,8 +235,9 @@ export async function connectionRoute(
         return new Response(null, { status: 302, headers: denied.headers });
       }
       const approved = await oauth.approveConsent(canonical, handle);
+      const client = connectionClient(approved.request.clientId);
       if (
-        approved.request.clientId !== CHATGPT_CLIENT ||
+        !client ||
         !connectionScopes(approved.request.scope, previous).includes(
           "cahier.sync",
         )
@@ -218,7 +246,7 @@ export async function connectionRoute(
       const { redirectTo } = await oauth.completeAuthorization({
         request: approved.request,
         userId: identity.userId,
-        metadata: { label: `Work · ${name}` },
+        metadata: { label: `${client.label} · ${name}` },
         scope: approved.request.scope,
         props: identity,
       });
@@ -230,7 +258,7 @@ export async function connectionRoute(
         error instanceof CimdFetchError
       )
         return page(
-          "<h1>Connexion refusée ou expirée</h1><p>Recommencez la connexion depuis Work.</p>",
+          "<h1>Connexion refusée ou expirée</h1><p>Recommencez la connexion depuis votre application.</p>",
           undefined,
           400,
         );
@@ -260,7 +288,7 @@ export async function connectionRoute(
         );
         if (
           !valid ||
-          valid.clientId !== CHATGPT_CLIENT ||
+          !connectionClient(valid.clientId) ||
           valid.props?.epoch !== connectionEpoch(env) ||
           valid.props.userId !== (await archive(env).connectionUserId())
         )
@@ -274,6 +302,7 @@ export async function connectionRoute(
           return handleMcp(
             request,
             env,
+            connectionClient(context.auth.clientId)!,
             context.props,
             context.auth.scope,
             name,
