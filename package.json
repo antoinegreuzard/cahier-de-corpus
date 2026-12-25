@@ -56,7 +56,7 @@
     "@cloudflare/workers-oauth-provider": "1.5.0",
     "@jest/diff-sequences": "30.5.0",
     "@libsql/client": "0.18.0",
-    "@modelcontextprotocol/sdk": "1.32.2",
+    "@modelcontextprotocol/sdk": "1.32.3",
     "@vercel/analytics": "2.0.1",
     "@vercel/speed-insights": "2.1.1",
     "botid": "1.5.14",
