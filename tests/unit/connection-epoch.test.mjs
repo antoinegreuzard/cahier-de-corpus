@@ -1,7 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
-import { connectionEpoch } from "../../worker/connection.ts";
+import { connectionEpoch } from "../../worker/connection-epoch.ts";
 
 const env = {
   CAHIER_ADMIN_TOKEN: "a".repeat(32),
