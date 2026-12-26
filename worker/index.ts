@@ -23,7 +23,8 @@ import {
   readLibraryBundle,
   TransferError,
 } from "../server/library-transfer.ts";
-import { connectionEpoch, connectionRoute } from "./connection.ts";
+import { connectionEpoch } from "./connection-epoch.ts";
+import { connectionRoute } from "./connection.ts";
 import { archive } from "./archive.ts";
 import {
   createCorpus,

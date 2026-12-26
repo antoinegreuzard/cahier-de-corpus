@@ -140,6 +140,8 @@ Une installation qui conserve momentanément son espace de noms précédent docu
 
 Les jetons sont stockés dans `OAUTH_KV`. Configurer un namespace privé avec le même binding lorsque le Worker est redéployé et conserver ce namespace pour les autorisations existantes.
 
+Lorsqu’une permission existante couvre de nouvelles actions, augmenter `CONNECTION_CAPABILITY_VERSION` dans `worker/connection-epoch.ts`. Toutes les autorisations déjà accordées, ChatGPT et Claude compris, sont alors refusées : reconnecter chaque application et approuver le nouveau consentement.
+
 Le registre et les reçus vivent dans le Durable Object SQLite existant, avec les
 originaux. Contenus et reçu sont validés dans une même transaction. Une révision
 source déjà observée avec d’autres octets, une révision plus ancienne ou une

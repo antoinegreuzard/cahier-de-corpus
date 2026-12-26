@@ -1,4 +1,3 @@
-import { createHash } from "node:crypto";
 import {
   OAuthAuthorizationServer,
   OAuthResourceServer,
@@ -12,6 +11,7 @@ import { previousInstallationNamespace } from "../shared/installation-names.ts";
 import { handleMcp } from "./mcp.ts";
 import { archive } from "./archive.ts";
 import { connectionClient, connectionOrigins } from "./connection-clients.ts";
+import { connectionEpoch } from "./connection-epoch.ts";
 import {
   INVENTORY,
   readUploadTicket,
@@ -46,11 +46,6 @@ function connectionScopes(scopes: readonly string[], previous?: string) {
   );
 }
 export type ConnectionIdentity = { userId: string; epoch: string };
-export function connectionEpoch(env: Env) {
-  return createHash("sha256")
-    .update(env.CAHIER_ADMIN_TOKEN + ":" + env.CAHIER_VIEWER_TOKEN)
-    .digest("hex");
-}
 const escape = (value: string) =>
   value.replace(/[&<>"']/g, (c) => `&#${c.charCodeAt(0)};`);
 function connectionPage(
