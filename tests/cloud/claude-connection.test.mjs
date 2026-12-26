@@ -209,6 +209,29 @@ test("Claude connector: consent, direct uploads and coexistence with Library tra
       ...(method === "PUT" ? { body } : {}),
     });
 
+  await t.test("oversized direct lots stop before tool validation", async () => {
+    const response = await request("/api/mcp", {
+      method: "POST",
+      headers: {
+        authorization: `Bearer ${token}`,
+        accept: "application/json, text/event-stream",
+        "content-type": "application/json",
+        "mcp-protocol-version": "2025-03-26",
+        origin: "https://claude.ai",
+      },
+      body: JSON.stringify({
+        jsonrpc: "2.0",
+        id: 1,
+        method: "tools/call",
+        params: {
+          name: "cahier_files_begin",
+          arguments: { files: Array.from({ length: 200_000 }, () => 0) },
+        },
+      }),
+    });
+    assert.equal(response.status, 413);
+  });
+
   await t.test("Claude sees only tools it can use", async () => {
     assert.deepEqual(
       (await rpc("tools/list", {})).tools.map((tool) => tool.name),
@@ -363,5 +386,16 @@ test("Claude connector: consent, direct uploads and coexistence with Library tra
     const list = await call("cahier_files_list", { offset: 500 });
     assert.equal(list.total, 501);
     assert.equal(list.files.length, 1);
+  });
+
+  await t.test("five hundred long paths retain the larger body allowance", async () => {
+    const files = Array.from({ length: 500 }, (_, i) => {
+      const content = String(i);
+      return describe(`${i}-${"x".repeat(1_200)}.txt`, content);
+    });
+    assert.ok(JSON.stringify({ files }).length > 256 * 1024);
+    const result = await call("cahier_files_begin", { files });
+    assert.equal(result.error, undefined);
+    assert.ok(result.runId);
   });
 });

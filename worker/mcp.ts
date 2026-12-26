@@ -19,6 +19,57 @@ import {
   uploadLot,
 } from "./upload-ticket.ts";
 
+const CLAUDE_MCP_BODY_LIMIT = 2 * 1024 * 1024;
+const CLAUDE_DIRECT_LOT_LIMIT = 500;
+
+async function boundedRequestBody(request: Request, limit: number) {
+  const declaredLength = Number(request.headers.get("content-length"));
+  if (Number.isFinite(declaredLength) && declaredLength > limit) return null;
+  const reader = request.body?.getReader();
+  if (!reader) return new Uint8Array();
+  const chunks: Uint8Array[] = [];
+  let size = 0;
+  try {
+    while (true) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      size += value.byteLength;
+      if (size > limit) return null;
+      chunks.push(value);
+    }
+  } finally {
+    await reader.cancel();
+  }
+  const body = new Uint8Array(size);
+  let offset = 0;
+  for (const chunk of chunks) {
+    body.set(chunk, offset);
+    offset += chunk.byteLength;
+  }
+  return body;
+}
+
+function hasOversizedDirectLot(raw: unknown, toolNames: Set<string>) {
+  const messages = Array.isArray(raw) ? raw : [raw];
+  return messages.some((rawMessage) => {
+    if (!rawMessage || typeof rawMessage !== "object") return false;
+    const message = rawMessage as Record<string, unknown>;
+    if (message.method !== "tools/call") return false;
+    const params = message.params;
+    if (!params || typeof params !== "object") return false;
+    const call = params as Record<string, unknown>;
+    if (typeof call.name !== "string" || !toolNames.has(call.name))
+      return false;
+    const args = call.arguments;
+    if (!args || typeof args !== "object") return false;
+    const lot = args as Record<string, unknown>;
+    return [lot.files, lot.remove].some(
+      (value) =>
+        Array.isArray(value) && value.length > CLAUDE_DIRECT_LOT_LIMIT,
+    );
+  });
+}
+
 const fileSchema = z.object({
   download_url: z.string().max(16384),
   file_id: z.string().min(1).max(512),
@@ -78,12 +129,34 @@ export async function handleMcp(
     origin !== env.PUBLIC_APP_ORIGIN
   )
     return new Response(null, { status: 403 });
+  const previous = previousInstallationNamespace(env.CAHIER_PREVIOUS_NAMESPACE);
+  if (client.app === "claude" && request.method === "POST") {
+    const body = await boundedRequestBody(request, CLAUDE_MCP_BODY_LIMIT);
+    if (!body) return new Response(null, { status: 413 });
+    let message: unknown;
+    try {
+      message = JSON.parse(new TextDecoder().decode(body));
+    } catch {
+      // The transport retains its existing JSON-RPC parse error semantics.
+    }
+    const directLotTools = new Set([
+      "cahier_files_begin",
+      ...(previous ? [`${previous}_files_begin`] : []),
+    ]);
+    if (hasOversizedDirectLot(message, directLotTools))
+      return new Response(null, { status: 413 });
+    request = new Request(request.url, {
+      method: request.method,
+      headers: request.headers,
+      body,
+      signal: request.signal,
+    });
+  }
   const server = new McpServer({
     name: "cahier-de-corpus",
     title: siteName,
     version: "1.0.0",
   });
-  const previous = previousInstallationNamespace(env.CAHIER_PREVIOUS_NAMESPACE);
   const registerTool: McpServer["registerTool"] = (name, config, handler) => {
     if (previous && name.startsWith("cahier_"))
       server.registerTool(
@@ -419,7 +492,8 @@ export async function handleMcp(
     sessionIdGenerator: undefined,
     enableJsonResponse: true,
     // 500 long paths do not fit in the limit used for file references.
-    maxRequestBodySize: client.app === "claude" ? 2 * 1024 * 1024 : 65536,
+    maxRequestBodySize:
+      client.app === "claude" ? CLAUDE_MCP_BODY_LIMIT : 65536,
   });
   await server.connect(transport);
   try {
