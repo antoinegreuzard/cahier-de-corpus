@@ -209,28 +209,49 @@ test("Claude connector: consent, direct uploads and coexistence with Library tra
       ...(method === "PUT" ? { body } : {}),
     });
 
-  await t.test("oversized direct lots stop before tool validation", async () => {
-    const response = await request("/api/mcp", {
-      method: "POST",
-      headers: {
-        authorization: `Bearer ${token}`,
-        accept: "application/json, text/event-stream",
-        "content-type": "application/json",
-        "mcp-protocol-version": "2025-03-26",
-        origin: "https://claude.ai",
-      },
-      body: JSON.stringify({
+  await t.test(
+    "oversized direct lots stop before tool validation",
+    async () => {
+      const begin = (args) => ({
         jsonrpc: "2.0",
         id: 1,
         method: "tools/call",
-        params: {
-          name: "cahier_files_begin",
-          arguments: { files: Array.from({ length: 200_000 }, () => 0) },
-        },
-      }),
-    });
-    assert.equal(response.status, 413);
-  });
+        params: { name: "cahier_files_begin", arguments: args },
+      });
+      const zeros = (length) => Array.from({ length }, () => 0);
+      const post = (body) =>
+        request("/api/mcp", {
+          method: "POST",
+          headers: {
+            authorization: `Bearer ${token}`,
+            accept: "application/json, text/event-stream",
+            "content-type": "application/json",
+            "mcp-protocol-version": "2025-03-26",
+            origin: "https://claude.ai",
+          },
+          body,
+        });
+      for (const message of [
+        begin({ files: zeros(200_000) }),
+        begin({ files: [], remove: zeros(501) }),
+        // A batch cannot spread the same work over several calls.
+        [begin({ files: zeros(300) }), begin({ files: zeros(300) })],
+      ]) {
+        // The transport ignores a leading byte order mark, so must the guard.
+        for (const prefix of ["", "\ufeff"]) {
+          const response = await post(prefix + JSON.stringify(message));
+          assert.equal(response.status, 413);
+          assert.match(
+            (await response.json()).error.message,
+            /cahier_files_inventory/,
+          );
+        }
+      }
+      assert.equal((await post(" ".repeat(2 * 1024 * 1024 + 1))).status, 413);
+      for (const malformed of ["{", "null", "[null]"])
+        assert.equal((await post(malformed)).status, 400);
+    },
+  );
 
   await t.test("Claude sees only tools it can use", async () => {
     assert.deepEqual(
@@ -388,14 +409,17 @@ test("Claude connector: consent, direct uploads and coexistence with Library tra
     assert.equal(list.files.length, 1);
   });
 
-  await t.test("five hundred long paths retain the larger body allowance", async () => {
-    const files = Array.from({ length: 500 }, (_, i) => {
-      const content = String(i);
-      return describe(`${i}-${"x".repeat(1_200)}.txt`, content);
-    });
-    assert.ok(JSON.stringify({ files }).length > 256 * 1024);
-    const result = await call("cahier_files_begin", { files });
-    assert.equal(result.error, undefined);
-    assert.ok(result.runId);
-  });
+  await t.test(
+    "five hundred long paths retain the larger body allowance",
+    async () => {
+      const files = Array.from({ length: 500 }, (_, i) => {
+        const content = String(i);
+        return describe(`${i}-${"x".repeat(1_200)}.txt`, content);
+      });
+      assert.ok(JSON.stringify({ files }).length > 256 * 1024);
+      const result = await call("cahier_files_begin", { files });
+      assert.equal(result.error, undefined);
+      assert.ok(result.runId);
+    },
+  );
 });

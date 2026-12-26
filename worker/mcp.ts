@@ -6,7 +6,7 @@ import { TransferError } from "../server/library-transfer.ts";
 import { transferFailure } from "../server/transfer-failure.ts";
 import { SITE_NAME } from "../shared/branding.ts";
 import { previousInstallationNamespace } from "../shared/installation-names.ts";
-import { archive, type ConnectionIdentity } from "./connection.ts";
+import { archive, boundedBody, type ConnectionIdentity } from "./connection.ts";
 import {
   connectionOrigins,
   type ConnectionClient,
@@ -22,52 +22,25 @@ import {
 const CLAUDE_MCP_BODY_LIMIT = 2 * 1024 * 1024;
 const CLAUDE_DIRECT_LOT_LIMIT = 500;
 
-async function boundedRequestBody(request: Request, limit: number) {
-  const declaredLength = Number(request.headers.get("content-length"));
-  if (Number.isFinite(declaredLength) && declaredLength > limit) return null;
-  const reader = request.body?.getReader();
-  if (!reader) return new Uint8Array();
-  const chunks: Uint8Array[] = [];
-  let size = 0;
-  try {
-    while (true) {
-      const { done, value } = await reader.read();
-      if (done) break;
-      size += value.byteLength;
-      if (size > limit) return null;
-      chunks.push(value);
+// The SDK validates every array element before it applies the array limit, and
+// accepts JSON-RPC batches: bound the whole request before it sees the lots.
+function hasOversizedDirectLot(raw: unknown, toolNames: string[]) {
+  const total = { files: 0, remove: 0 };
+  for (const message of Array.isArray(raw) ? raw : [raw]) {
+    const params = message?.method === "tools/call" ? message.params : null;
+    if (!toolNames.includes(params?.name)) continue;
+    for (const key of ["files", "remove"] as const) {
+      const lot = params.arguments?.[key];
+      if (Array.isArray(lot)) total[key] += lot.length;
     }
-  } finally {
-    await reader.cancel();
   }
-  const body = new Uint8Array(size);
-  let offset = 0;
-  for (const chunk of chunks) {
-    body.set(chunk, offset);
-    offset += chunk.byteLength;
-  }
-  return body;
+  return Math.max(total.files, total.remove) > CLAUDE_DIRECT_LOT_LIMIT;
 }
-
-function hasOversizedDirectLot(raw: unknown, toolNames: Set<string>) {
-  const messages = Array.isArray(raw) ? raw : [raw];
-  return messages.some((rawMessage) => {
-    if (!rawMessage || typeof rawMessage !== "object") return false;
-    const message = rawMessage as Record<string, unknown>;
-    if (message.method !== "tools/call") return false;
-    const params = message.params;
-    if (!params || typeof params !== "object") return false;
-    const call = params as Record<string, unknown>;
-    if (typeof call.name !== "string" || !toolNames.has(call.name))
-      return false;
-    const args = call.arguments;
-    if (!args || typeof args !== "object") return false;
-    const lot = args as Record<string, unknown>;
-    return [lot.files, lot.remove].some(
-      (value) =>
-        Array.isArray(value) && value.length > CLAUDE_DIRECT_LOT_LIMIT,
-    );
-  });
+function payloadTooLarge(message: string) {
+  return Response.json(
+    { jsonrpc: "2.0", error: { code: -32000, message }, id: null },
+    { status: 413 },
+  );
 }
 
 const fileSchema = z.object({
@@ -131,20 +104,26 @@ export async function handleMcp(
     return new Response(null, { status: 403 });
   const previous = previousInstallationNamespace(env.CAHIER_PREVIOUS_NAMESPACE);
   if (client.app === "claude" && request.method === "POST") {
-    const body = await boundedRequestBody(request, CLAUDE_MCP_BODY_LIMIT);
-    if (!body) return new Response(null, { status: 413 });
+    const body = await boundedBody(request.body, CLAUDE_MCP_BODY_LIMIT);
+    if (!body)
+      return payloadTooLarge(
+        `Payload Too Large: Request body must not exceed ${CLAUDE_MCP_BODY_LIMIT} bytes`,
+      );
     let message: unknown;
     try {
+      // Like the transport, TextDecoder drops a byte order mark.
       message = JSON.parse(new TextDecoder().decode(body));
     } catch {
       // The transport retains its existing JSON-RPC parse error semantics.
     }
-    const directLotTools = new Set([
+    const directLotTools = [
       "cahier_files_begin",
       ...(previous ? [`${previous}_files_begin`] : []),
-    ]);
+    ];
     if (hasOversizedDirectLot(message, directLotTools))
-      return new Response(null, { status: 413 });
+      return payloadTooLarge(
+        `Au-delà de ${CLAUDE_DIRECT_LOT_LIMIT} fichiers, utiliser cahier_files_inventory.`,
+      );
     request = new Request(request.url, {
       method: request.method,
       headers: request.headers,
@@ -215,7 +194,7 @@ export async function handleMcp(
         title: "Préparer un envoi de fichiers",
         description:
           'Prépare un lot : fichiers à ajouter ou à mettre à jour (files), chemins à retirer (remove). files : chemin relatif dans le corpus, taille en octets et SHA-256 de chaque original, calculés sur les octets réels. Par défaut les fichiers non cités restent en place. complete=true décrit le corpus entier et retire tout fichier non cité : réserver à un dossier source complet, sans remove. Au-delà de 500 fichiers, utiliser cahier_files_inventory. Regrouper les fichiers en un seul lot et vérifier d’abord les chemins avec l’utilisateur. Si state vaut staging, envoyer les octets inchangés de chaque élément de missing vers son uploadUrl, depuis l’environnement d’exécution de code : curl --fail-with-body -T FICHIER -H "Authorization: Bearer TICKET" UPLOAD_URL. Puis appeler cahier_files_commit. Sinon, tout est déjà présent. Relancer avec le même lot rend le même runId, les fichiers restants et un nouveau ticket. Ne jamais afficher le ticket. Aucun fichier publié ne change.',
-        inputSchema: uploadLot(500),
+        inputSchema: uploadLot(CLAUDE_DIRECT_LOT_LIMIT),
         annotations: { ...annotations, readOnlyHint: false },
         _meta: { securitySchemes: corpusSecurity },
       },
@@ -492,8 +471,7 @@ export async function handleMcp(
     sessionIdGenerator: undefined,
     enableJsonResponse: true,
     // 500 long paths do not fit in the limit used for file references.
-    maxRequestBodySize:
-      client.app === "claude" ? CLAUDE_MCP_BODY_LIMIT : 65536,
+    maxRequestBodySize: client.app === "claude" ? CLAUDE_MCP_BODY_LIMIT : 65536,
   });
   await server.connect(transport);
   try {
