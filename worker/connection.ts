@@ -91,7 +91,7 @@ function authServer(env: WorkEnv, issuer: string, resource: string) {
     onError: () => undefined,
   });
 }
-async function boundedBody(
+export async function boundedBody(
   body: ReadableStream<Uint8Array> | null,
   limit: number,
 ) {
