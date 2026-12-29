@@ -753,6 +753,22 @@
           "task": "T010",
           "tests": ["tests/browser/outage.spec.mjs"],
           "manual": null
+        },
+        {
+          "id": "FR-011",
+          "story": "US2",
+          "acceptance": "AC-011",
+          "task": "T011",
+          "tests": ["tests/browser/session-return.spec.mjs"],
+          "manual": null
+        },
+        {
+          "id": "FR-012",
+          "story": "US2",
+          "acceptance": "AC-012",
+          "task": "T011",
+          "tests": ["tests/browser/session-return.spec.mjs"],
+          "manual": null
         }
       ]
     },

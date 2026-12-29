@@ -50,3 +50,7 @@ tâche documentaire terminée et ne sont pas une autorisation de déploiement.
 
 - [x] T009 [US3] Signaler une déconnexion non confirmée (FR-009) et tester la reprise dans `tests/browser/outage.spec.mjs`.
 - [x] T010 [US2] Conserver les données affichées pendant une panne passagère (FR-010) et tester le refus d’accès et l’absence dans `tests/browser/outage.spec.mjs`.
+
+## Retour à l’onglet
+
+- [x] T011 [US2] Garder la page montée et masquée pendant le contrôle (FR-011) et ne plus la recharger pour un lien de section (FR-012) ; tests dans `tests/browser/session-return.spec.mjs`.

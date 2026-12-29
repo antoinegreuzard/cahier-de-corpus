@@ -1942,8 +1942,14 @@ footer {
 }
 
 // Conceal private DOM synchronously before history/bfcache restoration.
-html[data-session-hidden="true"] .app {
+html[data-session-hidden] .app {
   visibility: hidden;
+}
+// Covers the concealed page, which keeps its height and scroll position.
+.session-check {
+  position: fixed;
+  inset: 0;
+  z-index: 100;
 }
 .piece-navigation {
   display: flex;

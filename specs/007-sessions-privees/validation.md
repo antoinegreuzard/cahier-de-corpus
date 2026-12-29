@@ -16,6 +16,8 @@ vérifier plusieurs aspects ; sa présence ne certifie pas tous les détails UI.
 | FR-008 / AC-008     | US3 / T005       | [tests/integration/security.test.mjs](../../tests/integration/security.test.mjs)<br>[tests/cloud/security-availability.test.mjs](../../tests/cloud/security-availability.test.mjs)                                                                 |
 | FR-009 / AC-009     | US3 / T009       | [tests/browser/outage.spec.mjs](../../tests/browser/outage.spec.mjs)                                                                                                                                                                               |
 | FR-010 / AC-010     | US2 / T010       | [tests/browser/outage.spec.mjs](../../tests/browser/outage.spec.mjs)                                                                                                                                                                               |
+| FR-011 / AC-011     | US2 / T011       | [tests/browser/session-return.spec.mjs](../../tests/browser/session-return.spec.mjs)                                                                                                                                                               |
+| FR-012 / AC-012     | US2 / T011       | [tests/browser/session-return.spec.mjs](../../tests/browser/session-return.spec.mjs)                                                                                                                                                               |
 
 ## Portée des preuves
 

@@ -23,7 +23,13 @@ import { SITE_MONOGRAM, SITE_NAME } from "../shared/branding.ts";
 import { AppLink, LinkProgress } from "./AppLink.tsx";
 import { logout, usePublicDemo, useRefresh, useStaleData } from "./data.tsx";
 import { errorMessage } from "../shared/errors.ts";
-export function Shell({ children }: { children: ReactNode }) {
+export function Shell({
+  inert = false,
+  children,
+}: {
+  inert?: boolean;
+  children: ReactNode;
+}) {
   const demo = usePublicDemo();
   const stale = useStaleData();
   const { changed } = useRefresh();
@@ -33,11 +39,13 @@ export function Shell({ children }: { children: ReactNode }) {
   const menuButton = useRef<HTMLButtonElement>(null);
   const page = usePathname();
   useEffect(() => {
+    // A concealed page cannot take the focus: wait for the session check.
+    if (inert || document.documentElement.dataset.sessionHidden) return;
     if (sessionStorage.getItem("cahier-focus-main")) {
       sessionStorage.removeItem("cahier-focus-main");
       document.getElementById("main")?.focus({ preventScroll: true });
     }
-  }, [page]);
+  }, [page, inert]);
   const navigation: [string, LucideIcon, string][] = [
     ["/", BookOpen, "Vue d’ensemble"],
     ["/documents", FileText, "Les documents"],
@@ -46,7 +54,7 @@ export function Shell({ children }: { children: ReactNode }) {
     ["/journal", Newspaper, "Le journal"],
   ];
   return (
-    <div className="app">
+    <div className="app" inert={inert}>
       <AppLink
         className="skip"
         href="#main"
