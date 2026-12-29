@@ -34,6 +34,8 @@ puis vérifier chaque résultat sans dépendre d’un autre parcours de ce domai
 - **AC-005 · FR-005** — Étant donné une vérification de session échouant au réseau, lorsque l’action « attendre puis réessayer » est effectuée, alors les archives restent masquées et le contrôle peut réussir sans ressaisir la clé.
 - **AC-006 · FR-006** — Étant donné une session devenue expirée ou révoquée en arrière-plan, lorsque l’action « revenir à la page » est effectuée, alors les anciennes archives ne sont pas réaffichées et l’état d’accès courant est repris.
 - **AC-010 · FR-010** — Étant donné une page chargée, lorsque l’action « actualiser pendant une panne du réseau ou du service » est effectuée, alors les dernières données restent lisibles avec un avertissement et Réessayer ; un refus d’accès ou un document retiré remplace toujours le contenu.
+- **AC-011 · FR-011** — Étant donné une saisie non enregistrée, une clé affichée une seule fois ou un atlas ouvert, lorsque l’action « revenir à l’onglet, puis réussir le contrôle » est effectuée, alors la page retrouve son état et le focus sans rechargement ; un refus la supprime toujours.
+- **AC-012 · FR-012** — Étant donné un document ouvert dans `/documents`, lorsque l’action « suivre un lien du sommaire, puis Précédent » est effectuée, alors la page défile sans se recharger ; le retour à une autre page de l’historique recharge et revérifie l’accès.
 
 ### US3 — Terminer ou refuser une session (priorité P2)
 
@@ -64,6 +66,8 @@ succès ; les conditions de mise en service manuelles restent distinctes du logi
 - **FR-008** (US3) : Limiter les mauvaises clés sans bloquer une clé valide derrière le même réseau et refuser les écritures d’un lecteur ou d’une origine étrangère.
 - **FR-009** (US3) : Signaler une déconnexion non confirmée et permettre de la relancer.
 - **FR-010** (US2) : Conserver les données affichées lors d’une panne passagère de l’actualisation, avec un avertissement ; ne jamais les conserver après un refus d’accès ou une absence.
+- **FR-011** (US2) : Garder la page montée, masquée et hors d’atteinte du clavier et des lecteurs d’écran pendant le contrôle ; la rétablir telle quelle s’il réussit.
+- **FR-012** (US2) : Ne pas recharger un document quand seule la section placée après `#` dans l’adresse change.
 
 ### Entités métier
 
@@ -74,7 +78,7 @@ succès ; les conditions de mise en service manuelles restent distinctes du logi
 ## Critères de succès
 
 - **SC-001** : le parcours « Accéder au carnet privé » produit tous les résultats de AC-001, AC-002, AC-003 ; aucun refus attendu ne devient un succès et aucun état indiqué comme incomplet n’est présenté comme terminé.
-- **SC-002** : le parcours « Restaurer et revérifier une session » produit tous les résultats de AC-004, AC-005, AC-006, AC-010 ; aucun refus attendu ne devient un succès et aucun état indiqué comme incomplet n’est présenté comme terminé.
+- **SC-002** : le parcours « Restaurer et revérifier une session » produit tous les résultats de AC-004, AC-005, AC-006, AC-010, AC-011, AC-012 ; aucun refus attendu ne devient un succès et aucun état indiqué comme incomplet n’est présenté comme terminé.
 - **SC-003** : le parcours « Terminer ou refuser une session » produit tous les résultats de AC-007, AC-008, AC-009 ; aucun refus attendu ne devient un succès et aucun état indiqué comme incomplet n’est présenté comme terminé.
 
 ## Hypothèses, dépendances et exclusions
