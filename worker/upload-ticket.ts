@@ -1,11 +1,14 @@
 import { createHmac, timingSafeEqual } from "node:crypto";
 import { z } from "zod";
 import { CORPUS_UPLOAD_LIMIT, safeCorpusPath } from "../server/corpus.ts";
+import {
+  accountCredentials,
+  type ConnectionCredentials,
+} from "./connection-epoch.ts";
 
 export const UPLOAD_PATH = "/api/connect/upload/";
 const TICKET_TTL = 60 * 60_000;
 
-type Keys = Pick<Env, "CAHIER_ADMIN_TOKEN" | "CAHIER_VIEWER_TOKEN">;
 export const INVENTORY = "inventory";
 const path = z.string().refine(safeCorpusPath);
 export const uploadLot = (limit: number) => ({
@@ -26,18 +29,20 @@ export const uploadLot = (limit: number) => ({
 // runId is INVENTORY for a ticket that may only submit a lot description.
 type Ticket = { userId: string; runId: string; expiresAt: number };
 
-// Rotating either private key revokes outstanding tickets, as it does tokens.
-function sign(env: Keys, payload: string) {
+// Changing a private key or the administrator account revokes outstanding
+// tickets, as it does tokens.
+function sign(env: ConnectionCredentials, payload: string) {
+  const accounts = accountCredentials(env);
   return createHmac(
     "sha256",
-    `${env.CAHIER_ADMIN_TOKEN}:${env.CAHIER_VIEWER_TOKEN}`,
+    `${env.CAHIER_ADMIN_TOKEN}:${env.CAHIER_VIEWER_TOKEN}${accounts && `:${accounts}`}`,
   )
     .update(`corpus-upload:${payload}`)
     .digest();
 }
 
 export function createUploadTicket(
-  env: Keys,
+  env: ConnectionCredentials,
   userId: string,
   runId: string,
   now = Date.now(),
@@ -53,7 +58,7 @@ export function createUploadTicket(
 }
 
 export function readUploadTicket(
-  env: Keys,
+  env: ConnectionCredentials,
   authorization: string | null,
   now = Date.now(),
 ): Ticket | null {
@@ -72,7 +77,7 @@ export function readUploadTicket(
 
 // Adds what the client needs to send the missing bytes of a prepared lot.
 export function uploadInstructions(
-  env: Keys & { CAHIER_BACKEND_URL: string },
+  env: ConnectionCredentials & { CAHIER_BACKEND_URL: string },
   userId: string,
   result: Record<string, unknown>,
 ) {

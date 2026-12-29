@@ -58,16 +58,22 @@ test("Cloudflare isolates failed key attempts without trusting spoofed internal 
       redirect: "manual",
       headers: { "cf-connecting-ip": "192.0.2.1", ...headers },
     });
-  for (let i = 0; i < 30; i++)
+  for (let i = 0; i < 40; i++)
     assert.equal((await start("github")).status, 302);
-  const limited = await start("google", {
+  const returned = (headers = {}) =>
+    mf.dispatchFetch("http://localhost/api/auth/github/callback", {
+      redirect: "manual",
+      headers: { "cf-connecting-ip": "192.0.2.1", ...headers },
+    });
+  for (let i = 0; i < 12; i++) assert.equal((await returned()).status, 302);
+  const limited = await returned({
     "x-cahier-client-address": "untrusted",
     "x-forwarded-for": "198.51.100.1",
   });
   assert.equal(limited.status, 429);
   assert.equal(limited.headers.get("retry-after"), "60");
   assert.equal(
-    (await start("google", { "cf-connecting-ip": "192.0.2.2" })).status,
+    (await returned({ "cf-connecting-ip": "192.0.2.2" })).status,
     302,
   );
   const storage = await inspectArchive(mf);

@@ -1,6 +1,9 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
+import { mkdtemp, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { createCloud } from "../helpers/cloud.mjs";
 import { sha } from "../../server/corpus.ts";
 
@@ -31,11 +34,16 @@ test("Claude connector: consent, direct uploads and coexistence with Library tra
       libraryFile(name, text),
     ),
   };
-  const { mf, admin } = createCloud({
+  const persistence = await mkdtemp(join(tmpdir(), "cahier-claude-"));
+  const settings = {
+    persistence,
     oauth: {
       PUBLIC_APP_ORIGIN: site,
       CAHIER_BACKEND_URL: backend,
       CAHIER_CORPUS_FOLDER_ID: folderId,
+      OAUTH_ADMIN_EMAIL: "premier@example.test",
+      GITHUB_CLIENT_ID: "fixture-github",
+      GITHUB_CLIENT_SECRET: "fixture-secret",
     },
     outboundService: async (req) => {
       const url = new URL(req.url);
@@ -57,8 +65,12 @@ test("Claude connector: consent, direct uploads and coexistence with Library tra
       if (url.pathname === "/manifest") return Response.json(manifest);
       return new Response(originals[url.pathname.slice(1)]);
     },
+  };
+  let { mf, admin, reader } = createCloud(settings);
+  t.after(async () => {
+    await mf.dispose();
+    await rm(persistence, { recursive: true, force: true });
   });
-  t.after(() => mf.dispose());
   const request = (path, options = {}) =>
     mf.dispatchFetch(new URL(path, backend).href, {
       redirect: "manual",
@@ -118,7 +130,13 @@ test("Claude connector: consent, direct uploads and coexistence with Library tra
         }),
       { headers: { cookie } },
     );
-  let token;
+  const exchange = (params) =>
+    request("/api/connect/token", {
+      method: "POST",
+      headers: { "content-type": "application/x-www-form-urlencoded" },
+      body: new URLSearchParams({ client_id: client, resource, ...params }),
+    });
+  let token, refresh;
   await t.test("consent is bound to the Claude callback", async () => {
     for (const redirect_uri of [
       "https://chatgpt.com/connector_platform/oauth/callback",
@@ -157,21 +175,16 @@ test("Claude connector: consent, direct uploads and coexistence with Library tra
     assert.equal(approved.status, 302, await approved.text());
     const callback = new URL(approved.headers.get("location"));
     assert.equal(callback.origin + callback.pathname, redirect);
-    const exchanged = await request("/api/connect/token", {
-      method: "POST",
-      headers: { "content-type": "application/x-www-form-urlencoded" },
-      body: new URLSearchParams({
-        grant_type: "authorization_code",
-        client_id: client,
-        code: callback.searchParams.get("code"),
-        redirect_uri: redirect,
-        code_verifier: verifier,
-        resource,
-      }),
+    const exchanged = await exchange({
+      grant_type: "authorization_code",
+      code: callback.searchParams.get("code"),
+      redirect_uri: redirect,
+      code_verifier: verifier,
     });
     const json = await exchanged.json();
     assert.equal(exchanged.status, 200, JSON.stringify(json));
     token = json.access_token;
+    refresh = json.refresh_token;
   });
 
   const rpc = async (method, params, origin = "https://claude.ai") => {
@@ -420,6 +433,47 @@ test("Claude connector: consent, direct uploads and coexistence with Library tra
       const result = await call("cahier_files_begin", { files });
       assert.equal(result.error, undefined);
       assert.ok(result.runId);
+    },
+  );
+
+  await t.test(
+    "changing the administrator account ends the connections it granted",
+    async () => {
+      const content = "Gamma";
+      const { missing, ticket } = await call("cahier_files_begin", {
+        files: [describe("gamma.txt", content)],
+      });
+      const send = () => upload(missing[0].uploadUrl, ticket, content);
+      const restart = async (oauth) => {
+        await mf.dispose();
+        mf = createCloud({
+          ...settings,
+          admin,
+          reader,
+          oauth: { ...settings.oauth, ...oauth },
+        }).mf;
+      };
+
+      await restart({});
+      assert.ok((await rpc("tools/list", {})).tools);
+      assert.equal((await send()).status, 200);
+
+      await restart({ OAUTH_ADMIN_EMAIL: "second@example.test" });
+      assert.equal((await rpc("tools/list", {})).status, 401);
+      assert.equal((await send()).status, 401);
+      // A renewed token keeps the former grant, so it stays refused as well.
+      const renewed = await exchange({
+        grant_type: "refresh_token",
+        refresh_token: refresh,
+      });
+      const json = await renewed.json();
+      assert.equal(renewed.status, 200, JSON.stringify(json));
+      token = json.access_token;
+      assert.equal((await rpc("tools/list", {})).status, 401);
+      assert.equal(
+        (await request("/api/admin/status", { headers: { cookie } })).status,
+        401,
+      );
     },
   );
 });

@@ -27,3 +27,19 @@ test("upload tickets expire and are revoked by a key rotation", () => {
   );
   assert.equal(readUploadTicket(env, null, now), null);
 });
+
+test("upload tickets are revoked by an administrator account change", () => {
+  const accounts = {
+    ...env,
+    OAUTH_ADMIN_EMAIL: "premier@example.test",
+    GITHUB_CLIENT_ID: "github-client",
+    GITHUB_CLIENT_SECRET: "github-secret",
+  };
+  const header = `Bearer ${createUploadTicket(accounts, "user", "run").token}`;
+  assert.equal(readUploadTicket(accounts, header)?.runId, "run");
+  for (const change of [
+    { OAUTH_ADMIN_EMAIL: "second@example.test" },
+    { GITHUB_CLIENT_ID: undefined, GITHUB_CLIENT_SECRET: undefined },
+  ])
+    assert.equal(readUploadTicket({ ...accounts, ...change }, header), null);
+});

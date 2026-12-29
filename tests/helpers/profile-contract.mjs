@@ -129,4 +129,25 @@ export async function profileContract(request, { admin, reader }) {
   await status(200, "DELETE", "/api/session", undefined, readerSession);
   await status(401, "GET", "/api/documents", undefined, readerSession);
   await status(200, "GET", "/api/admin/status", undefined, adminSession);
+
+  // Plusieurs visiteurs peuvent partager une adresse : les demandes refusées de
+  // l'un ne bloquent ni les clés valides ni les sessions ouvertes des autres.
+  // Laisser ces essais en dernier : ils épuisent la limite des mauvaises clés.
+  for (const [method, path, body] of [
+    ["POST", "/api/session", { token: "mauvaise-cle" }],
+    ["GET", "/api/admin/status"],
+    ["GET", "/api/admin/session"],
+  ]) {
+    const statuses = new Set();
+    for (let attempt = 0; attempt < 125; attempt++) {
+      const response = await send(method, path, body);
+      statuses.add(response.status);
+      await response.arrayBuffer();
+    }
+    if (method === "POST") assert.deepEqual([...statuses], [401, 429]);
+  }
+  await status(200, "GET", "/api/admin/status", undefined, adminSession);
+  await status(200, "GET", "/api/admin/session", undefined, adminSession);
+  await login("/api/session", reader);
+  await login("/api/admin/session", admin);
 }

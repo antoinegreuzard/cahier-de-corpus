@@ -73,6 +73,10 @@ const tooManyRequests = (
   error = "Trop de requêtes. Réessayez dans une minute.",
 ) => res.set("Retry-After", "60").status(429).json({ error });
 
+const tooManyLogins = (res: Response) =>
+  tooManyRequests(res, "Trop de tentatives. Réessayez dans une minute.");
+const sessionPaths = ["/api/admin/session", "/api/session"];
+
 export function createApp({
   store,
   token,
@@ -110,7 +114,6 @@ export function createApp({
     sessionCookieValues(req.headers.cookie, cookieNames);
   const readers = new ReaderAccess(store.db, accountLogin?.email);
   const allowFailedLogin = loginLimit();
-  const allowSessionProbe = requestLimit(60);
   const allowSessionLogin = requestLimit(120);
   const allowAdminRequest = requestLimit(120);
   // One browser manifest can send a request for each of its 1,000 records.
@@ -130,30 +133,6 @@ export function createApp({
     });
     if (req.path.startsWith("/api/"))
       res.set("Cache-Control", "private, no-store");
-    next();
-  });
-  // Check before looking up a session in storage or reading a request body.
-  app.use(["/api/admin", "/api/session"], (req, res, next) => {
-    const path = (req.baseUrl + req.path).replace(/\/$/, "");
-    const sessionRequest =
-      path === "/api/admin/session" || path === "/api/session";
-    if (sessionRequest && req.method === "DELETE") return next();
-    // Batch maintenance already presents the admin key and needs no session lookup.
-    if (!sessionRequest && hasAdminKey(req)) {
-      if (
-        req.method === "POST" &&
-        path === "/api/admin/search-index" &&
-        !allowIndexRequest(clientAddress(req))
-      )
-        return tooManyRequests(res);
-      return next();
-    }
-    let allow = allowAdminRequest;
-    if (sessionRequest)
-      allow = req.method === "POST" ? allowSessionLogin : allowSessionProbe;
-    else if (req.method === "POST" && path === "/api/admin/import")
-      allow = allowImportRequest;
-    if (!allow(clientAddress(req))) return tooManyRequests(res);
     next();
   });
   // Keep an explicit tombstone so the SPA fallback cannot revive this URL.
@@ -191,6 +170,34 @@ export function createApp({
     return identity(req)?.role || null;
   };
   const authed = (req: Request) => role(req) === "admin";
+  // Several visitors can share one address: a separate interface or a NAT. Only
+  // refused requests use the address quota, so they cannot block a valid session.
+  // Check before reading a request body.
+  app.use("/api/admin", (req, res, next) => {
+    const path = (req.baseUrl + req.path).replace(/\/$/, "");
+    // Login has its own limits; probing or closing a session stays available.
+    if (path === "/api/admin/session") return next();
+    // Batch maintenance already presents the admin key and needs no session lookup.
+    if (hasAdminKey(req)) {
+      if (
+        req.method === "POST" &&
+        path === "/api/admin/search-index" &&
+        !allowIndexRequest(clientAddress(req))
+      )
+        return tooManyRequests(res);
+      return next();
+    }
+    const allow =
+      req.method === "POST" && path === "/api/admin/import"
+        ? allowImportRequest
+        : allowAdminRequest;
+    const session = authed(req) && identity(req)?.client;
+    if (
+      !allow(session ? `session:${session}` : `address:${clientAddress(req)}`)
+    )
+      return tooManyRequests(res);
+    next();
+  });
   // People sharing one key must not exhaust each other's download slots.
   const downloadClient = (req: Request) =>
     authed(req)
@@ -337,7 +344,19 @@ export function createApp({
       }
     },
   );
-  app.use(express.json({ limit: "16mb" }));
+  // A login carries one short key: refuse larger bodies before parsing them.
+  const readLogin = express.json({ limit: "4kb" });
+  app.post(sessionPaths, (req, res, next) =>
+    // Answer here: the default handler would log the submitted body.
+    readLogin(req, res, (error?: { status?: number }) => {
+      if (!error) return next();
+      if (!allowFailedLogin(clientAddress(req))) return tooManyLogins(res);
+      res.status(error.status || 400).json({ error: "Requête invalide." });
+    }),
+  );
+  // Anonymous requests have no other body to read, whatever their route.
+  const readBody = express.json({ limit: "16mb" });
+  app.use((req, res, next) => (role(req) ? readBody(req, res, next) : next()));
   if (corpusAccess) mountCorpus(app, corpusAccess, downloadClient);
   const catalog = documentCatalog(store, corpusAccess?.corpus);
   const home = homeDocuments(store, catalog);
@@ -586,7 +605,7 @@ export function createApp({
   app.get("/api/admin/session", (req, res) =>
     res.json({ authenticated: authed(req) }),
   );
-  app.post(["/api/admin/session", "/api/session"], (req, res) => {
+  app.post(sessionPaths, (req, res) => {
     if (botId?.required) {
       if (!validBotIdSecret(botId.secret))
         return res
@@ -615,9 +634,11 @@ export function createApp({
           )
         )
       )
-        return res
-          .status(403)
-          .json({ error: "Vérification du navigateur requise." });
+        return allowSessionLogin(`refused:${clientAddress(req)}`)
+          ? res
+              .status(403)
+              .json({ error: "Vérification du navigateur requise." })
+          : tooManyRequests(res);
     }
     const validAdmin =
       typeof req.body?.token === "string" && equal(req.body.token, token);
@@ -631,13 +652,15 @@ export function createApp({
         ? readers.key(req.body?.token)
         : undefined;
     if (!validAdmin && !validReader && !grantId) {
-      if (!allowFailedLogin(clientAddress(req)))
-        return tooManyRequests(
-          res,
-          "Trop de tentatives. Réessayez dans une minute.",
-        );
+      if (!allowFailedLogin(clientAddress(req))) return tooManyLogins(res);
       return res.status(401).json({ error: "Clé incorrecte." });
     }
+    // Each valid login writes a session. Count it for the key that was used, so
+    // other keys and refused attempts from the same address do not consume it.
+    const account = validAdmin ? "admin" : (grantId ?? "reader");
+    if (!allowSessionLogin(`${account}:${clientAddress(req)}`))
+      return tooManyRequests(res);
+    if (grantId) readers.used(grantId);
     issueSession(req, res, validAdmin ? "admin" : "reader", grantId);
     res.json({ authenticated: true });
   });

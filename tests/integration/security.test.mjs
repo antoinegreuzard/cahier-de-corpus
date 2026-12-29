@@ -149,73 +149,166 @@ test("login throttling rejects repeated guesses but preserves valid keys behind 
   );
 });
 
-test("session and admin request limits precede storage and parsing without blocking logout or key-authenticated maintenance", async (t) => {
-  const sessions = new Map();
-  const lookup = t.mock.method(sessions, "get");
-  const { request, post, token, headers } = await fixture(t, {
-    sessionStore: sessions,
-  });
-  let now = Date.now();
-  t.mock.method(Date, "now", () => now);
-  const cookie = "cahier_session=" + randomBytes(32).toString("hex");
-  const sessionProbe = () =>
-    request("/api/admin/session", { headers: { cookie } });
-
-  for (let i = 0; i < 60; i++) {
-    const response = await sessionProbe();
+test("anonymous requests from a shared address never block a valid key, an open session or logout", async (t) => {
+  const { store, request, post, token, viewerToken, headers } =
+    await fixture(t);
+  const json = { "content-type": "application/json" };
+  const { key, grant } = await (
+    await post("/api/admin/readers", { kind: "key", label: "Fixture" })
+  ).json();
+  const open = async (path, value) => {
+    const response = await post(path, { token: value }, json);
     assert.equal(response.status, 200);
-    assert.deepEqual(await response.json(), { authenticated: false });
-  }
-  const limitedProbe = await sessionProbe();
-  assert.equal(limitedProbe.status, 429);
-  assert.equal(limitedProbe.headers.get("retry-after"), "60");
-  assert.equal(lookup.mock.callCount(), 60);
+    return response.headers.get("set-cookie").split(";")[0];
+  };
+  const cookie = await open("/api/admin/session", token);
+  const count = async (total, send) => {
+    const statuses = {};
+    for (let i = 0; i < total; i++) {
+      const response = await send(i);
+      statuses[response.status] = (statuses[response.status] || 0) + 1;
+      await response.arrayBuffer();
+    }
+    return statuses;
+  };
+  const unknown = () => "cahier_session=" + randomBytes(32).toString("hex");
 
-  for (let i = 0; i < 120; i++) {
-    const response = await post(
-      "/api/session",
-      { token },
-      { "content-type": "application/json" },
+  // Unknown keys and unreadable or oversized bodies share the failure quota.
+  assert.deepEqual(
+    await count(5, () => post("/api/session", { token: "wrong" }, json)),
+    { 401: 5 },
+  );
+  for (const [body, status] of [
+    ["{", 400],
+    [JSON.stringify({ token: "x".repeat(5000) }), 413],
+  ])
+    assert.equal(
+      (await request("/api/session", { method: "POST", headers: json, body }))
+        .status,
+      status,
     );
-    assert.equal(response.status, 200);
-    await response.body?.cancel();
-  }
-
-  const limited = await request("/api/session", {
+  assert.deepEqual(
+    await count(130, () => post("/api/session", { token: "wrong" }, json)),
+    { 401: 3, 429: 127 },
+  );
+  const malformed = await request("/api/session", {
     method: "POST",
-    headers: { "content-type": "application/json" },
+    headers: json,
     body: "{",
   });
-  assert.equal(limited.status, 429);
-  assert.equal(limited.headers.get("retry-after"), "60");
-  assert.equal(lookup.mock.callCount(), 60);
+  assert.equal(malformed.status, 429);
+  assert.equal(malformed.headers.get("retry-after"), "60");
+  assert.deepEqual(
+    await count(130, (i) =>
+      request("/api/admin/status", {
+        headers: i % 2 ? { cookie: unknown() } : {},
+      }),
+    ),
+    { 401: 120, 429: 10 },
+  );
+  assert.deepEqual(
+    await count(130, () =>
+      request("/api/admin/session", { headers: { cookie: unknown() } }),
+    ),
+    { 200: 130 },
+  );
 
-  for (let i = 0; i < 120; i++) {
+  assert.equal(
+    (await request("/api/admin/status", { headers: { cookie } })).status,
+    200,
+  );
+  assert.deepEqual(
+    await (await request("/api/admin/session", { headers: { cookie } })).json(),
+    { authenticated: true },
+  );
+  assert.equal((await request("/api/admin/status", { headers })).status, 200);
+  await open("/api/session", viewerToken);
+  await open("/api/admin/session", token);
+  const used = () =>
+    store.db
+      .prepare("SELECT last_used_at AS at FROM reader_grants WHERE id=?")
+      .get(grant.id).at;
+  assert.equal(used(), null);
+  await open("/api/session", key);
+  assert.ok(used());
+  assert.equal(
+    (await request("/api/session", { method: "DELETE", headers: { cookie } }))
+      .status,
+    200,
+  );
+  assert.equal(
+    (await request("/api/admin/session", { headers: { cookie } })).status,
+    200,
+  );
+});
+
+test("anonymous requests never reach the large JSON parser", async (t) => {
+  const { request, headers } = await fixture(t);
+  const send = (method, path, extra = {}) =>
+    request(path, {
+      method,
+      headers: { "content-type": "application/json", ...extra },
+      body: "{",
+    });
+  for (const path of ["/api/session", "/api/admin/session"]) {
+    for (const method of ["PUT", "PATCH", "OPTIONS"]) {
+      const response = await send(method, path);
+      assert.ok([200, 404].includes(response.status), `${method} ${path}`);
+      await response.arrayBuffer();
+    }
+    assert.equal((await send("DELETE", path)).status, 200);
+  }
+  assert.equal((await send("POST", "/api/health")).status, 404);
+  // An administrator's malformed body is still read and refused.
+  assert.equal((await send("POST", "/api/admin/import", headers)).status, 400);
+});
+
+test("each valid key and each administrator session keeps its own request quota", async (t) => {
+  const { store, request, post, token, viewerToken } = await fixture(t);
+  let now = Date.now();
+  t.mock.method(Date, "now", () => now);
+  const json = { "content-type": "application/json" };
+  const login = (value) => post("/api/session", { token: value }, json);
+  const { key, grant } = await (
+    await post("/api/admin/readers", { kind: "key", label: "Fixture" })
+  ).json();
+  const cookieOf = (response) =>
+    response.headers.get("set-cookie").split(";")[0];
+
+  const first = cookieOf(await login(token));
+  const second = cookieOf(await login(token));
+  const status = async (cookie) => {
     const response = await request("/api/admin/status", {
       headers: { cookie },
     });
-    assert.equal(response.status, 401);
-    await response.body?.cancel();
-  }
-  assert.equal(lookup.mock.callCount(), 180);
-  const limitedAdmin = await request("/api/admin/status", {
-    headers: { cookie },
-  });
-  assert.equal(limitedAdmin.status, 429);
-  assert.equal(lookup.mock.callCount(), 180);
-  assert.equal((await request("/api/admin/status", { headers })).status, 200);
+    await response.arrayBuffer();
+    return response.status;
+  };
+  for (let i = 0; i < 120; i++) assert.equal(await status(first), 200);
+  assert.equal(await status(first), 429);
+  assert.equal(await status(second), 200);
+
+  for (let i = 0; i < 120; i++) assert.equal((await login(key)).status, 200);
+  store.db
+    .prepare("UPDATE reader_grants SET last_used_at=NULL WHERE id=?")
+    .run(grant.id);
+  const limited = await login(key);
+  assert.equal(limited.status, 429);
+  assert.equal(limited.headers.get("retry-after"), "60");
+  assert.equal(limited.headers.get("set-cookie"), null);
+  // A refused login writes nothing.
   assert.equal(
-    (
-      await request("/api/session", {
-        method: "DELETE",
-        headers: { cookie },
-      })
-    ).status,
-    200,
+    store.db
+      .prepare("SELECT last_used_at AS at FROM reader_grants WHERE id=?")
+      .get(grant.id).at,
+    null,
   );
+  assert.equal((await login(viewerToken)).status, 200);
+  assert.equal((await login(token)).status, 200);
 
   now += 60_000;
-  assert.equal((await sessionProbe()).status, 200);
+  assert.equal((await login(key)).status, 200);
+  assert.equal(await status(first), 200);
 });
 
 test("signed relay identities isolate session and cookie-admin request quotas", async (t) => {
