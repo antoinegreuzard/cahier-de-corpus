@@ -340,8 +340,6 @@ export function createStore(db: Database, previousImportOrigin?: string) {
         )
         .all();
       const search = fold(q).split(/\s+/).filter(Boolean);
-      // Accents alone match nothing, rather than every document.
-      if (q.trim() && !search.length) return [];
       const found = [];
       for (const { legacy_bytes: _legacyBytes, ...r } of rows) {
         if (category && r.category !== category) continue;
