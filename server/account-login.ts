@@ -126,8 +126,14 @@ export function mountAccountLogin(
     "CREATE TABLE IF NOT EXISTS oauth_consumed_states (state TEXT PRIMARY KEY, expires INTEGER NOT NULL)",
   );
   const windowMs = 60_000;
-  const allowStart = requestLimit(30, windowMs);
-  const allowCallback = requestLimit(12, windowMs);
+  const stateMs = 600_000;
+  // Several visitors can share one address. Callbacks without a valid state use
+  // their own quota, so they cannot block a login that is under way.
+  const allowInvalidCallback = requestLimit(12, windowMs);
+  // A valid state costs one login start. Bound its calls to the provider, then
+  // the total for an address, far above what real logins need.
+  const allowStateExchange = requestLimit(3, stateMs);
+  const allowExchange = requestLimit(300, windowMs);
   const tooManyAttempts = (res: Response) =>
     res
       .set("Retry-After", String(windowMs / 1000))
@@ -159,7 +165,6 @@ export function mountAccountLogin(
     const credential = credentials(name);
     if (!credential)
       return res.status(404).json({ error: "Connexion indisponible." });
-    if (!allowStart(clientAddress(req))) return tooManyAttempts(res);
     const provider = name as Provider;
     const verifier = oauth.generateRandomCodeVerifier();
     const nonce = oauth.generateRandomNonce(),
@@ -171,14 +176,14 @@ export function mountAccountLogin(
       verifier,
       nonce,
       binding: hash(binding),
-      expires: Date.now() + 600000,
+      expires: Date.now() + stateMs,
     });
     res.cookie("cahier_oauth", binding, {
       httpOnly: true,
       secure: true,
       sameSite: "lax",
       path: cookiePath,
-      maxAge: 600000,
+      maxAge: stateMs,
     });
     // The challenge calculation is asynchronous; Express propagates rejections.
     return oauth.calculatePKCECodeChallenge(verifier).then((challenge) => {
@@ -199,57 +204,85 @@ export function mountAccountLogin(
     });
   });
 
-  app.get("/api/auth/:provider/callback", async (req, res) => {
-    if (!allowCallback(clientAddress(req))) return tooManyAttempts(res);
+  const clearBinding = (res: Response) =>
     res.clearCookie("cahier_oauth", {
       httpOnly: true,
       secure: true,
       sameSite: "lax",
       path: cookiePath,
     });
-    try {
-      const name = String(req.params.provider),
-        credential = credentials(name);
-      if (!credential) throw new Error("Provider indisponible.");
-      const provider = name as Provider;
-      const url = new URL(req.originalUrl, origin),
-        state = url.searchParams.get("state");
-      const binding = requestCookie(req, "cahier_oauth");
-      if (!state || state.length > 1024 || !binding)
-        throw new Error("Session OAuth absente.");
-      const capsule = state.startsWith("v1.");
-      const saved = capsule
-        ? sealed.open(state)
-        : db.transaction(() => {
-            // Keep in-flight legacy states valid across an upgrade.
-            const row = db
-              .prepare<LoginState>("SELECT * FROM oauth_states WHERE state = ?")
-              .get(hash(state));
-            if (
-              !row ||
-              row.expires <= Date.now() ||
-              row.provider !== provider ||
-              row.binding !== hash(binding)
-            )
-              throw new Error("Session OAuth invalide.");
-            db.prepare("DELETE FROM oauth_states WHERE state = ?").run(
-              hash(state),
-            );
-            return row;
-          });
-      if (
-        !saved ||
-        saved.expires <= Date.now() ||
-        saved.provider !== provider ||
-        saved.binding !== hash(binding) ||
+  // Never reflect authorization codes, tokens or upstream error bodies.
+  const loginFailed = (res: Response) => {
+    clearBinding(res);
+    res.redirect(`${origin}/?auth_error=failed`);
+  };
+  // Checks the state and the browser cookie without calling the provider.
+  const openLogin = (req: Request) => {
+    const name = String(req.params.provider),
+      credential = credentials(name);
+    if (!credential) throw new Error("Provider indisponible.");
+    const provider = name as Provider;
+    const url = new URL(req.originalUrl, origin),
+      state = url.searchParams.get("state");
+    const binding = requestCookie(req, "cahier_oauth");
+    if (!state || state.length > 1024 || !binding)
+      throw new Error("Session OAuth absente.");
+    const capsule = state.startsWith("v1.");
+    // Unlike a sealed state, a legacy one needs a database read: stop before it
+    // once the quota is used.
+    if (
+      !capsule &&
+      !allowInvalidCallback(clientAddress(req), Date.now(), { count: false })
+    )
+      throw new Error("Session OAuth invalide.");
+    const saved = capsule
+      ? sealed.open(state)
+      : // Keep in-flight legacy states valid across an upgrade.
         db
-          .prepare("SELECT 1 FROM oauth_consumed_states WHERE state=?")
-          .get(hash(state))
-      )
-        throw new Error("Session OAuth invalide.");
-      const as = servers[provider],
-        client = { client_id: credential.clientId };
-      const params = oauth.validateAuthResponse(as, client, url, state);
+          .prepare<LoginState>("SELECT * FROM oauth_states WHERE state = ?")
+          .get(hash(state));
+    if (
+      !saved ||
+      saved.expires <= Date.now() ||
+      saved.provider !== provider ||
+      saved.binding !== hash(binding) ||
+      db
+        .prepare("SELECT 1 FROM oauth_consumed_states WHERE state=?")
+        .get(hash(state))
+    )
+      throw new Error("Session OAuth invalide.");
+    return { provider, credential, url, state, saved };
+  };
+
+  app.get("/api/auth/:provider/callback", async (req, res) => {
+    const address = clientAddress(req);
+    let login: ReturnType<typeof openLogin>;
+    try {
+      login = openLogin(req);
+    } catch {
+      return allowInvalidCallback(address)
+        ? loginFailed(res)
+        : tooManyAttempts(res);
+    }
+    const { provider, credential, url, state, saved } = login;
+    const as = servers[provider],
+      client = { client_id: credential.clientId };
+    let params: URLSearchParams;
+    try {
+      params = oauth.validateAuthResponse(as, client, url, state);
+      const [code, ...others] = params.getAll("code");
+      if (!code || others.length) throw new Error("Code OAuth absent.");
+    } catch {
+      return loginFailed(res);
+    }
+    // Count provider calls only. A full address leaves the state usable later;
+    // a used state leaves the address quota to other logins.
+    if (!allowExchange(address, Date.now(), { count: false }))
+      return tooManyAttempts(res);
+    if (!allowStateExchange(hash(state))) return loginFailed(res);
+    allowExchange(address);
+    try {
+      db.prepare("DELETE FROM oauth_states WHERE state = ?").run(hash(state));
       const response = await oauth.authorizationCodeGrantRequest(
         as,
         client,
@@ -348,6 +381,7 @@ export function mountAccountLogin(
           saved.expires,
         );
       });
+      clearBinding(res);
       issueSession(req, res, grantId);
       // A 302 keeps the provider's cross-site redirect chain: browsers can
       // withhold the new SameSite=Strict cookie from the first SSR request.
@@ -369,8 +403,7 @@ export function mountAccountLogin(
 <p role="status" class="connection-progress"><span aria-hidden="true"></span>Vous allez accéder à vos archives.</p>
 <a class="connection-fallback" href="${origin}/" rel="noreferrer">Accéder au carnet</a></main></body></html>`);
     } catch {
-      // Never reflect authorization codes, tokens or upstream error bodies.
-      res.redirect(`${origin}/?auth_error=failed`);
+      loginFailed(res);
     }
   });
 }

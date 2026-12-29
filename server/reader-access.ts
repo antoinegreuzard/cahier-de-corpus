@@ -124,9 +124,7 @@ export class ReaderAccess {
         "SELECT id FROM reader_grants WHERE key_hash=? AND revoked_at IS NULL",
       )
       .get(digest(value));
-    if (!row) return;
-    this.used(row.id);
-    return row.id;
+    return row?.id;
   }
   google(email: string, subject: string): string {
     return this.db.transaction(() => {
@@ -145,7 +143,7 @@ export class ReaderAccess {
       return row.id;
     });
   }
-  private used(id: string) {
+  used(id: string) {
     this.db
       .prepare("UPDATE reader_grants SET last_used_at=? WHERE id=?")
       .run(new Date().toISOString(), id);

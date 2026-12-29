@@ -26,3 +26,32 @@ test("OAuth capability epoch invalidates grants from the additive corpus scope",
     currentEpoch,
   );
 });
+
+test("OAuth epoch follows the administrator account settings", () => {
+  const accounts = {
+    ...env,
+    OAUTH_ADMIN_EMAIL: "premier@example.test",
+    GITHUB_CLIENT_ID: "github-client",
+    GITHUB_CLIENT_SECRET: "github-secret",
+  };
+  const epoch = connectionEpoch(accounts);
+  assert.equal(
+    connectionEpoch({
+      ...accounts,
+      OAUTH_ADMIN_EMAIL: " Premier@Example.test",
+    }),
+    epoch,
+  );
+  for (const change of [
+    { OAUTH_ADMIN_EMAIL: "second@example.test" },
+    { GITHUB_CLIENT_SECRET: "other-secret" },
+    { GOOGLE_CLIENT_ID: "google", GOOGLE_CLIENT_SECRET: "secret" },
+    { GITHUB_CLIENT_ID: undefined, GITHUB_CLIENT_SECRET: undefined },
+  ])
+    assert.notEqual(connectionEpoch({ ...accounts, ...change }), epoch);
+  // Without a provider, the address alone opens no account.
+  assert.equal(
+    connectionEpoch({ ...env, OAUTH_ADMIN_EMAIL: "premier@example.test" }),
+    connectionEpoch(env),
+  );
+});

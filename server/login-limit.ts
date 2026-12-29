@@ -1,11 +1,14 @@
 const maximumClients = 1024;
 
 // Callers supply a trusted identity. Expire each client's fixed window and
-// cap memory for long-lived processes and Durable Objects.
+// cap memory for long-lived processes and Durable Objects. Pass `count: false`
+// to consult a quota without using it.
 export function requestLimit(maximum: number, windowMs = 60_000) {
   const clients = new Map<string, { count: number; expires: number }>();
-  return (client: string, now = Date.now()) => {
+  return (client: string, now = Date.now(), { count = true } = {}) => {
     let bucket = clients.get(client);
+    if (!count)
+      return !bucket || bucket.expires <= now || bucket.count < maximum;
     if (!bucket || bucket.expires <= now) {
       if (!bucket && clients.size >= maximumClients) {
         for (const [key, value] of clients)

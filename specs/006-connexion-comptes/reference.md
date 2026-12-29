@@ -76,9 +76,11 @@ Le serveur utilise OAuth Authorization Code avec PKCE, un état à usage unique 
 
 Les autorisations utilisent la table SQLite `reader_grants`, et leurs sessions Cloudflare la table distincte `reader_sessions`. Les tables administrateur existantes restent intactes. Après un retour à un ancien Worker, celui-ci ignore ces nouvelles sessions plutôt que de leur accorder un accès sans contrôle de révocation. La remise en service de la version compatible retrouve les autorisations enregistrées.
 
-Activer ou modifier la configuration OAuth invalide les sessions Cloudflare précédentes : se reconnecter une fois. Tant qu’OAuth n’est pas configuré, les sessions par clé existantes conservent leur validité habituelle.
+Activer ou modifier la configuration OAuth invalide les sessions Cloudflare précédentes : se reconnecter une fois. Les applications ChatGPT et Claude déjà autorisées sont refusées en même temps : reconnecter chacune depuis la nouvelle session administrateur. Tant qu’OAuth n’est pas configuré, les sessions par clé et les applications autorisées conservent leur validité habituelle.
 
-Le connecteur Work conserve son adresse MCP sur le Worker de l’instance, son émetteur et ses jetons. Sa page de consentement utilise l’origine publique du site. Le changement de sous-domaine ne nécessite pas de recréer le connecteur ni les tâches. Une nouvelle connexion au site est nécessaire, car les cookies de l’ancien domaine ne sont pas transférés. Ne pas utiliser des cookies de session ChatGPT comme secrets d’automatisation.
+Un départ de connexion n’est pas limité et n’écrit rien. Les retours sans état valide ont leur propre limite par adresse et ne bloquent pas une connexion en cours. Un état valide permet trois échanges avec le fournisseur, dans la limite de 300 par minute et par adresse. Derrière une interface séparée, les visiteurs partagent cette dernière limite ; la connexion par clé n’en dépend pas.
+
+Le connecteur Work conserve son adresse MCP sur le Worker de l’instance et son émetteur. Ses jetons restent valides tant que les clés privées et la configuration OAuth ne changent pas. Sa page de consentement utilise l’origine publique du site. Le changement de sous-domaine ne nécessite pas de recréer le connecteur ni les tâches. Une nouvelle connexion au site est nécessaire, car les cookies de l’ancien domaine ne sont pas transférés. Ne pas utiliser des cookies de session ChatGPT comme secrets d’automatisation.
 
 Références : [GitHub OAuth Apps](https://docs.github.com/en/apps/oauth-apps/building-oauth-apps/authorizing-oauth-apps), [Google OpenID Connect](https://developers.google.com/identity/openid-connect/openid-connect), [oauth4webapi](https://github.com/panva/oauth4webapi).
 

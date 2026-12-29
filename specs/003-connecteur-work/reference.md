@@ -142,6 +142,8 @@ Les jetons sont stockés dans `OAUTH_KV`. Configurer un namespace privé avec le
 
 Lorsqu’une permission existante couvre de nouvelles actions, augmenter `CONNECTION_CAPABILITY_VERSION` dans `worker/connection-epoch.ts`. Toutes les autorisations déjà accordées, ChatGPT et Claude compris, sont alors refusées : reconnecter chaque application et approuver le nouveau consentement.
 
+Changer une clé privée ou la configuration OAuth du site (`OAUTH_ADMIN_EMAIL`, identifiants ou secrets GitHub et Google) a le même effet, y compris sur les tickets d’envoi en cours. Rétablir les anciennes valeurs rétablit aussi les autorisations qui n’ont pas expiré : pour couper définitivement un accès, conserver une nouvelle clé ou un nouveau secret. Une installation qui utilise ces comptes doit aussi reconnecter ses applications une fois après la mise à jour qui introduit cette règle. Sans compte configuré, les autorisations existantes sont conservées.
+
 Le registre et les reçus vivent dans le Durable Object SQLite existant, avec les
 originaux. Contenus et reçu sont validés dans une même transaction. Une révision
 source déjà observée avec d’autres octets, une révision plus ancienne ou une

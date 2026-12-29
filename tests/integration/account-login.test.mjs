@@ -192,34 +192,111 @@ for (const provider of ["github", "google"]) {
   });
 }
 
-test("OAuth cookies remain secure and callback limits apply per client before provider calls", async (t) => {
-  let client = "192.0.2.1";
-  const f = await fixture(t, {
-    app: { secureCookies: false, clientAddress: () => client },
-  });
+test("anonymous OAuth requests from a shared address cannot block a login under way", async (t) => {
+  const f = await fixture(t, { app: { secureCookies: false } });
   const login = await f.start(); // Verifies HttpOnly, Secure and SameSite=Lax.
   for (let attempt = 0; attempt < 12; attempt++)
     assert.equal((await f.get("/api/auth/github/callback")).status, 302);
-
-  const blocked = await f.callback(login);
-  assert.equal(blocked.status, 429);
-  assert.equal(blocked.headers.get("retry-after"), "60");
+  for (const refused of [
+    await f.get("/api/auth/github/callback"),
+    await f.callback({ ...login, cookie: "cahier_oauth=incorrect" }),
+    await f.callback({ ...login, state: "v1.forged" }),
+  ]) {
+    assert.equal(refused.status, 429);
+    assert.equal(refused.headers.get("retry-after"), "60");
+    assert.equal(refused.headers.get("set-cookie"), null);
+  }
+  for (let attempt = 0; attempt < 40; attempt++)
+    assert.equal((await f.get("/api/auth/github/start")).status, 302);
   assert.equal(f.remote.calls.length, 0);
+  // Unknown legacy states stop before the database once the quota is used.
+  const reads = t.mock.method(f.store.db, "prepare");
+  for (let attempt = 0; attempt < 5; attempt++)
+    assert.equal(
+      (await f.callback({ ...login, state: "unknown" })).status,
+      429,
+    );
+  assert.equal(reads.mock.callCount(), 0);
+  reads.mock.restore();
 
-  client = "192.0.2.2";
   const completed = await f.callback(login);
   assert.equal(completed.status, 200);
   const cleared = completed.headers
     .getSetCookie()
     .find((cookie) => cookie.startsWith("cahier_oauth="));
   assert.match(cleared, /Path=\/api\/auth.*HttpOnly.*Secure.*SameSite=Lax/);
+  assert.equal((await f.callback(await f.start("google"))).status, 200);
 });
 
-test("OAuth starts use a separate per-client quota and leave expiry cleanup to authenticated callbacks", async (t) => {
+test("provider calls stay limited for each login state and for each address", async (t) => {
   let client = "192.0.2.1";
   let now = Date.now();
   t.mock.method(Date, "now", () => now);
   const f = await fixture(t, { app: { clientAddress: () => client } });
+  f.remote.badToken = true;
+  const login = await f.start();
+  for (let attempt = 0; attempt < 3; attempt++)
+    assert.equal((await f.callback(login)).status, 302);
+  assert.equal(f.remote.calls.length, 3);
+  assert.match(
+    (await f.callback(login)).headers.get("location"),
+    /auth_error=failed/,
+  );
+  // Returns without one usable code reach no provider and use no quota.
+  const kept = await f.start();
+  for (const query of ["error=access_denied", "x=1", "code=", "code=a&code=b"])
+    for (let attempt = 0; attempt < 4; attempt++)
+      assert.equal((await f.callback(kept, query)).status, 302);
+  assert.equal(f.remote.calls.length, 3);
+  assert.equal((await f.callback(kept)).status, 302);
+  assert.equal(f.remote.calls.length, 4);
+
+  for (let attempt = 4; attempt < 300; attempt++)
+    assert.equal((await f.callback(await f.start())).status, 302);
+  assert.equal(f.remote.calls.length, 300);
+  f.remote.badToken = false;
+  const waiting = await f.start();
+  const challenge = f.remote.challenge;
+  const legacy = {
+    provider: "github",
+    state: "legacy-state",
+    cookie: "cahier_oauth=legacy-binding",
+  };
+  f.store.db
+    .prepare("INSERT INTO oauth_states VALUES (?, 'github', ?, 'n', ?, ?)")
+    .run(
+      sha256(legacy.state),
+      "v".repeat(64),
+      sha256("legacy-binding"),
+      now + 600_000,
+    );
+  for (const pending of [waiting, waiting, waiting, waiting, legacy]) {
+    const blocked = await f.callback(pending);
+    assert.equal(blocked.status, 429);
+    assert.equal(blocked.headers.get("retry-after"), "60");
+    assert.equal(blocked.headers.get("set-cookie"), null);
+  }
+  assert.equal(f.remote.calls.length, 300);
+  client = "192.0.2.2";
+  assert.equal((await f.callback(await f.start())).status, 200);
+  client = "192.0.2.1";
+  // Both logins remain usable once the address quota is available again.
+  now += 60_000;
+  f.remote.challenge = challenge;
+  assert.equal((await f.callback(waiting)).status, 200);
+  f.remote.challenge = createHash("sha256")
+    .update("v".repeat(64))
+    .digest("base64url");
+  assert.equal((await f.callback(legacy)).status, 200);
+  assert.match(
+    (await f.callback(legacy)).headers.get("location"),
+    /auth_error=failed/,
+  );
+});
+
+test("OAuth starts store nothing and leave expiry cleanup to authenticated callbacks", async (t) => {
+  const now = Date.now();
+  const f = await fixture(t);
   const db = f.store.db;
   db.prepare(
     "INSERT INTO oauth_states VALUES (?, 'github', 'v', 'n', 'b', ?)",
@@ -228,31 +305,22 @@ test("OAuth starts use a separate per-client quota and leave expiry cleanup to a
     "expired-consumed",
     now - 1,
   );
-  const legacy = db.prepare("SELECT state FROM oauth_states WHERE state = ?");
+  const legacy = db.prepare("SELECT state FROM oauth_states");
   const consumed = db.prepare(
     "SELECT state FROM oauth_consumed_states WHERE state = ?",
   );
 
   const login = await f.start();
-  for (let attempt = 1; attempt < 30; attempt++)
-    assert.equal((await f.get("/api/auth/github/start")).status, 302);
-  const blocked = await f.get("/api/auth/google/start");
-  assert.equal(blocked.status, 429);
-  assert.equal(blocked.headers.get("retry-after"), "60");
-  assert.equal(blocked.headers.get("set-cookie"), null);
-  assert.ok(legacy.get("expired-legacy"));
+  await f.start("google");
+  assert.equal(legacy.all().length, 1);
   assert.ok(consumed.get("expired-consumed"));
   assert.equal(f.remote.calls.length, 0);
 
-  assert.equal((await f.callback(login)).status, 200);
-  assert.equal(legacy.get("expired-legacy"), undefined);
+  const last = await f.start();
+  assert.notEqual(last.state, login.state);
+  assert.equal((await f.callback(last)).status, 200);
+  assert.equal(legacy.all().length, 0);
   assert.equal(consumed.get("expired-consumed"), undefined);
-
-  client = "192.0.2.2";
-  assert.equal((await f.get("/api/auth/google/start")).status, 302);
-  client = "192.0.2.1";
-  now += 60_000;
-  assert.equal((await f.get("/api/auth/github/start")).status, 302);
 });
 
 test("OAuth refuses missing, mismatched, expired, denied and duplicate state before contacting providers", async (t) => {
