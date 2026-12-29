@@ -711,7 +711,9 @@
           "task": "T004",
           "tests": [
             "tests/browser/ssr.spec.mjs",
-            "tests/integration/reader-access.test.mjs"
+            "tests/integration/reader-access.test.mjs",
+            "tests/browser/session-return.spec.mjs",
+            "tests/unit/history-guard.test.mjs"
           ],
           "manual": null
         },

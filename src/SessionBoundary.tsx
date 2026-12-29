@@ -1,8 +1,16 @@
 "use client";
-import { useEffect, useRef, useState, type ReactNode } from "react";
+import { usePathname, useSearchParams } from "next/navigation";
+import {
+  useEffect,
+  useLayoutEffect,
+  useRef,
+  useState,
+  type ReactNode,
+} from "react";
 import { legacyLocation } from "../shared/navigation.ts";
 import type { Access } from "../shared/types.ts";
 import { DataProvider, type DataState, type Seeds } from "./data.tsx";
+import { pageShown } from "./history-guard.ts";
 import { PrivateGate } from "./PrivateGate.tsx";
 import { Shell } from "./Shell.tsx";
 export function LegacyNavigation() {
@@ -15,6 +23,13 @@ export function LegacyNavigation() {
     addEventListener("hashchange", convert);
     return () => removeEventListener("hashchange", convert);
   }, []);
+  return null;
+}
+/** Tells the history guard which page the router has just displayed. */
+export function ShownPage() {
+  const pathname = usePathname();
+  const search = useSearchParams().toString();
+  useLayoutEffect(() => pageShown(pathname, search), [pathname, search]);
   return null;
 }
 export function SessionBoundary({
@@ -40,7 +55,6 @@ export function SessionBoundary({
   }, [hidden]);
   useEffect(() => {
     const root = document.documentElement;
-    const shown = location.pathname + location.search;
     const hide = () => {
       if (!root.dataset.sessionHidden) {
         focused.current = document.activeElement;
@@ -58,14 +72,6 @@ export function SessionBoundary({
     const reload = () => {
       leave();
       location.reload();
-    };
-    const traverse = () => {
-      // A "#section" link only moves within the page already on screen.
-      if (
-        root.dataset.sessionHidden === "leaving" ||
-        location.pathname + location.search !== shown
-      )
-        reload();
     };
     const show = (e: PageTransitionEvent) => {
       if (e.persisted) reload();
@@ -118,7 +124,6 @@ export function SessionBoundary({
     };
     addEventListener("pagehide", hide);
     addEventListener("pageshow", show);
-    addEventListener("popstate", traverse);
     addEventListener("storage", storage);
     addEventListener("cahier-session-ended", leave);
     document.addEventListener("visibilitychange", check);
@@ -135,7 +140,6 @@ export function SessionBoundary({
       pending?.abort();
       removeEventListener("pagehide", hide);
       removeEventListener("pageshow", show);
-      removeEventListener("popstate", traverse);
       removeEventListener("storage", storage);
       removeEventListener("cahier-session-ended", leave);
       document.removeEventListener("visibilitychange", check);
