@@ -2,6 +2,7 @@ import {
   createServer,
   request as sendRequest,
   type IncomingHttpHeaders,
+  type IncomingMessage,
   type Server,
 } from "node:http";
 import { connect, isIP } from "node:net";
@@ -23,12 +24,17 @@ const hopByHop = new Set([
   "upgrade",
 ]);
 
+// Connection cannot name these: dropping them would change the message itself.
+const endToEnd = new Set(["content-length", "cookie", "host"]);
+
 function withoutHopByHop(headers: IncomingHttpHeaders) {
   const excluded = new Set(hopByHop);
   const connection = headers.connection;
   if (typeof connection === "string")
-    for (const name of connection.split(","))
-      excluded.add(name.trim().toLowerCase());
+    for (const value of connection.split(",")) {
+      const name = value.trim().toLowerCase();
+      if (!endToEnd.has(name)) excluded.add(name);
+    }
   return Object.fromEntries(
     Object.entries(headers).filter(([name]) => !excluded.has(name)),
   );
@@ -91,6 +97,12 @@ function requestHeaders(
   Object.assign(output, relayIdentity(address, secret));
   output["x-forwarded-for"] = address;
   if (backend) output.host = target.host;
+  // Node only frames GET, HEAD, OPTIONS and DELETE bodies when told to. Without
+  // this header their bytes would be read upstream as the next request.
+  if (headers["transfer-encoding"]) {
+    delete output["content-length"];
+    output["transfer-encoding"] = "chunked";
+  }
   return output;
 }
 
@@ -115,13 +127,29 @@ export function createLocalRelay({
         "Le relais local requiert des origines HTTP sans chemin.",
       );
 
-  const server = createServer((request, response) => {
+  const options = {
+    // Only Next.js accepts upgrades. Anything else stays an ordinary request, so
+    // that no raw tunnel can carry requests the relay has not checked.
+    shouldUpgradeCallback: (request: IncomingMessage) =>
+      request.method === "GET" &&
+      request.headers.upgrade?.toLowerCase() === "websocket" &&
+      localRelayTarget(request.url || "") === "frontend",
+  };
+  const server = createServer(options, (request, response) => {
     const path = request.url || "";
     const kind = localRelayTarget(path);
     if (!kind) {
       response.writeHead(400, { connection: "close" }).end();
       return;
     }
+    const coding = request.headers["transfer-encoding"];
+    // Node removes the chunked framing, but not any other coding.
+    if (coding && coding.toLowerCase() !== "chunked") {
+      response.writeHead(501, { connection: "close" }).end();
+      return;
+    }
+    const hasBody =
+      Boolean(coding) || Number(request.headers["content-length"]) > 0;
     const target = targets[kind];
     const address = relayClientAddress(
       request.headers,
@@ -169,7 +197,9 @@ export function createLocalRelay({
     response.once("close", () => {
       if (!response.writableFinished) upstream.destroy();
     });
-    request.pipe(upstream);
+    // No byte leaves without a declared length: the connection is shared.
+    if (hasBody) request.pipe(upstream);
+    else upstream.end();
   });
 
   server.on("upgrade", (request, socket, head) => {
