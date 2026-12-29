@@ -10,6 +10,7 @@ playwright-report/
 *.sqlite*
 inbox/
 .wrangler/
+.cloudflare/
 .wrangler-production-*.json
 .dev.vars*
 coverage/

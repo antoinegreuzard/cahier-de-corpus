@@ -10,7 +10,9 @@ import { convertV4MiniflareOptions, Miniflare } from "miniflare";
 test("the separate Cloudflare frontend renders private pages and sends login and API traffic to the configured backend", async (t) => {
   const appOrigin = "https://archives.example.test";
   const apiOrigin = "https://api-archives.example.test";
-  const bundleDir = ".local/cloudflare-frontend/dist/server";
+  const outputDir =
+    ".local/cloudflare-frontend/.cloudflare/output/v1/workers/default";
+  const bundleDir = join(outputDir, "bundle");
   const rootRedirect = ".wrangler/deploy/config.json";
   const existingRedirect = () =>
     readFile(rootRedirect, "utf8").catch((error) => {
@@ -44,13 +46,32 @@ test("the separate Cloudflare frontend renders private pages and sends login and
   assert.doesNotMatch(result.stdout, /api\.vercel\.com\/bot-protection/);
   assert.equal(await existingRedirect(), originalRedirect);
   const config = JSON.parse(
-    await readFile(join(bundleDir, "wrangler.json"), "utf8"),
+    await readFile(join(outputDir, "worker.config.json"), "utf8"),
   );
-  assert.deepEqual(config.services, [
-    { binding: "CAHIER_BACKEND", service: "corpus-api-fixture" },
+  assert.equal(config.name, "cahier-de-corpus-frontend");
+  assert.deepEqual(config.compatibilityFlags, [
+    "nodejs_compat",
+    "fetch_redirect_error",
   ]);
-  assert.equal(config.vars.CAHIER_PREVIOUS_NAMESPACE, "ancien");
-  const entry = join(bundleDir, config.main);
+  assert.deepEqual(config.assets, {
+    htmlHandling: "none",
+    notFoundHandling: "none",
+    runWorkerFirst: ["/*", "!/_next/static/*", "!/*/_next/static/*"],
+  });
+  const { ASSETS: assets, CAHIER_BACKEND: service, ...variables } = config.env;
+  assert.deepEqual(assets, { type: "assets" });
+  assert.deepEqual(service, { type: "worker", worker: "corpus-api-fixture" });
+  assert.ok(Object.values(variables).every(({ type }) => type === "text"));
+  const vars = Object.fromEntries(
+    Object.entries(variables).map(([name, { value }]) => [name, value]),
+  );
+  assert.deepEqual(vars, {
+    CAHIER_FRONTEND: "cloudflare",
+    CAHIER_BACKEND_URL: apiOrigin,
+    PUBLIC_APP_ORIGIN: appOrigin,
+    CAHIER_PREVIOUS_NAMESPACE: "ancien",
+  });
+  const entry = join(bundleDir, config.manifest.mainModule);
   for (const transport of ["HTTPS", "service binding"])
     await t.test(transport, (fixture) =>
       checkFrontend(fixture, {
@@ -58,6 +79,7 @@ test("the separate Cloudflare frontend renders private pages and sends login and
         apiOrigin,
         bundleDir,
         config,
+        vars,
         entry,
         transport,
       }),
@@ -66,7 +88,7 @@ test("the separate Cloudflare frontend renders private pages and sends login and
 
 async function checkFrontend(
   t,
-  { appOrigin, apiOrigin, bundleDir, config, entry, transport },
+  { appOrigin, apiOrigin, bundleDir, config, vars, entry, transport },
 ) {
   const requests = [];
   const receive = async (request) => {
@@ -110,10 +132,10 @@ async function checkFrontend(
         ...globSync(`${bundleDir}/**/*.js`).filter((path) => path !== entry),
       ].map((path) => ({ type: "ESModule", path })),
       modulesRoot: bundleDir,
-      compatibilityDate: config.compatibility_date,
-      compatibilityFlags: config.compatibility_flags,
+      compatibilityDate: config.compatibilityDate,
+      compatibilityFlags: config.compatibilityFlags,
       cf: false,
-      bindings: config.vars,
+      bindings: vars,
       ...(transport === "service binding"
         ? {
             serviceBindings: { CAHIER_BACKEND: receive },

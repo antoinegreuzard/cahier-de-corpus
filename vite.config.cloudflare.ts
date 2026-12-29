@@ -1,4 +1,5 @@
 import { cloudflare } from "@cloudflare/vite-plugin";
+import { bindings } from "cf/config";
 import { join } from "node:path";
 import vinext from "vinext";
 import { defineConfig } from "vite";
@@ -29,24 +30,29 @@ export default defineConfig({
   plugins: [
     vinext(),
     cloudflare({
-      configPath: "wrangler.frontend.jsonc",
-      config: {
-        ...(backendService
-          ? {
-              services: [
-                { binding: "CAHIER_BACKEND", service: backendService },
-              ],
-            }
-          : {}),
-        vars: {
-          CAHIER_FRONTEND: "cloudflare",
-          CAHIER_BACKEND_URL: backend,
-          PUBLIC_APP_ORIGIN: publicOrigin,
-          ...(previousNamespace
-            ? { CAHIER_PREVIOUS_NAMESPACE: previousNamespace }
-            : {}),
+      types: { generate: false },
+      config: (loaded) => ({
+        ...loaded,
+        worker: {
+          ...loaded.worker,
+          env: {
+            ...loaded.worker.env,
+            ...(backendService
+              ? {
+                  CAHIER_BACKEND: bindings.worker({
+                    worker: backendService,
+                  }),
+                }
+              : {}),
+            CAHIER_FRONTEND: bindings.text("cloudflare"),
+            CAHIER_BACKEND_URL: bindings.text(backend),
+            PUBLIC_APP_ORIGIN: bindings.text(publicOrigin),
+            ...(previousNamespace
+              ? { CAHIER_PREVIOUS_NAMESPACE: bindings.text(previousNamespace) }
+              : {}),
+          },
         },
-      },
+      }),
       viteEnvironment: {
         name: "rsc",
         childEnvironments: ["ssr"],
