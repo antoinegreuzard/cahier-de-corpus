@@ -47,6 +47,11 @@ export function inventory() {
     "instrumentation-client.ts",
   ].sort();
 }
+// Monocart embarque sa propre copie d'Istanbul : il ne reconnaît pas les objets
+// de la nôtre et n'accepte que leurs données.
+export function plainCoverage(map) {
+  return JSON.parse(JSON.stringify(map));
+}
 let knownFiles;
 export function canonicalPath(value) {
   const normalized = decodeURIComponent(value)
