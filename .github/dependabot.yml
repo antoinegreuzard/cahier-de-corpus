@@ -7,6 +7,12 @@ updates:
     schedule:
       interval: weekly
     open-pull-requests-limit: 5
+    # typescript-eslint exige TypeScript 6 dans scripts/eslint, alors que la
+    # racine utilise la version 7. Suivre les majeures de TypeScript à la main.
+    ignore:
+      - dependency-name: typescript
+        update-types:
+          - version-update:semver-major
     groups:
       npm-mineures-et-correctives:
         update-types:
