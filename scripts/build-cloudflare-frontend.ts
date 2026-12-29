@@ -5,8 +5,9 @@ import { join, resolve } from "node:path";
 const root = resolve(import.meta.dirname, "..");
 const buildDirectory = join(root, ".local", "cloudflare-frontend");
 mkdirSync(buildDirectory, { recursive: true });
-// Vite writes an implicit Wrangler deployment config under its project root.
-// Keep it out of the application's root, where it could shadow the API config.
+// The Cloudflare plugin reads cloudflare.config.ts from Vite's root and writes
+// its Build Output there. Keep both out of the application's root, which holds
+// the Wrangler config of the API.
 for (const name of [
   "app",
   "instrumentation-client.ts",
@@ -19,10 +20,13 @@ for (const name of [
   "src",
   "tsconfig.json",
   "worker",
-  "wrangler.frontend.jsonc",
+  "cloudflare.frontend.config.ts",
 ]) {
   const source = join(root, name);
-  const target = join(buildDirectory, name);
+  const target = join(
+    buildDirectory,
+    name === "cloudflare.frontend.config.ts" ? "cloudflare.config.ts" : name,
+  );
   try {
     symlinkSync(source, target);
   } catch (error) {
