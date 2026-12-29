@@ -1,6 +1,7 @@
 import "../helpers/deployment-targets.mjs";
 import test from "node:test";
 import assert from "node:assert/strict";
+import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { readdir, readFile } from "node:fs/promises";
 import {
@@ -343,6 +344,40 @@ test("public workflows perform checks without deploy permissions, credentials or
       /secrets\.|id-token:|deployments:|pull_request_target|workflow_run|upload-artifact/,
     );
   }
+});
+
+test("the required check needs both the dependency audit and the code checks", async () => {
+  const workflow = await readFile(".github/workflows/ci.yml", "utf8");
+  const jobs = Object.fromEntries(
+    workflow
+      .split(/^jobs:\n/m)[1]
+      .split(/^(?= {2}[a-z]+:\n)/m)
+      .filter((job) => /^ {2}[a-z]+:\n/.test(job))
+      .map((job) => [job.match(/[a-z]+/)[0], job]),
+  );
+  assert.deepEqual(Object.keys(jobs), ["dependances", "verifications", "test"]);
+  assert.match(jobs.dependances, /run: npm run audit:security\n/);
+  assert.match(jobs.verifications, /run: npm run verify:code\n/);
+  assert.match(jobs.verifications, /run: npm run test:portable-matrix\n/);
+  assert.doesNotMatch(jobs.verifications, /needs:/);
+  assert.doesNotMatch(workflow, /continue-on-error/);
+  assert.match(jobs.test, /if: \$\{\{ always\(\) \}\}/);
+  assert.match(jobs.test, /needs: \[dependances, verifications\]/);
+  const script = jobs.test.match(/run: \|\n([\s\S]+)$/)[1];
+  const results = ["success", "failure", "cancelled", "skipped"];
+  for (const DEPENDANCES of results)
+    for (const VERIFICATIONS of results) {
+      const { status } = spawnSync("bash", ["-e", "-c", script], {
+        env: { PATH: process.env.PATH, DEPENDANCES, VERIFICATIONS },
+      });
+      assert.equal(
+        status === 0,
+        DEPENDANCES === "success" && VERIFICATIONS === "success",
+        `${DEPENDANCES}/${VERIFICATIONS}`,
+      );
+    }
+  const { scripts } = JSON.parse(await readFile("package.json", "utf8"));
+  assert.equal(scripts.verify, "npm run audit:security && npm run verify:code");
 });
 
 test("preview isolation refuses production before any API call and requires dedicated configuration", async () => {
