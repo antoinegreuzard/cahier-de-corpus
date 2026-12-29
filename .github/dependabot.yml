@@ -1,11 +1,29 @@
 version: 2
 updates:
+  # Un groupe réunit les versions mineures et correctives dans une seule PR.
+  # Les majeures restent séparées, comme les correctifs de sécurité.
   - package-ecosystem: npm
     directory: /
     schedule:
-      interval: monthly
+      interval: weekly
     open-pull-requests-limit: 5
+    # typescript-eslint exige TypeScript 6 dans scripts/eslint, alors que la
+    # racine utilise la version 7. Suivre les majeures de TypeScript à la main.
+    ignore:
+      - dependency-name: typescript
+        update-types:
+          - version-update:semver-major
+    groups:
+      npm-mineures-et-correctives:
+        update-types:
+          - minor
+          - patch
   - package-ecosystem: github-actions
     directory: /
     schedule:
-      interval: monthly
+      interval: weekly
+    groups:
+      actions-mineures-et-correctives:
+        update-types:
+          - minor
+          - patch

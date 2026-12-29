@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { mkdtemp, writeFile, rm } from "node:fs/promises";
+import { mkdtemp, readFile, writeFile, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { createRequire } from "node:module";
@@ -15,7 +15,11 @@ const {
 test("Next resolves the native TypeScript 7 compiler and rejects real type errors", async (t) => {
   const root = process.cwd();
   const compiler = getTypeScriptPackageInfo(root);
-  assert.equal(compiler.version, "7.0.2");
+  const { devDependencies } = JSON.parse(
+    await readFile(path.join(root, "package.json"), "utf8"),
+  );
+  assert.match(compiler.version, /^7\./);
+  assert.equal(compiler.version, devDependencies.typescript);
   assert.equal(compiler.apiPath, undefined);
   const directory = await mkdtemp(path.join(tmpdir(), "cahier-ts7-"));
   t.after(() => rm(directory, { recursive: true, force: true }));
@@ -41,9 +45,15 @@ test("ESLint 10 and its API helper stay on TypeScript 6 while lint rules remain 
   const lintRequire = createRequire(
     new URL("../../scripts/eslint/index.mjs", import.meta.url),
   );
-  assert.equal(lintRequire("typescript").version, "6.0.3");
-  const helperRequire = createRequire(lintRequire.resolve("ts-api-utils"));
-  assert.equal(helperRequire("typescript").version, "6.0.3");
+  // La version déclarée doit être celle utilisée : sinon npm peut remonter
+  // typescript-eslint à la racine, à côté de TypeScript 7 qu'il refuse.
+  const { devDependencies } = lintRequire("./package.json");
+  assert.match(devDependencies.typescript, /^6\./);
+  assert.equal(lintRequire("typescript").version, devDependencies.typescript);
+  for (const name of ["ts-api-utils", "typescript-eslint"]) {
+    const { version } = createRequire(lintRequire.resolve(name))("typescript");
+    assert.equal(version, devDependencies.typescript, name);
+  }
   const eslint = new ESLint();
   for (const directory of ["src", "app", "lib"]) {
     const filePath = `${directory}/ToolchainFixture.tsx`;

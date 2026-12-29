@@ -133,7 +133,7 @@ Les déploiements d’aperçu Vercel restent liés à leur Worker Cloudflare iso
 
 ## Interface sur Cloudflare Workers
 
-Le frontend Cloudflare compile les mêmes pages avec vinext dans un Worker distinct. Il transmet les requêtes à une API déjà déployée, par exemple le Worker SQLite de l’instance ou une API Node sur un VPS. La configuration `wrangler.frontend.jsonc` s’applique au frontend. Le backend garde sa propre configuration et ses propres secrets.
+Le frontend Cloudflare compile les mêmes pages avec vinext dans un Worker distinct. Il transmet les requêtes à une API déjà déployée, par exemple le Worker SQLite de l’instance ou une API Node sur un VPS. La configuration `cloudflare.frontend.config.ts` s’applique au frontend. Le backend garde sa propre configuration et ses propres secrets.
 
 ```sh
 CAHIER_BACKEND_URL=https://api-archives.example.test \
@@ -142,4 +142,14 @@ CAHIER_BACKEND_URL=https://api-archives.example.test \
 npm run start:cloudflare-frontend
 ```
 
-Le build écrit les origines dans `.local/cloudflare-frontend/dist/server/wrangler.json`. Pendant une migration, lui fournir aussi `CAHIER_PREVIOUS_NAMESPACE` pour transmettre les sessions déjà émises. Pour un essai au navigateur sur `http://127.0.0.1:8787`, utiliser cette origine pour le build et configurer l’API de test en conséquence. Pour le déploiement, construire avec les origines publiques et utiliser `npx wrangler deploy --config .local/cloudflare-frontend/dist/server/wrangler.json` dans le compte Cloudflare de l’instance. Configurer `CAHIER_BOTID_REQUIRED=false` côté API pour les connexions par clé de ce profil.
+Le build écrit les origines dans `.local/cloudflare-frontend/.cloudflare/output/v1/workers/default/worker.config.json`. Pendant une migration, lui fournir aussi `CAHIER_PREVIOUS_NAMESPACE` pour transmettre les sessions déjà émises. Pour un essai au navigateur sur `http://127.0.0.1:8787`, utiliser cette origine pour le build et configurer l’API de test en conséquence. Configurer `CAHIER_BOTID_REQUIRED=false` côté API pour les connexions par clé de ce profil.
+
+Pour le déploiement, construire avec les origines publiques, puis envoyer ce build avec la CLI `cf` dans le compte Cloudflare de l’instance :
+
+```sh
+cd .local/cloudflare-frontend
+npx cf deploy --prebuilt --dry-run
+npx cf deploy --prebuilt
+```
+
+`cf` a sa propre connexion (`npx cf auth login`), distincte de celle de Wrangler. Le frontend ne peut plus être déployé avec Wrangler. L’API garde ses fichiers et ses commandes Wrangler.
