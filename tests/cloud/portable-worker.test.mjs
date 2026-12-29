@@ -258,10 +258,12 @@ async function collectedCorpus(t, bytes, assemblyTimeout) {
   let objects;
   let corpusStorage;
   do {
-    objects = (await bucket.list()).objects;
+    // The purge is counted only after its objects are deleted. Listing them
+    // after the status keeps the list at least as recent as the total.
     ({ corpusStorage } = await (
       await request("/api/admin/status", { headers: access })
     ).json());
+    objects = (await bucket.list()).objects;
     if (corpusStorage.totalPruned.bytes === bytes) break;
     await delay(50);
   } while (Date.now() < cleanupDeadline);
