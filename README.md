@@ -39,7 +39,7 @@ npx playwright install --with-deps chromium
 npm run verify
 ```
 
-`CHROMIUM_PATH` permet de choisir un Chromium déjà installé. La suite couvre l’analyse des dépendances, les types, le lint, le formatage, les backends Node et Cloudflare local, les parcours navigateur et la couverture. [Méthode de couverture](docs/coverage.md) · [Catalogue des spécifications](specs/README.md) · [Guide Spec Kit](docs/spec-kit.md)
+`CHROMIUM_PATH` permet de choisir un Chromium déjà installé. `npm run verify:code` lance la même suite sans l’analyse des dépendances. La suite complète couvre cette analyse, les types, le lint, le formatage, les backends Node et Cloudflare local, les parcours navigateur et la couverture. [Méthode de couverture](docs/coverage.md) · [Catalogue des spécifications](specs/README.md) · [Guide Spec Kit](docs/spec-kit.md)
 
 `npm run test:portable-matrix` utilise Docker pour vérifier les profils Node, Cloudflare et Vercel sur les trois moteurs avec les quatre sources. [Recette de portabilité](specs/013-portabilite-corpus/validation.md)
 

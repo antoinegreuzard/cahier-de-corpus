@@ -6,6 +6,7 @@ import {
   mkdtempSync,
   readFileSync,
   readdirSync,
+  realpathSync,
   rmSync,
   writeFileSync,
 } from "node:fs";
@@ -201,4 +202,36 @@ test("Spec Kit : les liens locaux du catalogue et des références restent réso
       assert.ok(existsSync(destination), `${file}: lien cassé ${link}`);
     }
   }
+});
+
+test("Claude Code et Codex partagent les mêmes skills, sans copie", () => {
+  const names = (directory) =>
+    readdirSync(path.join(root, directory))
+      .filter((name) => !name.startsWith("."))
+      .sort();
+  const skills = names(".agents/skills");
+  assert.deepEqual(names(".claude/skills"), skills);
+  for (const name of skills) {
+    const source = path.join(root, ".agents/skills", name);
+    assert.equal(
+      realpathSync(path.join(root, ".claude/skills", name)),
+      realpathSync(source),
+      `${name}: lien vers .agents/skills attendu`,
+    );
+    assert.match(
+      readFileSync(path.join(source, "SKILL.md"), "utf8"),
+      new RegExp(`^---\\nname: "?${name}"?\\n`),
+    );
+  }
+  // Ces fichiers remplaceraient AGENTS.md dans Claude Code.
+  for (const file of ["CLAUDE.md", ".claude/CLAUDE.md"])
+    assert.equal(existsSync(path.join(root, file)), false, file);
+  // Next.js duplique ses blocs si un marqueur manque.
+  const agents = readFileSync(path.join(root, "AGENTS.md"), "utf8");
+  const markers = (kind) =>
+    [...agents.matchAll(new RegExp(`<!-- ${kind}:(\\S+) -->`, "g"))].map(
+      (match) => match[1],
+    );
+  assert.ok(markers("BEGIN").includes("nextjs-agent-upgrade"));
+  assert.deepEqual(markers("BEGIN"), markers("END"));
 });
