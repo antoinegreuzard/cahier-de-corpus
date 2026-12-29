@@ -10,7 +10,20 @@ concurrency:
   group: checks-${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
 jobs:
-  test:
+  # Lit seulement package-lock.json : aucun paquet n'est installé ni exécuté.
+  dependances:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version-file: .node-version
+      - run: npm run audit:security
+  verifications:
     runs-on: ubuntu-latest
     timeout-minutes: 25
     env:
@@ -26,5 +39,21 @@ jobs:
           cache: npm
       - run: npm ci
       - run: npx playwright install --with-deps chromium
-      - run: npm run verify
+      - run: npm run verify:code
       - run: npm run test:portable-matrix
+  # Seule vérification exigée par la règle de main : elle réunit les deux tâches.
+  # always() évite qu'un échec laisse ce contrôle ignoré, donc accepté par GitHub.
+  test:
+    if: ${{ always() }}
+    needs: [dependances, verifications]
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Exiger l'audit des dépendances et les vérifications du code
+        env:
+          DEPENDANCES: ${{ needs.dependances.result }}
+          VERIFICATIONS: ${{ needs.verifications.result }}
+        run: |
+          echo "Dépendances : $DEPENDANCES"
+          echo "Code : $VERIFICATIONS"
+          test "$DEPENDANCES" = success && test "$VERIFICATIONS" = success

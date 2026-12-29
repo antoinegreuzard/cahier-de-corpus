@@ -44,9 +44,26 @@ Dix domaines possèdent désormais spécification, plan, tâches de formalisatio
 contrats et traçabilité. Les documents historiques restent dans `reference.md` ;
 les tâches cochées décrivent ce lot documentaire, pas une implémentation passée.
 
+## Utilisation dans Claude Code
+
+Les mêmes skills sont disponibles avec `/` au lieu de `$`, par exemple
+`/speckit-specify`. `.claude/skills/` contient un lien symbolique par skill vers
+`.agents/skills/`, qui reste la seule copie à modifier. Après l'ajout d'un skill,
+créer son lien :
+
+```sh
+ln -s ../../.agents/skills/nom .claude/skills/nom
+```
+
+`npm run test:speckit` signale un lien absent ou cassé. Claude Code lit directement
+`AGENTS.md` : ne pas créer de `CLAUDE.md`, qui le remplacerait. Sous Windows, activer
+`core.symlinks` dans Git avant de cloner.
+
 ## Fichiers et maintenance
 
-- `.agents/skills/speckit-*/` : dix skills Codex fournis par Spec Kit.
+- `.agents/skills/speckit-*/` : skills fournis par Spec Kit et son extension GitHub.
+- `.agents/skills/audit/` et `.claude/agents/` : audit propre au projet, hors Spec Kit.
+- `.claude/skills/` : liens vers `.agents/skills/` pour Claude Code.
 - `.specify/memory/constitution.md` : principes de Cahier de corpus.
 - `.specify/templates/` et `.specify/scripts/bash/` : modèles et scripts amont.
 - `.specify/integration.json` et `init-options.json` : intégration et version.

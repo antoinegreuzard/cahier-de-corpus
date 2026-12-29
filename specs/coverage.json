@@ -288,6 +288,7 @@
         "server/work-file.ts",
         "server/sync-status.ts",
         "worker/connection-clients.ts",
+        "worker/connection-epoch.ts",
         "worker/upload-ticket.ts"
       ],
       "requirements": [
