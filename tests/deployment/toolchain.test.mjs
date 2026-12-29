@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { mkdtemp, writeFile, rm } from "node:fs/promises";
+import { mkdtemp, readFile, writeFile, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { createRequire } from "node:module";
@@ -15,7 +15,11 @@ const {
 test("Next resolves the native TypeScript 7 compiler and rejects real type errors", async (t) => {
   const root = process.cwd();
   const compiler = getTypeScriptPackageInfo(root);
-  assert.equal(compiler.version, "7.0.2");
+  const { devDependencies } = JSON.parse(
+    await readFile(path.join(root, "package.json"), "utf8"),
+  );
+  assert.match(compiler.version, /^7\./);
+  assert.equal(compiler.version, devDependencies.typescript);
   assert.equal(compiler.apiPath, undefined);
   const directory = await mkdtemp(path.join(tmpdir(), "cahier-ts7-"));
   t.after(() => rm(directory, { recursive: true, force: true }));
