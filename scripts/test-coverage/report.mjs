@@ -21,6 +21,7 @@ import {
   emptyTransformer,
   canonicalPath,
   compile,
+  plainCoverage,
 } from "./scope.mjs";
 import { v8Report } from "./v8.mjs";
 import {
@@ -119,7 +120,7 @@ const workerReport = MCR({
   reports: ["html", "json", "lcovonly"],
   logging: "error",
 });
-await workerReport.add(mapped.toJSON());
+await workerReport.add(plainCoverage(mapped));
 assert.ok(await workerReport.generate());
 const summary = {};
 for (const [name, prefixes] of Object.entries(groups)) {

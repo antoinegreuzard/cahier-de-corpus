@@ -1,16 +1,18 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { mkdtemp, writeFile, rm } from "node:fs/promises";
+import { mkdtemp, readFile, writeFile, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { spawnSync } from "node:child_process";
 import { SourceMap } from "node:module";
 import { MCR } from "monocart-coverage-reports";
+import coverageLibrary from "istanbul-lib-coverage";
 import {
   canonicalPath,
   compile,
   emptyTransformer,
   inventory,
+  plainCoverage,
 } from "../../scripts/test-coverage/scope.mjs";
 import {
   summarizeV8,
@@ -215,6 +217,41 @@ test("unexecuted TypeScript and TSX files remain in the report with zero functio
       assert.equal(file.summary.functions.covered, 0);
       assert.ok(file.summary.functions.total > 0);
     }
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
+});
+
+test("the Worker report receives plain Istanbul data and keeps its counters", async () => {
+  const dir = await mkdtemp(path.join(tmpdir(), "cahier-coverage-worker-"));
+  try {
+    const file = path.join(dir, "used.js");
+    await writeFile(file, "export const used = 1;\n");
+    const map = coverageLibrary.createCoverageMap({
+      [file]: {
+        path: file,
+        statementMap: {
+          0: { start: { line: 1, column: 0 }, end: { line: 1, column: 22 } },
+        },
+        fnMap: {},
+        branchMap: {},
+        s: { 0: 3 },
+        f: {},
+        b: {},
+      },
+    });
+    const data = plainCoverage(map);
+    assert.equal(Object.getPrototypeOf(data[file]), Object.prototype);
+    const outputDir = path.join(dir, "report");
+    const report = MCR({ outputDir, reports: ["json"], logging: "error" });
+    await report.add(data);
+    assert.ok(await report.generate());
+    const [entry] = Object.values(
+      JSON.parse(
+        await readFile(path.join(outputDir, "coverage-final.json"), "utf8"),
+      ),
+    );
+    assert.deepEqual(entry.s, { 0: 3 });
   } finally {
     await rm(dir, { recursive: true, force: true });
   }
