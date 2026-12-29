@@ -41,6 +41,21 @@ function* base64(chunks: Iterable<Buffer>) {
   if (carry.length) yield carry.toString("base64");
 }
 
+/** Produces each part only when the reader asks for it. */
+export function textStream(parts: Generator<string>) {
+  const encoder = new TextEncoder();
+  return new ReadableStream<Uint8Array>({
+    pull(controller) {
+      const { done, value } = parts.next();
+      if (done) controller.close();
+      else controller.enqueue(encoder.encode(value));
+    },
+    cancel() {
+      parts.return(undefined);
+    },
+  });
+}
+
 // Keyset pagination and immutable published revisions provide a stable cutoff
 // without holding a database transaction open while the client downloads.
 export function* archiveExport(store: Store, now: Date): Generator<string> {

@@ -81,6 +81,13 @@ async function credentials(request: Request) {
   }
 }
 
+export type PortableIdentity = {
+  role: Role;
+  /** The key behind the session: several people can share it. */
+  principal: string;
+  session: string | null;
+};
+
 type GrantRow = {
   id: string;
   label: string;
@@ -158,22 +165,33 @@ export function createPortableAuth(
     return source === null ? site !== "same-site" : source === publicOrigin;
   }
 
-  async function role(request: Request): Promise<Role | null> {
+  async function identity(request: Request): Promise<PortableIdentity | null> {
     const authorization = request.headers.get("authorization");
     const bearer =
       authorization && /^Bearer ([^\r\n]{1,512})$/i.exec(authorization);
-    if (bearer && timingSafeEqual(digest(bearer[1]), admin)) return "admin";
+    if (bearer && timingSafeEqual(digest(bearer[1]), admin))
+      return { role: "admin", principal: "admin", session: null };
     const [session] = presentedSessions(request);
     if (!session) return null;
+    const id = hash(session);
     const row = (
-      await db.query<{ role: string }>(
-        `SELECT s.role FROM cahier_sessions s LEFT JOIN cahier_grants g ON s.grant_id=g.id
+      await db.query<{ role: string; grant_id: string | null }>(
+        `SELECT s.role,s.grant_id FROM cahier_sessions s LEFT JOIN cahier_grants g ON s.grant_id=g.id
         WHERE s.id=? AND s.credential_epoch=? AND s.expires_at>?
         AND (s.grant_id IS NULL OR (s.role='reader' AND g.id IS NOT NULL AND g.revoked_at IS NULL))`,
-        [hash(session), epoch, clock().toISOString()],
+        [id, epoch, clock().toISOString()],
       )
     )[0];
-    return row?.role === "admin" || row?.role === "reader" ? row.role : null;
+    if (row?.role !== "admin" && row?.role !== "reader") return null;
+    return {
+      role: row.role,
+      principal: row.grant_id ? `grant:${row.grant_id}` : row.role,
+      session: id,
+    };
+  }
+
+  async function role(request: Request): Promise<Role | null> {
+    return (await identity(request))?.role ?? null;
   }
 
   async function issue(
@@ -335,5 +353,14 @@ export function createPortableAuth(
     });
   }
 
-  return { role, login, logout, readers, grant, revoke, mutationAllowed };
+  return {
+    identity,
+    role,
+    login,
+    logout,
+    readers,
+    grant,
+    revoke,
+    mutationAllowed,
+  };
 }

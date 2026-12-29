@@ -249,7 +249,10 @@ export class CahierCorpus extends DurableObject<Environment> {
     try {
       return await this.withRuntime(
         (runtime) => runtime.fetch(request),
-        new URL(request.url).pathname === "/api/corpus/file",
+        // Both release a database reservation once their body ends.
+        ["/api/corpus/file", "/api/export"].includes(
+          new URL(request.url).pathname,
+        ),
       );
     } catch {
       return unavailable();

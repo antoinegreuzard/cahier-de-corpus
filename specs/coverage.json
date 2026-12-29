@@ -859,7 +859,10 @@
           "story": "US3",
           "acceptance": "AC-009",
           "task": "T005",
-          "tests": ["tests/integration/archive-export.test.mjs"],
+          "tests": [
+            "tests/integration/archive-export.test.mjs",
+            "tests/integration/portable-streams.test.mjs"
+          ],
           "manual": null
         },
         {
@@ -1237,7 +1240,10 @@
           "story": "US1",
           "acceptance": "AC-005",
           "task": "T009",
-          "tests": ["tests/integration/portable-backup.test.mjs"],
+          "tests": [
+            "tests/integration/portable-backup.test.mjs",
+            "tests/integration/private-files.test.mjs"
+          ],
           "manual": null
         }
       ]

@@ -6,6 +6,8 @@ import {
   backupPortable,
   PORTABLE_DATABASE,
 } from "../server/portable/backup.ts";
+// The copy holds every private document, even in a directory open to others.
+process.umask(0o077);
 const target = process.argv[2];
 if (!target)
   throw new Error("Usage : node scripts/backup.ts /dossier/de/sauvegarde");

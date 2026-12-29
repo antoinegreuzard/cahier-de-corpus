@@ -119,6 +119,8 @@ export async function initializePortableSchema(db: SqlDatabase) {
       state VARCHAR(16) NOT NULL, until_at VARCHAR(24), created_at VARCHAR(24) NOT NULL)`,
     `CREATE TABLE IF NOT EXISTS cahier_corpus_pins (
       id VARCHAR(64) PRIMARY KEY, storage_key VARCHAR(180) NOT NULL, expires_at VARCHAR(24) NOT NULL)`,
+    `CREATE TABLE IF NOT EXISTS cahier_streams (
+      id VARCHAR(64) PRIMARY KEY, bucket VARCHAR(80) NOT NULL, expires_at VARCHAR(24) NOT NULL)`,
     `CREATE TABLE IF NOT EXISTS cahier_corpus_usage (
       id INTEGER PRIMARY KEY, stored BIGINT NOT NULL, reserved BIGINT NOT NULL)`,
   ];
@@ -164,6 +166,7 @@ export async function initializePortableSchema(db: SqlDatabase) {
     "storagePruned",
     "collectorActivity",
     "mariaDbUtf8Text",
+    "streams",
   ]) {
     const statement =
       db.dialect === "mariadb"

@@ -61,6 +61,8 @@ test("contrat commun des profils : backend portable", async (t) => {
       CORPUS_SOURCE_DIR: corpus,
     }),
     publicOrigin: origin,
+    // After 20:00 in Paris, the daily publication would run before the test's.
+    clock: () => new Date("2026-10-27T10:00:00Z"),
     adminToken: admin,
     readerToken: reader,
   });

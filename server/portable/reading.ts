@@ -469,7 +469,13 @@ export function portableReading(
       },
     };
   }
-  async function file(request: Request, query: URLSearchParams) {
+  async function file(
+    request: Request,
+    query: URLSearchParams,
+    original: (
+      open: () => Promise<ReadableStream<Uint8Array> | null>,
+    ) => Promise<ReadableStream<Uint8Array> | null> = (open) => open(),
+  ) {
     const context = await fileContext(query);
     const { path, file, member, run, row } = context;
     const target = member || path;
@@ -589,7 +595,9 @@ export function portableReading(
             ? content.subarray(range.offset, range.offset + range.length)
             : content,
         )
-      : await corpus.storage.open(row.storage_key!, range || undefined);
+      : await original(() =>
+          corpus.storage.open(row.storage_key!, range || undefined),
+        );
     requireCorpus(payload, "ORIGINAL_UNAVAILABLE");
     const inline =
       mode === "view" &&

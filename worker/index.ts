@@ -6,6 +6,7 @@ import { createServer } from "node:http";
 import { isIP } from "node:net";
 import { createStore } from "../server/archive.ts";
 import { createApp } from "../server/app.ts";
+import { guardedStream, type SendBody } from "../server/guarded-stream.ts";
 import {
   accountLoginConfig,
   type AccountEnvironment,
@@ -93,10 +94,31 @@ type RetentionEnvironment = Env &
     CAHIER_LIBRARY_SCOPE?: string;
   };
 
+// Names, inside the Durable Object only, the body that replaces an empty one.
+const BODY_HEADER = "x-cahier-body";
+
 export class CahierArchive extends DurableObject<RetentionEnvironment> {
   private ready: Promise<void>;
   private store!: Store;
   private port!: number;
+  private readonly bodies = new Map<string, ReadableStream<Uint8Array>>();
+  // Node responses in a Worker buffer everything at once, whatever the client
+  // reads. Large bodies go around them, at the client's pace.
+  private readonly sendBody: SendBody = (res, body) =>
+    new Promise((resolve) => {
+      const id = crypto.randomUUID();
+      this.bodies.set(
+        id,
+        guardedStream(body, {
+          paced: true,
+          finish: () => {
+            this.bodies.delete(id);
+            resolve();
+          },
+        }),
+      );
+      res.setHeader(BODY_HEADER, id).end();
+    });
   private sessions!: SessionStore;
   private library: {
     transfers: ReturnType<typeof libraryTransfer>;
@@ -234,6 +256,7 @@ export class CahierArchive extends DurableObject<RetentionEnvironment> {
         previousNamespace: this.env.CAHIER_PREVIOUS_NAMESPACE,
         accountLogin,
         sessionStore: this.sessions,
+        sendBody: this.sendBody,
         botId: {
           required: this.env.CAHIER_BOTID_REQUIRED === "true",
           secret: (this.env as Env & { CAHIER_BOTID_SECRET?: string })
@@ -296,7 +319,17 @@ export class CahierArchive extends DurableObject<RetentionEnvironment> {
   }
   async fetch(request: Request) {
     await this.ready;
-    return handleAsNodeRequest(this.port, request);
+    const response = await handleAsNodeRequest(this.port, request);
+    const id = response.headers.get(BODY_HEADER);
+    if (!id) return response;
+    const body = this.bodies.get(id);
+    const headers = new Headers(response.headers);
+    headers.delete(BODY_HEADER);
+    const { status } = response;
+    if (request.method !== "HEAD")
+      return new Response(body, { status, headers });
+    await body?.cancel();
+    return new Response(null, { status, headers });
   }
   async connectionIdentity(cookie: string) {
     await this.ready;

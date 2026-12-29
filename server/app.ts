@@ -47,11 +47,14 @@ interface AppOptions {
   corpusSync?: CorpusSync;
   writeBudget?: { used: () => number; limit: number };
   clientAddress?: (request: Request) => string;
+  /** For hosts whose Node responses do not wait for a slow client. */
+  sendBody?: SendBody;
 }
 import express from "express";
 import { Readable } from "node:stream";
 import { pipeline } from "node:stream/promises";
-import { archiveExport } from "./archive-export.ts";
+import { archiveExport, textStream } from "./archive-export.ts";
+import type { SendBody } from "./guarded-stream.ts";
 import { loginLimit, requestLimit } from "./login-limit.ts";
 import {
   BOTID_PROOF_HEADER,
@@ -98,6 +101,7 @@ export function createApp({
   corpusSync,
   writeBudget,
   clientAddress = (req) => req.socket.remoteAddress || "unknown",
+  sendBody,
 }: AppOptions) {
   if (
     typeof token !== "string" ||
@@ -357,7 +361,7 @@ export function createApp({
   // Anonymous requests have no other body to read, whatever their route.
   const readBody = express.json({ limit: "16mb" });
   app.use((req, res, next) => (role(req) ? readBody(req, res, next) : next()));
-  if (corpusAccess) mountCorpus(app, corpusAccess, downloadClient);
+  if (corpusAccess) mountCorpus(app, corpusAccess, downloadClient, sendBody);
   const catalog = documentCatalog(store, corpusAccess?.corpus);
   const home = homeDocuments(store, catalog);
   app.get("/api/home-documents", (_req, res) =>
@@ -588,8 +592,10 @@ export function createApp({
     exporting.add(principal);
     try {
       res.attachment("cahier-de-corpus-archives.json").type("application/json");
+      const archive = archiveExport(store, clock());
+      if (sendBody) return await sendBody(res, textStream(archive));
       await pipeline(
-        Readable.from(archiveExport(store, clock()), {
+        Readable.from(archive, {
           objectMode: false,
           highWaterMark: 65536,
         }),

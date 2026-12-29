@@ -2,7 +2,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { ReaderAccess } from "../../server/reader-access.ts";
 import { openStore } from "../../server/store.ts";
-import { archiveExport } from "../../server/archive-export.ts";
+import { archiveExport, textStream } from "../../server/archive-export.ts";
 import { CORPUS_CHUNK } from "../../server/corpus-storage.ts";
 
 test("streaming archive exports preserve every published original and version across base64 chunk boundaries and legacy storage", (t) => {
@@ -111,6 +111,36 @@ test("an export starts without reading originals, fixes its publication cutoff a
   assert.equal(result.publications.length, 1);
   assert.equal(result.documents[0].sourceKey, "first.md");
   assert.ok(originalsRead > 0);
+});
+
+test("an export stream produces parts on demand and stops when it is cancelled", async (t) => {
+  const store = openStore();
+  t.after(() => store.close());
+  store.import([
+    { sourceKey: "note.md", filename: "note.md", content: "# Été" },
+  ]);
+  store.publish();
+  const now = new Date("2026-10-27T10:00:00Z");
+  assert.equal(
+    await new Response(textStream(archiveExport(store, now))).text(),
+    [...archiveExport(store, now)].join(""),
+  );
+  let produced = 0;
+  let stopped = false;
+  const reader = textStream(
+    (function* () {
+      try {
+        while (true) yield String(produced++);
+      } finally {
+        stopped = true;
+      }
+    })(),
+  ).getReader();
+  await reader.read();
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.ok(produced <= 2);
+  await reader.cancel();
+  assert.equal(stopped, true);
 });
 
 test("HTTP exports apply backpressure and run one export at a time per access, released on disconnect", async (t) => {
