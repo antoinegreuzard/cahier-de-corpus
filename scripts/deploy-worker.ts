@@ -67,7 +67,8 @@ export async function activeR2Configuration(
   const settings = active.bindings.find(
     ({ name }) => name === "CORPUS_R2_SETTINGS",
   );
-  if (!bucket && !settings) return null;
+  // Empty settings disable R2: a kept variable cannot be removed by the file.
+  if (!bucket && !settings?.text) return null;
   assert.ok(
     bucket?.type === "r2_bucket" &&
       bucket.bucket_name &&
@@ -115,7 +116,12 @@ if (import.meta.main) {
     temporaryConfig,
     JSON.stringify({
       ...rawConfig,
+      // Wrangler otherwise deletes the text variables set in the dashboard.
+      keep_vars: rawConfig.keep_vars ?? true,
       vars: {
+        // The Worker's default, so that a value removed from the file is not
+        // kept from the previous deployment.
+        SECURE_COOKIES: "true",
         ...rawConfig.vars,
         PUBLIC_APP_ORIGIN: origin,
         ...(r2 ? { CORPUS_R2_SETTINGS: r2.settings } : {}),
