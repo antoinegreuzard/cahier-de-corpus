@@ -124,6 +124,38 @@ export async function profileContract(request, { admin, reader }) {
     assert.equal(await download.text(), original);
   }
 
+  // Un accès n'exporte qu'une archive à la fois. La note est assez grande pour que
+  // le premier export soit encore en cours quand les autres demandes arrivent.
+  await status(
+    200,
+    "POST",
+    "/api/admin/import",
+    {
+      documents: [
+        {
+          sourceKey: "export.bin",
+          filename: "export.bin",
+          dataBase64: Buffer.alloc(9 * 1024 * 1024, 1).toString("base64"),
+        },
+      ],
+    },
+    adminSession,
+  );
+  await status(200, "POST", "/api/admin/publish", {}, adminSession);
+  const sameKey = await login("/api/session", reader);
+  const exports = await Promise.all(
+    [readerSession, sameKey, readerSession, sameKey].map(async (session) => {
+      const response = await send("GET", "/api/export", undefined, session);
+      const body = await response.arrayBuffer();
+      if (response.status === 429)
+        assert.equal(response.headers.get("retry-after"), "60");
+      else assert.ok(body.byteLength > 12 * 1024 * 1024);
+      return response.status;
+    }),
+  );
+  assert.deepEqual(exports.sort(), [200, 429, 429, 429]);
+  await status(200, "GET", "/api/export", undefined, readerSession);
+
   await managedKeysContract(request, admin, reader);
 
   await status(200, "DELETE", "/api/session", undefined, readerSession);

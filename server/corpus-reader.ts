@@ -16,6 +16,7 @@ import {
   previewKind,
 } from "../shared/file-preview.ts";
 import { docxPreview, textPreview } from "./file-preview.ts";
+import type { SendBody } from "./guarded-stream.ts";
 import { boundedHtml } from "./html-limits.ts";
 
 const CORPUS_STREAM_IDLE_MS = 15_000;
@@ -440,6 +441,7 @@ export function mountCorpus(
   app: Express,
   access: CorpusAccess,
   streamPrincipal: (request: Request) => string | undefined = () => undefined,
+  sendBody?: SendBody,
 ) {
   const { corpus, blobs } = access;
   const streams = new Map<
@@ -703,6 +705,7 @@ export function mountCorpus(
           "X-Frame-Options": "SAMEORIGIN",
           "Content-Length": String(file.bytes),
         });
+        if (sendBody) return await sendBody(res, object.body);
         const disconnected = new AbortController();
         const abort = () => disconnected.abort();
         req.once("aborted", abort);

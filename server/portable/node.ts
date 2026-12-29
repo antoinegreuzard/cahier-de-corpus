@@ -141,9 +141,12 @@ export async function startPortableNode(options: {
           request.rawHeaders[index + 1],
         );
       const isRead = request.method === "GET" || request.method === "HEAD";
+      const disconnected = new AbortController();
+      response.once("close", () => disconnected.abort());
       const init: RequestInit & { duplex?: "half" } = {
         method: request.method,
         headers,
+        signal: disconnected.signal,
         ...(isRead
           ? {}
           : {

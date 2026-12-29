@@ -462,6 +462,14 @@ for (const [engine, url] of [
               .status,
             401,
           );
+          // The second export needs the reservation of the first to be freed.
+          for (let attempt = 0; attempt < 2; attempt++) {
+            const archive = await request("/api/export", {
+              headers: { cookie },
+            });
+            assert.equal(archive.status, 200, await archive.clone().text());
+            assert.deepEqual((await archive.json()).documents, []);
+          }
           if (grant) {
             const revoked = await request(`/api/admin/readers/${grant.id}`, {
               method: "DELETE",

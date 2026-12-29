@@ -1,7 +1,6 @@
 import type { Database, Statement } from "./database.ts";
 import { DatabaseSync } from "node:sqlite";
-import { mkdirSync } from "node:fs";
-import { dirname } from "node:path";
+import { createPrivateFile } from "./private-file.ts";
 import { createStore } from "./archive.ts";
 export {
   CATEGORIES,
@@ -14,8 +13,7 @@ export function openStore(
   path = ":memory:",
   previousImportOrigin = process.env.CAHIER_PREVIOUS_IMPORT_ORIGIN,
 ) {
-  if (path !== ":memory:")
-    mkdirSync(dirname(path), { recursive: true, mode: 0o700 });
+  if (path !== ":memory:") createPrivateFile(path);
   const connection = new DatabaseSync(path);
   connection.exec(
     "PRAGMA journal_mode=WAL; PRAGMA foreign_keys=ON; PRAGMA busy_timeout=5000;",

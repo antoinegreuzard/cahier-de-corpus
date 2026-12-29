@@ -27,7 +27,7 @@ import {
 import { readZip } from "../importer.ts";
 import type { SqlDatabase } from "../portable-db/database.ts";
 import { dueDate, nextPublication } from "../schedule.ts";
-import { createPortableAuth } from "./auth.ts";
+import { createPortableAuth, type PortableIdentity } from "./auth.ts";
 import type { PortableBlobStore } from "./blobs.ts";
 import {
   collectorPartBytes,
@@ -37,6 +37,7 @@ import {
 import { createPortableNotes } from "./notes.ts";
 import { portableReading } from "./reading.ts";
 import { initializePortableSchema, setSetting, setting } from "./schema.ts";
+import { portableStreams, StreamLimitError } from "./streams.ts";
 
 const sourceItem = z.object({
   id: z.string().min(1).max(2048),
@@ -71,6 +72,8 @@ const uploadLimits = {
 };
 // Restoring one exported original also needs room for base64 and metadata.
 const noteImportJsonLimit = 4 * Math.ceil(MAX_FILE_SIZE / 3) + 64 * 1024;
+// Matches a browser's parallel connections. Pages with more images wait.
+const downloadsPerSession = 6;
 const json = (body: unknown, status = 200) =>
   Response.json(body, { status, headers: privateHeaders });
 
@@ -181,6 +184,7 @@ export async function createPortableRuntime(
   });
   const linkRoots = corpusLinkRoots(rootConfig);
   const reading = portableReading(db, corpus, linkRoots);
+  const streams = portableStreams(db, clock);
   const auth = createPortableAuth(db, {
     adminToken,
     readerToken,
@@ -331,7 +335,47 @@ export async function createPortableRuntime(
         : all.slice(0, 3),
     };
   }
-  async function get(request: Request, url: URL, role: Role) {
+  async function exportNotes({ principal }: PortableIdentity) {
+    let archive: Response | undefined;
+    const body = await streams.limit(
+      {
+        bucket: `export:${principal}`,
+        slots: 1,
+        paced: true,
+        message:
+          "Un export est déjà en cours avec cet accès. Réessayez après sa fin.",
+        retryAfter: 60,
+      },
+      async () => {
+        archive = await notes.export();
+        return archive.body;
+      },
+    );
+    return new Response(body, archive);
+  }
+  // Administration and the public demonstration, which has no session, are exempt.
+  function file(
+    request: Request,
+    query: URLSearchParams,
+    { role, session }: PortableIdentity,
+  ) {
+    if (role === "admin" || !session) return reading.file(request, query);
+    return reading.file(request, query, (open) =>
+      streams.limit(
+        {
+          bucket: `file:${session}`,
+          slots: downloadsPerSession,
+          wait: true,
+          message:
+            "Trop de téléchargements sont déjà en cours. Réessayez dans un instant.",
+          retryAfter: 15,
+          signal: request.signal,
+        },
+        open,
+      ),
+    );
+  }
+  async function get(request: Request, url: URL, identity: PortableIdentity) {
     const { pathname, searchParams } = url;
     switch (pathname) {
       case "/api/overview":
@@ -353,7 +397,7 @@ export async function createPortableRuntime(
       case "/api/corpus":
         return reading.catalog(searchParams);
       case "/api/corpus/file":
-        return reading.file(request, searchParams);
+        return file(request, searchParams, identity);
       case "/api/corpus/locate":
         return reading.locate(searchParams);
       case "/api/corpus/relations":
@@ -361,7 +405,7 @@ export async function createPortableRuntime(
       case "/api/search-index":
         return reading.indexStatus();
       case "/api/admin/session":
-        return { authenticated: role === "admin" };
+        return { authenticated: identity.role === "admin" };
       case "/api/publication-catalog": {
         const items = await publications(searchParams.get("publication") || "");
         const offset = Number(searchParams.get("offset") || 0);
@@ -413,7 +457,7 @@ export async function createPortableRuntime(
         };
       }
       case "/api/export":
-        return notes.export();
+        return exportNotes(identity);
     }
     if (pathname.startsWith("/api/publication-catalog/")) {
       const id = pathname.slice("/api/publication-catalog/".length);
@@ -461,7 +505,12 @@ export async function createPortableRuntime(
     }
     return json({ error: "Route introuvable." }, 404);
   }
-  async function page(request: Request, url: URL, role: Role | null) {
+  async function page(
+    request: Request,
+    url: URL,
+    identity: PortableIdentity | null,
+  ) {
+    const role = identity?.role ?? null;
     const { searchParams } = url;
     const view = searchParams.get("view");
     const raw = searchParams.get("query") || "";
@@ -473,7 +522,7 @@ export async function createPortableRuntime(
       "INVALID_PAGE",
     );
     const seeds: Seeds = {};
-    if (role && !(publicDemo && view === "administration"))
+    if (identity && !(publicDemo && view === "administration"))
       for (const path of pagePaths(
         view as PageView,
         new URLSearchParams(raw),
@@ -481,7 +530,11 @@ export async function createPortableRuntime(
         role === "admin",
       )) {
         try {
-          const data = await get(request, new URL(path, publicOrigin), role);
+          const data = await get(
+            request,
+            new URL(path, publicOrigin),
+            identity,
+          );
           seeds[path] =
             data instanceof Response
               ? {
@@ -656,23 +709,40 @@ export async function createPortableRuntime(
         if (request.method === "DELETE")
           return safeResponse(await auth.logout(request));
       }
-      const role = publicDemo ? "reader" : await auth.role(request);
+      const identity: PortableIdentity | null = publicDemo
+        ? { role: "reader", principal: "demo", session: null }
+        : await auth.identity(request);
+      const role = identity?.role ?? null;
       if (url.pathname === "/api/access" && request.method === "GET")
         return json(scope(role));
       if (url.pathname === "/api/page-data" && request.method === "GET")
-        return await page(request, url, role);
+        return await page(request, url, identity);
       if (url.pathname === "/api/admin/session" && request.method === "GET")
         return json({ authenticated: role === "admin" });
-      if (!role || (url.pathname.startsWith("/api/admin/") && role !== "admin"))
+      if (
+        !identity ||
+        (url.pathname.startsWith("/api/admin/") && role !== "admin")
+      )
         return json({ error: "Accès privé : authentification requise." }, 401);
       if (request.method !== "GET") {
         if (!auth.mutationAllowed(request))
           return json({ error: "Origine refusée." }, 403);
         return await mutate(request, url);
       }
-      const result = await get(request, url, role);
+      const result = await get(request, url, identity);
       return result instanceof Response ? safeResponse(result) : json(result);
     } catch (error) {
+      if (error instanceof StreamLimitError)
+        return Response.json(
+          { error: error.message },
+          {
+            status: 429,
+            headers: {
+              ...privateHeaders,
+              "Retry-After": String(error.retryAfter),
+            },
+          },
+        );
       if (
         error instanceof CorpusError ||
         error instanceof z.ZodError ||

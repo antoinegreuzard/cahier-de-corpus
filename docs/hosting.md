@@ -41,7 +41,7 @@ DATA_DIR=/chemin/des/donnees node scripts/backup.ts /chemin/des/sauvegardes
 
 La commande fonctionne pendant que l’instance tourne. Pour le profil historique, elle crée un fichier `.sqlite` qui contient aussi les originaux. Pour le profil portable, elle crée un dossier avec `cahier.sqlite` et `originaux/`. Pour le restaurer, arrêter l’instance, copier le contenu de ce dossier dans un `DATA_DIR` vide, puis démarrer avec les mêmes réglages de source. Avec PostgreSQL ou MariaDB, sauvegarder la base avec les outils du moteur, puis le dossier `originaux` de `DATA_DIR`.
 
-Les clés d’accès (`admin-token` et `viewer-token`) et les jetons des sources ne sont pas copiés. Les conserver séparément. La sauvegarde contient les documents privés : la placer dans un stockage privé et tester sa restauration.
+Les clés d’accès (`admin-token` et `viewer-token`) et les jetons des sources ne sont pas copiés. Les conserver séparément. La sauvegarde contient les documents privés : la placer dans un stockage privé et tester sa restauration. Seul le compte qui lance la commande peut lire les fichiers créés. Les sauvegardes et les bases créées par une version antérieure gardent leurs droits : les vérifier avec `ls -l`, puis les réserver à ce compte avec `chmod -R go-rwx`, sur le fichier ou le dossier de sauvegarde et, instance arrêtée, sur le dossier de données.
 
 ## Choisir un moteur pour une nouvelle instance
 

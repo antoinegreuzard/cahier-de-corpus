@@ -19,6 +19,8 @@ services:
 
   mariadb:
     image: mariadb:11.4
+    # The default since MariaDB 11.6.2, stricter for concurrent transactions.
+    command: ["--innodb-snapshot-isolation=ON"]
     environment:
       MARIADB_DATABASE: cahier_test
       MARIADB_USER: cahier_test

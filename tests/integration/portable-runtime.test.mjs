@@ -18,6 +18,8 @@ import {
   cachePortableInitialization,
   createPortableRuntime,
 } from "../../server/portable/runtime.ts";
+import { initializePortableSchema } from "../../server/portable/schema.ts";
+import { portableStreams } from "../../server/portable/streams.ts";
 
 const origin = "https://cahier.example.test";
 const adminToken = "a".repeat(32);
@@ -405,6 +407,78 @@ for (const [engine, url] of databases) {
         (await release.json()).items.map(({ path, kind }) => [path, kind]),
         [[fixture.path, "updated"]],
       );
+    },
+  );
+  test(
+    `portable ${engine} accepts one of several simultaneous exports`,
+    { skip: engine !== "sqlite" && !url },
+    async (t) => {
+      const root = await mkdtemp(join(tmpdir(), `cahier-exports-${engine}-`));
+      const db = database(engine, url, join(root, "exports.sqlite"));
+      t.after(async () => {
+        await db.close();
+        await rm(root, { force: true, recursive: true });
+      });
+      const start = () =>
+        createPortableRuntime({
+          db,
+          blobs: privateFileBlobs(join(root, "blobs")),
+          publicOrigin: origin,
+          adminToken,
+          readerToken,
+          ingestToken,
+          source: { kind: "collector", identity: `exports-${engine}` },
+        });
+      const instances = [await start(), await start()];
+      const cookie = await login(instances[0], readerToken);
+      const ask = () =>
+        Promise.all(
+          Array.from({ length: 12 }, (_, index) =>
+            read(instances[index % 2], "/api/export", { headers: { cookie } }),
+          ),
+        );
+      for (let round = 0; round < 2; round++) {
+        const responses = await ask();
+        assert.deepEqual(responses.map(({ status }) => status).sort(), [
+          200,
+          ...Array(11).fill(429),
+        ]);
+        const accepted = responses.find(({ status }) => status === 200);
+        // Ends normally, then by an interruption.
+        if (round) await accepted.body.cancel();
+        else assert.deepEqual((await accepted.json()).documents, []);
+        assert.deepEqual(await db.query("SELECT id FROM cahier_streams"), []);
+      }
+    },
+  );
+  test(
+    `portable ${engine} reserves slots while others are freed`,
+    { skip: engine !== "sqlite" && !url },
+    async (t) => {
+      const root = await mkdtemp(join(tmpdir(), `cahier-slots-${engine}-`));
+      const db = database(engine, url, join(root, "slots.sqlite"));
+      t.after(async () => {
+        await db.close();
+        await rm(root, { force: true, recursive: true });
+      });
+      await initializePortableSchema(db);
+      const streams = portableStreams(db);
+      let open = 0;
+      const download = async (bucket) => {
+        const body = await streams.limit(
+          { bucket, slots: 6, wait: true, message: bucket, retryAfter: 1 },
+          async () => new Blob([bucket]).stream(),
+        );
+        open++;
+        assert.equal(await new Response(body).text(), bucket);
+      };
+      await Promise.all(
+        Array.from({ length: 120 }, (_, index) =>
+          download(`file:${index % 4}`),
+        ),
+      );
+      assert.equal(open, 120);
+      assert.deepEqual(await db.query("SELECT id FROM cahier_streams"), []);
     },
   );
   test(
