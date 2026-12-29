@@ -54,3 +54,4 @@ tâche documentaire terminée et ne sont pas une autorisation de déploiement.
 ## Retour à l’onglet
 
 - [x] T011 [US2] Garder la page montée et masquée pendant le contrôle (FR-011) et ne plus la recharger pour un lien de section (FR-012) ; tests dans `tests/browser/session-return.spec.mjs`.
+- [x] T012 [US2] Recharger la page au retour d’historique même si le routeur l’a gardée (FR-006), ne pas ramener le lecteur à la section lors d’une actualisation (FR-012) et placer le focus sur la page ouverte par le menu mobile quand le contrôle finit avant la navigation (FR-011) ; tests dans `tests/browser/session-return.spec.mjs` et `tests/unit/history-guard.test.mjs`.

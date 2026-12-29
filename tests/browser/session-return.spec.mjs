@@ -107,9 +107,7 @@ test("a navigation that ends during a session check does not leave a blank page"
   await expect(page.getByText(checking)).toHaveCount(0);
 });
 
-test("section links scroll the document without reloading it", async ({
-  page,
-}) => {
+async function openSections(page) {
   const filler = "Un paragraphe de remplissage.\n\n".repeat(80);
   const imported = await page.request.post("/api/admin/import", {
     headers: auth(),
@@ -128,7 +126,13 @@ test("section links scroll the document without reloading it", async ({
   await page.request.post("/api/admin/publish", { headers: auth(), data: {} });
   await login(page);
   const documents = await (await page.request.get("/api/documents")).json();
-  const { id } = documents.find((d) => d.source_key === "sections-fixture.md");
+  return documents.find((d) => d.source_key === "sections-fixture.md").id;
+}
+
+test("section links scroll the document without reloading it", async ({
+  page,
+}) => {
+  const id = await openSections(page);
   await page.goto(`/documents/${id}`);
   const loads = countLoads(page);
   await page.locator(".reading-outline > summary").click();
@@ -300,4 +304,138 @@ test("an interrupted reload resumes on the next return to the tab", async ({
   await returnToTab(page);
   await expect(title).toBeVisible();
   await expect(title).toHaveValue("");
+});
+
+test("going back to a page kept by the router checks the access again", async ({
+  page,
+}) => {
+  await login(page);
+  await page.goto("/historique");
+  const history = page.getByRole("heading", { name: "L’historique" });
+  await expect(history).toBeVisible();
+  const loads = countLoads(page);
+  const journal = page.getByRole("link", { name: "Le journal", exact: true });
+  await journal.click();
+  await expect(page).toHaveURL(/\/journal$/);
+  await page.goBack();
+  await expect(page).toHaveURL(/\/historique$/);
+  await expect(history).toBeVisible();
+  await expect.poll(() => loads.count).toBe(1);
+
+  await journal.click();
+  await expect(page).toHaveURL(/\/journal$/);
+  await page.context().clearCookies();
+  await page.evaluate(() => {
+    // Kept in sessionStorage, which outlives the reload.
+    new MutationObserver(() => {
+      if (document.querySelector("h1")?.textContent.includes("historique"))
+        sessionStorage.setItem("restored", "1");
+    }).observe(document.body, { childList: true, subtree: true });
+  });
+  await page.goBack();
+  await expect(page.getByLabel("Clé d’accès")).toBeVisible();
+  await expect(history).toHaveCount(0);
+  expect(await page.evaluate(() => sessionStorage.getItem("restored"))).toBe(
+    null,
+  );
+  expect(loads.count).toBe(2);
+});
+
+test("going back within the corpus checks the access and finds the section", async ({
+  page,
+  fixtures,
+}) => {
+  const filler = "Un paragraphe de remplissage.\n\n".repeat(80);
+  const file = (mode) =>
+    `/api/corpus/file?${new URLSearchParams({ path: "Dossier/Protocole.md", snapshot: "instantane", mode })}`;
+  await fixtures([
+    {
+      path: file("info"),
+      json: {
+        path: "Dossier/Protocole.md",
+        snapshot: "instantane",
+        version: 1,
+        bytes: 2048,
+        mime: "text/markdown",
+        history: [],
+      },
+    },
+    {
+      path: file("text"),
+      json: { body: `# Début\n\n${filler}## Méthode\n\n${filler}` },
+    },
+  ]);
+  await login(page);
+  await page.goto("/corpus?path=Dossier%2FProtocole.md&snapshot=instantane");
+  const loads = countLoads(page);
+  const heading = page.getByRole("heading", { name: "Méthode" });
+  await page.locator(".reading-outline > summary").click();
+  await page.getByRole("link", { name: "Méthode", exact: true }).click();
+  await expect(page).toHaveURL(/fragment=m%C3%A9thode$/);
+  await expect(heading).toBeInViewport();
+  await page.getByRole("link", { name: "Le journal", exact: true }).click();
+  await expect(page).toHaveURL(/\/journal$/);
+  expect(loads.count).toBe(0);
+
+  await page.goBack();
+  await expect(page).toHaveURL(/fragment=m%C3%A9thode$/);
+  await expect(heading).toBeInViewport();
+  await expect.poll(() => loads.count).toBe(1);
+  // Here the section belongs to the query: this is another page.
+  await page.context().clearCookies();
+  await page.goBack();
+  await expect(page.getByLabel("Clé d’accès")).toBeVisible();
+  await expect(heading).toHaveCount(0);
+  expect(loads.count).toBe(2);
+});
+
+test("a refresh does not bring the reader back to the section in the address", async ({
+  page,
+}) => {
+  const id = await openSections(page);
+  await page.clock.install();
+  await page.goto(`/documents/${id}#méthode-détaillée`);
+  await expect(
+    page.getByRole("heading", { name: "Méthode détaillée" }),
+  ).toBeInViewport();
+  await page.evaluate(() => scrollTo(0, 0));
+  const refreshed = page.waitForResponse(
+    (response) => new URL(response.url()).pathname === `/api/documents/${id}`,
+  );
+  await page.clock.runFor(60001);
+  await (await refreshed).finished();
+  // Leave the refreshed content the time to be displayed.
+  await page.clock.runFor(1000);
+  await page.waitForTimeout(500);
+  expect(await page.evaluate(() => scrollY)).toBe(0);
+});
+
+test("the mobile menu moves the focus when the check ends before the navigation", async ({
+  page,
+  fixtures,
+}) => {
+  await page.setViewportSize({ width: 390, height: 844 });
+  await login(page);
+  await page.goto("/");
+  await page.getByRole("button", { name: "Menu" }).click();
+  await fixtures([
+    { path: "/api/page-data?", prefix: true, delay: 2500 },
+    delayedAccess({ delay: 300 }),
+  ]);
+  // Its accessible name changes while the page loads.
+  const link = page.locator('#main-navigation a[href="/documents"]');
+  await link.click();
+  await returnToTab(page);
+  await expect(page.getByText(checking)).toBeVisible();
+  await expect(page.getByText(checking)).toHaveCount(0);
+  await expect(page).toHaveURL(/\/$/);
+  // The page being left keeps the focus where it was.
+  await expect(link).toBeFocused();
+  await expect(
+    page.getByRole("heading", { name: "Les documents", exact: true }),
+  ).toBeVisible();
+  await expect(page.locator("#main")).toBeFocused();
+  expect(
+    await page.evaluate(() => sessionStorage.getItem("cahier-focus-main")),
+  ).toBe(null);
 });

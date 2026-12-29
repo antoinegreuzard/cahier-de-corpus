@@ -41,10 +41,13 @@ export function Shell({
   useEffect(() => {
     // A concealed page cannot take the focus: wait for the session check.
     if (inert || document.documentElement.dataset.sessionHidden) return;
-    if (sessionStorage.getItem("cahier-focus-main")) {
-      sessionStorage.removeItem("cahier-focus-main");
+    const [from, to] =
+      sessionStorage.getItem("cahier-focus-main")?.split(" ") || [];
+    // The page being left can run this again before the navigation ends.
+    if (!to || page === from) return;
+    sessionStorage.removeItem("cahier-focus-main");
+    if (page === to)
       document.getElementById("main")?.focus({ preventScroll: true });
-    }
   }, [page, inert]);
   const navigation: [string, LucideIcon, string][] = [
     ["/", BookOpen, "Vue d’ensemble"],
@@ -123,7 +126,10 @@ export function Shell({
                 )
                   return;
                 if (menuOpen) {
-                  sessionStorage.setItem("cahier-focus-main", "1");
+                  sessionStorage.setItem(
+                    "cahier-focus-main",
+                    `${page} ${href}`,
+                  );
                   // Keep the pending link visible until the new page replaces this shell.
                   if (page === href) {
                     setMenuOpen(false);

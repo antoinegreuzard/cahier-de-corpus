@@ -1,7 +1,7 @@
 import type { Metadata } from "next";
 import type { ReactNode } from "react";
 import { SITE_DESCRIPTION, SITE_NAME } from "../shared/branding.ts";
-import { LegacyNavigation } from "../src/SessionBoundary.tsx";
+import { LegacyNavigation, ShownPage } from "../src/SessionBoundary.tsx";
 import "../src/style.scss";
 import { Telemetry } from "../src/Telemetry.tsx";
 export const dynamic = "force-dynamic";
@@ -16,6 +16,7 @@ export default function RootLayout({ children }: { children: ReactNode }) {
     <html lang="fr">
       <body>
         <LegacyNavigation />
+        <ShownPage />
         {process.env.VERCEL_ENV === "preview" && (
           <div className="preview-banner" role="note">
             Préproduction — données fictives · Publications manuelles

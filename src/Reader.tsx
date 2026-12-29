@@ -6,7 +6,7 @@ import {
 import { errorMessage } from "../shared/errors.ts";
 import type { DocumentDetail } from "../shared/types.ts";
 
-import React, { useEffect, useState } from "react";
+import React, { useEffect, useRef, useState } from "react";
 import dynamic from "next/dynamic";
 import { previewKind } from "../shared/file-preview.ts";
 
@@ -45,10 +45,8 @@ export function Reader({ id, query }: { id: string; query?: string }) {
     `${detailPath}?${metadataQuery}`,
     refresh,
   );
-  const content = useData<DocumentDetail>(
-    `${detailPath}${version ? `?version=${encodeURIComponent(version)}` : ""}`,
-    refresh,
-  );
+  const contentPath = `${detailPath}${version ? `?version=${encodeURIComponent(version)}` : ""}`;
+  const content = useData<DocumentDetail>(contentPath, refresh);
   const state = content.data || content.error ? content : metadata;
   const [compare, setCompare] = useState(false),
     [previous, setPrevious] = useState<DocumentDetail | null>(null),
@@ -58,8 +56,12 @@ export function Reader({ id, query }: { id: string; query?: string }) {
     setPrevious(null);
     setError("");
   }, [id, version]);
+  const positioned = useRef("");
   useEffect(() => {
-    if (content.data && location.hash && !location.hash.startsWith("#/")) {
+    // Only when the text arrives: a refresh must not move the reader.
+    if (!content.data || positioned.current === contentPath) return;
+    positioned.current = contentPath;
+    if (location.hash && !location.hash.startsWith("#/")) {
       try {
         document
           .getElementById(decodeURIComponent(location.hash.slice(1)))
@@ -68,7 +70,7 @@ export function Reader({ id, query }: { id: string; query?: string }) {
         /* malformed old fragment */
       }
     }
-  }, [content.data]);
+  }, [content.data, contentPath]);
   async function toggle(doc: DocumentDetail) {
     if (compare) {
       setCompare(false);
