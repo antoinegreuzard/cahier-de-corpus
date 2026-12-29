@@ -19,14 +19,9 @@ import { openLocalSqlite } from "../../server/portable-db/sqlite.ts";
 import { openStore } from "../../server/store.ts";
 
 const cwd = new URL("../..", import.meta.url);
-// The usual defaults: files readable by every account of the machine.
-const usual = (...args) => [
-  "-c",
-  'umask 022; exec "$@"',
-  "sh",
-  process.execPath,
-  ...args,
-];
+// The usual default, inherited by the commands below: new files are readable by
+// every account of the machine.
+process.umask(0o022);
 
 async function openDirectory(t) {
   const root = await mkdtemp(join(tmpdir(), "cahier-private-"));
@@ -51,7 +46,7 @@ test("a historic backup stays private in a directory open to other accounts", as
   const dataDir = join(root, "donnees");
   const store = openStore(join(dataDir, "archive.sqlite"));
   store.close();
-  execFileSync("/bin/sh", usual("scripts/backup.ts", shared), {
+  execFileSync(process.execPath, ["scripts/backup.ts", shared], {
     cwd,
     env: { ...process.env, DATA_DIR: dataDir },
   });
@@ -65,7 +60,7 @@ test("a manual import creates a private database", async (t) => {
   const source = join(root, "notes.json");
   const note = { sourceKey: "note.md", filename: "note.md", content: "# Note" };
   await writeFile(source, JSON.stringify({ documents: [note] }));
-  execFileSync("/bin/sh", usual("scripts/import.ts", source), {
+  execFileSync(process.execPath, ["scripts/import.ts", source], {
     cwd,
     env: { ...process.env, DATA_DIR: shared },
     stdio: "ignore",
@@ -75,8 +70,6 @@ test("a manual import creates a private database", async (t) => {
 
 test("open databases keep their journal private", async (t) => {
   const { shared } = await openDirectory(t);
-  const umask = process.umask(0o022);
-  t.after(() => process.umask(umask));
   const store = openStore(join(shared, "archive.sqlite"));
   const portable = openLocalSqlite(join(shared, "cahier.sqlite"));
   t.after(() => Promise.all([store.close(), portable.close()]));
@@ -93,7 +86,7 @@ test("the Node server creates private files in a directory open to other account
   const { port } = probe.address();
   probe.close();
   await once(probe, "close");
-  const server = spawn("/bin/sh", usual("server/index.ts"), {
+  const server = spawn(process.execPath, ["server/index.ts"], {
     cwd,
     env: { PATH: process.env.PATH, DATA_DIR: shared, PORT: String(port) },
     stdio: "ignore",
