@@ -1,5 +1,12 @@
 import assert from "node:assert/strict";
+import { spawn } from "node:child_process";
+import { once } from "node:events";
+import { mkdtemp, readdir, rm, writeFile } from "node:fs/promises";
+import { createServer } from "node:http";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import test from "node:test";
+import { experimental_readRawConfig } from "wrangler";
 import { activeR2Configuration } from "../../scripts/deploy-worker.ts";
 import { migrateWorkerArchive } from "../../scripts/migrate-worker-config.ts";
 import { archive } from "../../worker/archive.ts";
@@ -60,6 +67,18 @@ test("production deployment preserves the active R2 bucket and exact settings", 
       token,
       "cahier-de-corpus",
       cloudflare([unrelated]),
+    ),
+    null,
+  );
+});
+
+test("production deployment accepts R2 settings emptied when R2 is disconnected", async () => {
+  assert.equal(
+    await activeR2Configuration(
+      account,
+      token,
+      "cahier-de-corpus",
+      cloudflare([{ ...settings, text: "" }]),
     ),
     null,
   );
@@ -164,4 +183,138 @@ test("the private Worker migration preserves history, routing and bindings", () 
       ),
     /suite des migrations/,
   );
+});
+
+// Runs the real script and the real Wrangler against a local stand-in for the
+// Cloudflare API, and returns the metadata of the Worker they send. The upload
+// is refused once recorded, which ends the deployment there.
+async function deploy(t, config) {
+  const directory = await mkdtemp(join(tmpdir(), "cahier-deploy-worker-"));
+  t.after(() => rm(directory, { recursive: true, force: true }));
+  let uploaded;
+  const server = createServer(async (req, res) => {
+    const chunks = [];
+    for await (const chunk of req) chunks.push(chunk);
+    const type = req.headers["content-type"] || "";
+    let result = {};
+    if (req.method === "GET" && req.url.endsWith("/deployments"))
+      result = { deployments: [{ versions: [activeVersion] }] };
+    else if (req.url.includes("/versions/")) result = { id, bindings: [] };
+    else if (req.url.endsWith("/secrets")) result = [];
+    else if (req.url.includes("/workers/services/"))
+      result = {
+        default_environment: {
+          environment: "production",
+          script: { last_deployed_from: "wrangler" },
+        },
+      };
+    else if (type.startsWith("multipart/form-data")) {
+      const form = await new Response(Buffer.concat(chunks), {
+        headers: { "content-type": type },
+      }).formData();
+      const metadata = form.get("metadata");
+      uploaded = JSON.parse(
+        typeof metadata === "string" ? metadata : await metadata.text(),
+      );
+      res.statusCode = 400;
+    }
+    res.setHeader("content-type", "application/json");
+    res.end(
+      JSON.stringify({
+        success: res.statusCode === 200,
+        errors: res.statusCode === 200 ? [] : [{ code: 1, message: "refus" }],
+        messages: [],
+        result,
+      }),
+    );
+  });
+  server.listen(0, "127.0.0.1");
+  await once(server, "listening");
+  t.after(() => server.close());
+  const local = `http://127.0.0.1:${server.address().port}/client/v4`;
+  const redirect = `const request = fetch;
+globalThis.fetch = (url, options) =>
+  request(String(url).replace("https://api.cloudflare.com/client/v4", ${JSON.stringify(local)}), options);`;
+  await writeFile(
+    join(directory, "index.js"),
+    "export default { fetch() { return new Response(); } };",
+  );
+  await writeFile(
+    join(directory, "private.json"),
+    JSON.stringify({
+      name: "cahier-fictif",
+      main: "index.js",
+      compatibility_date: "2026-10-24",
+      workers_dev: false,
+      preview_urls: false,
+      vars: {
+        APP_ENV: "production",
+        PUBLIC_APP_ORIGIN: "https://archives.example.test",
+      },
+      ...config,
+    }),
+  );
+  const child = spawn(process.execPath, ["scripts/deploy-worker.ts"], {
+    stdio: ["ignore", "pipe", "pipe"],
+    timeout: 30_000,
+    env: {
+      PATH: process.env.PATH,
+      HOME: directory,
+      WRANGLER_CONFIG: join(directory, "private.json"),
+      WRANGLER_LOG_PATH: join(directory, "logs"),
+      WRANGLER_SEND_METRICS: "false",
+      CLOUDFLARE_ACCOUNT_ID: account,
+      CLOUDFLARE_API_TOKEN: token,
+      CLOUDFLARE_API_BASE_URL: local,
+      CI: "true",
+      NODE_OPTIONS: `--import data:text/javascript,${encodeURIComponent(redirect)}`,
+    },
+  });
+  let output = "";
+  child.stdout.on("data", (data) => (output += data));
+  child.stderr.on("data", (data) => (output += data));
+  const [status] = await once(child, "close");
+  assert.ok(uploaded, output);
+  assert.equal(status, 1, output);
+  assert.match(output, /Le déploiement Wrangler a échoué/);
+  assert.deepEqual(
+    (await readdir(directory)).filter((name) => name.startsWith(".wrangler-")),
+    [],
+  );
+  return uploaded;
+}
+
+test("a production deployment keeps the text variables set in the Cloudflare dashboard", async (t) => {
+  const metadata = await deploy(t, {});
+  // Without the first two, Cloudflare keeps the secrets only.
+  assert.deepEqual(metadata.keep_bindings, [
+    "plain_text",
+    "json",
+    "secret_text",
+    "secret_key",
+  ]);
+  assert.ok(
+    metadata.bindings.some(
+      ({ name, text }) => name === "APP_ENV" && text === "production",
+    ),
+  );
+  // The file no longer sets it: an earlier "false" must not stay active.
+  assert.equal(
+    metadata.bindings.find(({ name }) => name === "SECURE_COOKIES")?.text,
+    "true",
+  );
+  // An installation can still choose to have its file replace everything.
+  assert.deepEqual((await deploy(t, { keep_vars: false })).keep_bindings, [
+    "secret_text",
+    "secret_key",
+  ]);
+});
+
+test("the example Worker configurations keep the dashboard variables", () => {
+  for (const config of ["wrangler.jsonc", "wrangler.corpus.jsonc"])
+    assert.equal(
+      experimental_readRawConfig({ config }).rawConfig.keep_vars,
+      true,
+      config,
+    );
 });

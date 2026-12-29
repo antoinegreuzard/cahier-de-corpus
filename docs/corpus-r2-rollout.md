@@ -181,6 +181,11 @@ rétablit aussi cette préférence pour le lot basculé.
   `CORPUS_R2_VERIFICATION_PENDING`, l’appeler à nouveau pour poursuivre la
   vérification par pages. Le créneau habituel reprend ensuite.
   Ne débrancher R2 qu’après vérification du lot qui doit rester lisible, de la
-  capacité SQLite et de toutes les références encore nécessaires. Ne nettoyer
+  capacité SQLite et de toutes les références encore nécessaires. Dans le fichier
+  Wrangler privé, retirer alors le binding `CORPUS_R2` et donner une valeur vide à
+  la variable, `"CORPUS_R2_SETTINGS": ""`, puis lancer `wrangler deploy` avec ce
+  fichier : `scripts/deploy-worker.ts` rétablirait la configuration R2 active.
+  Avec `keep_vars`, une variable seulement retirée du fichier reste active et,
+  sans son binding, empêche l’API de démarrer. Ne nettoyer
   les copies redondantes qu’après un retour arrière testé, une période stable
   et une décision d’exploitation distincte.

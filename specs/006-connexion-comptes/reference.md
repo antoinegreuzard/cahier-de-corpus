@@ -50,7 +50,7 @@ Ce parcours utilise une redirection serveur. Les secrets restent côté serveur.
 
 ## Paramètres Cloudflare
 
-Dans **Workers & Pages**, sélectionnez le Worker de votre instance puis ouvrez **Settings → Variables and Secrets**. Utiliser le type **Secret** pour les deux `CLIENT_SECRET`. Les identifiants clients et l’adresse autorisée peuvent être des variables texte ou des secrets. La configuration Wrangler contient `keep_vars: true` pour conserver les variables ajoutées dans le dashboard lors des déploiements suivants. Les valeurs restent côté Worker et ne doivent pas être préfixées par `VITE_`.
+Dans **Workers & Pages**, sélectionnez le Worker de votre instance puis ouvrez **Settings → Variables and Secrets**. Utiliser le type **Secret** pour les deux `CLIENT_SECRET`. Les identifiants clients et l’adresse autorisée peuvent être des variables texte ou des secrets. Les configurations Wrangler du dépôt contiennent `keep_vars: true` pour conserver les variables texte ajoutées dans le dashboard lors des déploiements suivants, et `scripts/deploy-worker.ts` l’ajoute à une configuration privée qui ne le définit pas. Avec une commande `wrangler deploy` directe, vérifier que la configuration privée contient cette ligne : sans elle, Wrangler supprime ces variables et l’API ne démarre plus si seul un `CLIENT_SECRET` subsiste. Les valeurs restent côté Worker et ne doivent pas être préfixées par `VITE_`.
 
 | Nom                    | Valeur                                  |
 | ---------------------- | --------------------------------------- |

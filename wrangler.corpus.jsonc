@@ -17,6 +17,8 @@
     { "binding": "CAHIER_ORIGINALS", "bucket_name": "cahier-corpus-local" },
   ],
   "triggers": { "crons": ["* * * * *"] },
+  // Keep the text variables set in the Cloudflare dashboard on each deployment.
+  "keep_vars": true,
   // This configuration targets local development. Use dedicated private
   // resources and your own configuration for a deployed instance.
   "vars": {

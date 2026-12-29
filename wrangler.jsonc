@@ -17,6 +17,8 @@
     "bindings": [{ "name": "ARCHIVE", "class_name": "CahierArchive" }],
   },
   "migrations": [{ "tag": "v1", "new_sqlite_classes": ["CahierArchive"] }],
+  // Keep the text variables set in the Cloudflare dashboard on each deployment.
+  "keep_vars": true,
   "vars": {
     "APP_ENV": "development",
     "CAHIER_BOTID_REQUIRED": "false",
