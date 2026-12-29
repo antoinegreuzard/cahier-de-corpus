@@ -45,9 +45,15 @@ test("ESLint 10 and its API helper stay on TypeScript 6 while lint rules remain 
   const lintRequire = createRequire(
     new URL("../../scripts/eslint/index.mjs", import.meta.url),
   );
-  assert.equal(lintRequire("typescript").version, "6.0.3");
-  const helperRequire = createRequire(lintRequire.resolve("ts-api-utils"));
-  assert.equal(helperRequire("typescript").version, "6.0.3");
+  // La version déclarée doit être celle utilisée : sinon npm peut remonter
+  // typescript-eslint à la racine, à côté de TypeScript 7 qu'il refuse.
+  const { devDependencies } = lintRequire("./package.json");
+  assert.match(devDependencies.typescript, /^6\./);
+  assert.equal(lintRequire("typescript").version, devDependencies.typescript);
+  for (const name of ["ts-api-utils", "typescript-eslint"]) {
+    const { version } = createRequire(lintRequire.resolve(name))("typescript");
+    assert.equal(version, devDependencies.typescript, name);
+  }
   const eslint = new ESLint();
   for (const directory of ["src", "app", "lib"]) {
     const filePath = `${directory}/ToolchainFixture.tsx`;
