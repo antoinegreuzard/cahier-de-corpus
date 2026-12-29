@@ -29,7 +29,7 @@
     "test:coverage": "node --experimental-test-coverage --test-coverage-include=server/** --test-coverage-include=worker/storage.ts --test-coverage-lines=95 --test-coverage-branches=85 --test-coverage-functions=95 --test tests/*.test.mjs tests/unit/*.test.mjs tests/integration/*.test.mjs",
     "build:cloud": "node scripts/cloud-bundle.ts",
     "build:cloudflare-frontend": "node scripts/build-cloudflare-frontend.ts",
-    "start:cloudflare-frontend": "wrangler dev --config .local/cloudflare-frontend/dist/server/wrangler.json --local",
+    "start:cloudflare-frontend": "vite preview .local/cloudflare-frontend --config vite.preview.cloudflare.ts --host 127.0.0.1 --port 8787 --strictPort",
     "build:vercel": "next build --webpack",
     "test:cloud": "node --test tests/cloud/*.test.mjs",
     "test:e2e:cloud": "node scripts/run-browser.ts cloud",
@@ -96,6 +96,7 @@
     "@types/yauzl": "^3.4.0",
     "@vitejs/plugin-react": "6.3.1",
     "@vitejs/plugin-rsc": "0.5.41",
+    "cf": "1.4.0",
     "esbuild": "0.28.2",
     "eslint": "10.17.0",
     "eslint-plugin-react-hooks": "7.1.1",
@@ -135,7 +136,6 @@
     "@parcel/watcher@2.6.0": true,
     "esbuild@0.28.2": true,
     "fsevents@2.3.3": true,
-    "workerd@1.20261201.1": true,
     "workerd@1.20261210.1": true,
     "workerd@1.20261217.1": true
   }
