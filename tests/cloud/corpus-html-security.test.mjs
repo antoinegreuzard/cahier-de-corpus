@@ -4,6 +4,7 @@ import { browserRelay } from "../helpers/browser-relay.ts";
 import assert from "node:assert/strict";
 import { chromium, expect } from "@playwright/test";
 import { createCloud } from "../helpers/cloud.mjs";
+import { denseHtml } from "../helpers/dense-html.mjs";
 import { zipEntries } from "../helpers/library-bundle.mjs";
 import { DEMO_CORPUS_FOLDER_ID } from "../../shared/corpus.ts";
 import { sha } from "../../server/corpus.ts";
@@ -26,6 +27,8 @@ test("direct HTML and archived HTML open the protected reader; atlas scripts wor
         ],
       ]),
     ],
+    ["Sources/dense.html", Buffer.from(denseHtml)],
+    ["Sources/deep.html", Buffer.from("<div>".repeat(60_000))],
   ];
   const files = originals.map(([path, bytes], i) => ({
     libraryId: `libfile_html${i}`,
@@ -95,6 +98,26 @@ test("direct HTML and archived HTML open the protected reader; atlas scripts wor
     body: JSON.stringify({ corpusRunId: runId }),
   });
   assert.equal(publication.status, 200);
+  for (const [path, original] of originals.slice(3)) {
+    const file = (mode) =>
+      mf.dispatchFetch(
+        `${apiBase}/api/corpus/file?${new URLSearchParams({ path, snapshot: runId, mode })}`,
+        {
+          headers: {
+            authorization: `Bearer ${admin}`,
+            "sec-fetch-dest": "iframe",
+            "sec-fetch-site": "same-origin",
+          },
+        },
+      );
+    const refused = await file("html");
+    assert.equal(refused.status, 422);
+    assert.deepEqual(await refused.json(), {
+      error: "PREVIEW_TOO_LARGE_DOWNLOAD_ORIGINAL",
+    });
+    const download = await file("download");
+    assert.deepEqual(Buffer.from(await download.arrayBuffer()), original);
+  }
   nextPort = Number(new URL(await nextServer(t, 0, apiBase, base)).port);
   const browser = await chromium.launch({
     ...(process.env.CHROMIUM_PATH

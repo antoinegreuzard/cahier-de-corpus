@@ -1,5 +1,10 @@
+// Sorting a long run of accents is quadratic: remove them before normalizing.
 export const fold = (value: string) =>
-  value.normalize("NFD").replace(/\p{M}/gu, "").toLocaleLowerCase("fr");
+  value
+    .replace(/\p{M}/gu, "")
+    .normalize("NFD")
+    .replace(/\p{M}/gu, "")
+    .toLocaleLowerCase("fr");
 export const NO_EXTENSION = "__no_extension__";
 export function fileFormat(path: string) {
   const name = path.split(/[\\/]/).at(-1) || "";

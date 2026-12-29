@@ -16,6 +16,7 @@ import {
   previewKind,
 } from "../shared/file-preview.ts";
 import { docxPreview, textPreview } from "./file-preview.ts";
+import { boundedHtml } from "./html-limits.ts";
 
 const CORPUS_STREAM_IDLE_MS = 15_000;
 const CORPUS_STREAM_MAX_MS = 120_000;
@@ -149,6 +150,10 @@ const EMBEDDED_PREVIEW_BYTES = 32 * 1024 * 1024;
 export const ARCHIVE_RESOURCE_BYTES = 24 * 1024 * 1024;
 // Members extracted for one page; missing references need no read.
 const ARCHIVE_RESOURCE_LIMIT = 2_000;
+// Paths looked up in the corpus for one page, present or missing.
+const CORPUS_LOOKUP_LIMIT = 100_000;
+// Browsers flatten elements far below this depth.
+const PREVIEW_DEPTH_LIMIT = 5_000;
 export async function renderCorpusHtml(
   html: string,
   path: string,
@@ -163,11 +168,32 @@ export async function renderCorpusHtml(
     remainingBytes: number,
   ) => Promise<Resource | null>,
 ) {
-  const doc = parse(html);
+  const doc = parse(
+    html,
+    // A small file cannot use all the memory that a large one may need.
+    boundedHtml(
+      Math.min(1_500_000, 524_288 + html.length),
+      () => new CorpusError("PREVIEW_TOO_LARGE_DOWNLOAD_ORIGINAL"),
+    ),
+  );
   const roots = access.corpus.linkRoots?.();
   let embedded = Buffer.byteLength(html);
   const archiveResources = new Map<string, Promise<Resource | null>>();
   let extracted = 0;
+  const files = new Map<string, ReturnType<typeof access.corpus.find>>();
+  const contents = new Map<string, Resource | null>();
+  const find = (target: string) => {
+    let file = files.get(target);
+    if (file === undefined) {
+      requireCorpus(
+        files.size < CORPUS_LOOKUP_LIMIT,
+        "PREVIEW_TOO_LARGE_DOWNLOAD_ORIGINAL",
+      );
+      file = access.corpus.find(target, snapshot);
+      files.set(target, file);
+    }
+    return file;
+  };
   const load = async (href: string, base = path): Promise<Resource | null> => {
     const ref = resolveCorpusLink(base, href, roots);
     if (!ref) return null;
@@ -190,26 +216,37 @@ export async function renderCorpusHtml(
       );
       return resource;
     }
-    const f = access.corpus.find(ref.path, snapshot);
+    const f = find(ref.path);
     if (!f || f.bytes > 20 * 1024 * 1024) return null;
     embedded += f.bytes;
     requireCorpus(
       embedded <= EMBEDDED_PREVIEW_BYTES,
       "PREVIEW_TOO_LARGE_DOWNLOAD_ORIGINAL",
     );
-    const obj = await access.blobs.get(blobKey(f.sha256), undefined, snapshot);
-    return obj
-      ? {
-          bytes: await boundedBody(obj.body, f.bytes),
-          mime: corpusMime(f.path),
-        }
-      : null;
+    let resource = contents.get(ref.path);
+    if (resource === undefined) {
+      const obj = await access.blobs.get(
+        blobKey(f.sha256),
+        undefined,
+        snapshot,
+      );
+      resource = obj && {
+        bytes: await boundedBody(obj.body, f.bytes),
+        mime: corpusMime(f.path),
+      };
+      contents.set(ref.path, resource);
+    }
+    return resource;
   };
   async function cssResources(css: string, base: string) {
-    const pattern = /url\(\s*(?:"([^"]*)"|'([^']*)'|([^\s)]*))\s*\)/gi;
+    // Also match an unclosed url(, up to the next one: the search then resumes
+    // there instead of reading the same characters again from each of them.
+    const pattern =
+      /url\(\s*(?:"([^"]*)"\s*\)|'([^']*)'\s*\)|((?:(?!url\()[^\s)])*)\s*(\)?))/gi;
     let result = "",
       last = 0;
     for (const match of css.matchAll(pattern)) {
+      if (match[4] === "") continue;
       const href = match[1] ?? match[2] ?? match[3];
       let replacement = match[0];
       if (!href.startsWith("data:") && !href.startsWith("#")) {
@@ -223,9 +260,16 @@ export async function renderCorpusHtml(
     }
     return result + css.slice(last);
   }
-  async function walk(node: Node): Promise<void> {
+  async function walk(node: Node, depth = 0): Promise<void> {
     if (!("childNodes" in node)) return;
-    for (const child of [...node.childNodes]) {
+    requireCorpus(
+      depth < PREVIEW_DEPTH_LIMIT,
+      "PREVIEW_TOO_LARGE_DOWNLOAD_ORIGINAL",
+    );
+    // Go on with an empty stack before the calls of a deep tree fill it.
+    if (depth % 256 === 255) await null;
+    const kept: typeof node.childNodes = [];
+    for (const child of node.childNodes) {
       if (isElement(child)) {
         const attr = (name: string) =>
           child.attrs.find((a) => a.name === name)?.value;
@@ -237,10 +281,8 @@ export async function renderCorpusHtml(
           child.tagName === "base" ||
           (child.tagName === "meta" && attr("http-equiv")) ||
           ["iframe", "object", "embed", "form"].includes(child.tagName)
-        ) {
-          node.childNodes = node.childNodes.filter((n) => n !== child);
+        )
           continue;
-        }
         if (
           child.tagName === "a" &&
           (!attr("href")?.startsWith("#") ||
@@ -310,8 +352,10 @@ export async function renderCorpusHtml(
           ];
         }
       }
-      await walk(child);
+      await walk(child, depth + 1);
+      kept.push(child);
     }
+    node.childNodes = kept;
   }
   await walk(doc);
   // The frame has an opaque origin. Only in-corpus navigation is accepted by

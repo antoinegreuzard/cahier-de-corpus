@@ -32,6 +32,8 @@ test("legacy inline documents remain readable after the chunked-storage migratio
     assert.equal(s.document(id).body, doc.body);
     assert.deepEqual(s.download(id, 1).blob, bytes);
     assert.equal(s.list({ q: "exactement" }).length, 1);
+    assert.equal(s.list({ q: " " }).length, s.list().length);
+    assert.deepEqual(s.list({ q: "\u0301" }), []);
   } finally {
     s.close();
   }

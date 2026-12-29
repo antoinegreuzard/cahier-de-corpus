@@ -8,11 +8,15 @@ import {
   INDEX_LIMITS,
 } from "../../server/content-index.ts";
 import { createApp } from "../../server/app.ts";
+import { denseHtml } from "../helpers/dense-html.mjs";
 import { documentCatalog } from "../../server/document-catalog.ts";
 import { CORPUS_DATABASE_BUDGET } from "../../server/corpus-retention.ts";
 import { readingFixture } from "../helpers/reading-fixture.mjs";
 import { zipEntries } from "../helpers/library-bundle.mjs";
-import { DOCUMENT_COMPLEXITY_LIMITS } from "../../server/document-links.ts";
+import {
+  DOCUMENT_COMPLEXITY_LIMITS,
+  extractHtmlIndex,
+} from "../../server/document-links.ts";
 import { inspectCorpusZip, openCorpusZip } from "../../server/corpus-zip.ts";
 import { highlightParts } from "../../shared/highlight.ts";
 import {
@@ -20,6 +24,7 @@ import {
   searchParams,
   fileFormat,
   NO_EXTENSION,
+  fold,
 } from "../../shared/search.ts";
 function setup(t) {
   const store = openStore();
@@ -342,6 +347,7 @@ test("complex documents become partial without pausing later indexing", async (t
   const diagnostics = t.mock.method(console, "error", () => {});
   await access.publish([
     ["a-deep.md", ">".repeat(20_000) + " hidden"],
+    ["a-dense.html", denseHtml + `<p><a href="b-searchable.md">dense`],
     ["b-searchable.md", "ordinary searchable content"],
   ]);
   reading.configure(true);
@@ -351,6 +357,12 @@ test("complex documents become partial without pausing later indexing", async (t
   assert.equal(reading.status().partial, 1);
   assert.equal(reading.search("searchable").hits[0].path, "b-searchable.md");
   assert.equal(reading.relations("a-deep.md").partial, true);
+  // HTML too dense for a tree keeps its links.
+  assert.equal(reading.relations("a-dense.html").partial, false);
+  assert.deepEqual(
+    reading.relations("a-dense.html").outgoing.map(({ path }) => path),
+    ["b-searchable.md"],
+  );
   assert.deepEqual(
     diagnostics.mock.calls.map((call) => call.arguments),
     [["READING_INDEX_LINK_EXTRACTION_FAILED"]],
@@ -459,6 +471,13 @@ test("content endpoints require sessions; maintenance requires admin and rejects
     200,
   );
 });
+test("the clock stops a document whose cost was underestimated", (t) => {
+  const body = "a & [b](b.md)\n".repeat(20);
+  let now = 0;
+  t.mock.method(performance, "now", () => (now += 1_000));
+  assert.deepEqual(extractLinks(body.slice(0, 13)), ["b.md"]);
+  assert.throws(() => extractLinks(body), /DOCUMENT_LINK_COMPLEXITY_LIMIT/);
+});
 test("link and highlighting parsers treat hostile text as data and cap work", () => {
   assert.deepEqual(
     extractLinks(
@@ -490,6 +509,137 @@ test("link and highlighting parsers treat hostile text as data and cap work", ()
       () => extractLinks(marker.repeat(50_000) + "x"),
       /DOCUMENT_LINK_COMPLEXITY_LIMIT/,
     );
+  // Each of these is quadratic. A lower budget shows the bound sooner.
+  const { parserSteps, milliseconds } = DOCUMENT_COMPLEXITY_LIMITS;
+  // A slow machine must not decide what these tests accept or refuse.
+  DOCUMENT_COMPLEXITY_LIMITS.milliseconds = Infinity;
+  DOCUMENT_COMPLEXITY_LIMITS.parserSteps = 2 ** 25;
+  try {
+    for (const body of [
+      // A line without its marker continues a quote or item: the parser goes
+      // back to the start of the paragraph, wherever those lines are.
+      "> a\n" + "b\n".repeat(20_000),
+      "- a\n" + "b\n".repeat(20_000),
+      "> a\nb\n".repeat(10_000),
+      "> a\n".repeat(10_000) + "b\n".repeat(10_000),
+      "> a\n" + "> 2. b\nb\n".repeat(10_000),
+      // Closing a quote or a nested list, and an underlined heading, copy all
+      // that precedes; a link or image copies what it contains.
+      "> a\n\n".repeat(20_000),
+      "- > a\n".repeat(20_000),
+      "- a\n  - b\n".repeat(20_000),
+      "b\n---\n".repeat(20_000),
+      "![".repeat(2_000) + "](b)".repeat(2_000),
+      "[".repeat(20_000) + "]".repeat(20_000),
+      "[a]: b\n".repeat(2_000) + "\n" + "[c]".repeat(40_000),
+      // An opening without its end is searched for up to the end of the text.
+      "a <!-- ".repeat(20_000),
+      "``\\".repeat(20_000),
+      "[a]: x\n\n" + "[a](b (".repeat(20_000),
+      "a" + "<?".repeat(1_000) + "a\n".repeat(20_000),
+      "[".repeat(2_000) + "\t".repeat(50_000) + "]".repeat(2_000),
+      // A code or HTML block hides the line that closed the quote.
+      ">\n<p\n\n".repeat(20_000),
+      ">a\n```\n```\n".repeat(20_000),
+      // So do the blank lines of a block that is never closed.
+      ...["```", "<?"].map(
+        (opening) =>
+          "- ".repeat(16) +
+          "a\n" +
+          " ".repeat(32) +
+          opening +
+          "\n".repeat(50_000),
+      ),
+      // Every label is read again, here and for the tree.
+      "![".repeat(500) + "a ".repeat(20_000) + "]()".repeat(500),
+      // Every line, even blank, goes through all the open lists.
+      Array.from(
+        { length: 20 },
+        (_, i) => " ".repeat(32 * i) + "- ".repeat(16) + "a\n",
+      ).join("") + "\n".repeat(200_000),
+      "- ".repeat(16) + "a\n" + "\n".repeat(200_000),
+    ])
+      assert.throws(
+        () => extractLinks(body),
+        /DOCUMENT_LINK_COMPLEXITY_LIMIT/,
+        body.slice(0, 20),
+      );
+  } finally {
+    DOCUMENT_COMPLEXITY_LIMITS.parserSteps = parserSteps;
+  }
+  for (const body of [
+    "> a\n" + "b\n".repeat(2_000),
+    "> a\nb\n\n".repeat(1_000),
+    "- a\n  - b\n".repeat(1_000),
+    "- a\n  b\n".repeat(5_000),
+    "> a\n".repeat(5_000),
+    "Titre\n---\n".repeat(1_000),
+    // Tables of numbers in a JSON file took more than twenty seconds.
+    "[1,2],".repeat(40_000) + "\n",
+    "a [r] & <b\n".repeat(20_000),
+    '[a]: b "' + "&&\\*".repeat(50_000) + '"\n',
+    // Long lists and transcripts keep their links.
+    "1. Fiche du témoin\n   - cote A\n".repeat(5_000) + "\n",
+    "- Fiche du témoin et sa description\n  - cote A\n".repeat(3_000) + "\n",
+    "- Question du témoin\nsuite de la réponse\n".repeat(5_000) + "\n",
+  ])
+    assert.deepEqual(extractLinks(body + "\n[x](x.md)"), ["x.md"]);
+  DOCUMENT_COMPLEXITY_LIMITS.milliseconds = milliseconds;
+  // An unclosed run of backticks, as in LaTeX quotes, hides no link.
+  assert.deepEqual(
+    extractLinks("Le ``corpus'' [défini ici](def.md), puis `ls`."),
+    ["def.md"],
+  );
+  assert.deepEqual(extractLinks("un ``seul` puis [x](a.md) et `y`"), []);
+  // Read without a tree, dense HTML gives the same text and links.
+  const page =
+    `<title>T &amp; t</title><p>soci&eacute;t&eacute;<p>mus<b>é</b>e` +
+    `<ul><li>un<li><a href="a.md">deux</a></ul><img src=b.png>` +
+    `<script>"<a href=c.md>"</script><style>d{}</style><textarea><i></textarea>` +
+    `<template>e<a href=f.md></template><noscript><a href=g.md></noscript>fin`;
+  assert.deepEqual(extractHtmlIndex(page), {
+    text: "T & t société musée un deux <i>fin",
+    links: ["a.md", "b.png"],
+  });
+  assert.deepEqual(extractHtmlIndex(page + denseHtml), {
+    text: "T & t société musée un deux <i>fin" + " x".repeat(4_000),
+    links: ["a.md", "b.png"],
+  });
+  assert.deepEqual(extractLinks(denseHtml + page, true), ["a.md", "b.png"]);
+  for (const [start, expected] of [
+    // SVG elements can close themselves.
+    ["<svg><style/><path d=M0 /></svg>", "fin"],
+    ["<svg><title/><script/></svg>", "fin"],
+    ["<math><style/></math>", "fin"],
+    // HTML ones cannot.
+    ["<style/>a</style>", "fin"],
+    // A stray end tag does not reveal hidden text.
+    ["<template></script>a<a href=b.md></template>", "fin"],
+  ])
+    for (const dense of ["", denseHtml])
+      assert.deepEqual(
+        extractHtmlIndex(start + "<p>fin <a href=c.md></a>" + dense),
+        { text: expected + (dense && " x".repeat(4_000)), links: ["c.md"] },
+        start,
+      );
+  // Ordinary markup stays within the bound, however dense or nested it is.
+  const colours = Array.from(
+    { length: 16 },
+    (_, i) => `<p><font color=#${i + 10}>message `,
+  ).join("");
+  for (const body of ["a<b>", "<div>", "<table><td>", "<p>x", colours])
+    assert.deepEqual(
+      extractLinks(
+        '<a href="x.md">x</a>' + body.repeat((250 * 1024) / body.length),
+        true,
+      ),
+      ["x.md"],
+    );
+  // Sorting accents is quadratic too, in every search and index.
+  const started = performance.now();
+  assert.equal(fold("É" + "\u0301\u0316".repeat(100_000) + "t\u0301É"), "ete");
+  assert.equal(fold("e" + "\u0301".repeat(5_000_000)), "e");
+  assert.ok(performance.now() - started < 2_000);
   assert.throws(
     () => extractLinks("a\n\n".repeat(DOCUMENT_COMPLEXITY_LIMITS.nodes / 2)),
     /DOCUMENT_LINK_COMPLEXITY_LIMIT/,

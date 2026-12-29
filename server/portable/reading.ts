@@ -535,6 +535,7 @@ export function portableReading(
           : textPreview(data, !member && file.bytes > limit);
       if (mode === "text") return { body: data.toString("utf8") };
       const entries = member ? [] : await corpus.rows(run.id);
+      const files = new Map(entries.map((entry) => [entry.path, entry]));
       const body = data.toString("utf8");
       const render = (resource?: Parameters<typeof renderCorpusHtml>[4]) =>
         renderCorpusHtml(
@@ -546,7 +547,7 @@ export function portableReading(
             corpus: {
               linkRoots: () => linkRoots,
               find(path: string) {
-                const entry = entries.find((entry) => entry.path === path);
+                const entry = files.get(path);
                 return entry ? portableFile(entry) : null;
               },
             },
