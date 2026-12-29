@@ -17,6 +17,7 @@ import { blobKey } from "../../server/corpus-blobs.ts";
 import { readCorpusPack } from "../../server/corpus-pack.ts";
 import { zipEntries } from "../helpers/library-bundle.mjs";
 import { renderCorpusHtml, boundedBody } from "../../server/corpus-reader.ts";
+import { denseHtml } from "../helpers/dense-html.mjs";
 
 const meta = (id, path, bytes, extra = {}) => ({
   libraryId: "libfile_" + id,
@@ -727,6 +728,148 @@ test("authenticated browsing: HTML isolation, links, ZIP member provenance, down
   assert.match(missingImage, /fichier absent/);
   objects.delete(blobKey(sha("binary")));
   assert.equal((await get(u("raw.bin", "download"))).status, 422);
+});
+test("HTML previews stay proportional to the size of the original", async () => {
+  const render = (html, files = {}) =>
+    renderCorpusHtml(html, "folder/page.html", "snapshot", {
+      corpus: {
+        find: (path) =>
+          path in files
+            ? {
+                path,
+                bytes: files[path].length,
+                sha256: encodeURIComponent(path),
+              }
+            : null,
+      },
+      blobs: {
+        get: async (key) => ({
+          body: new Response(
+            files[decodeURIComponent(key.split("/").at(-1))] || "",
+          ).body,
+        }),
+      },
+    });
+  // Each of these took from ten seconds to minutes.
+  const started = performance.now();
+  const removed = await render(
+    "<p>avant</p>" + "<embed>".repeat(60_000) + "<p>après</p>",
+  );
+  assert.match(removed, /<p>avant<\/p><p>après<\/p>/);
+  for (const css of [
+    "url(".repeat(40_000),
+    "url(" + " ".repeat(100_000),
+    'url("'.repeat(20_000) + "url('".repeat(20_000),
+  ])
+    assert.ok((await render(`<style>${css}</style>`)).includes(css));
+  assert.ok(performance.now() - started < 5_000);
+
+  await assert.rejects(
+    render(denseHtml),
+    /PREVIEW_TOO_LARGE_DOWNLOAD_ORIGINAL/,
+  );
+  // A few reopened elements must not repeat a long attribute without bound.
+  await assert.rejects(
+    render(`<p><b title="${"t".repeat(100_000)}">` + "<p>x".repeat(10_000)),
+    /PREVIEW_TOO_LARGE_DOWNLOAD_ORIGINAL/,
+  );
+  // Short attributes take memory too.
+  const attributes = Array.from({ length: 58 }, (_, i) => ` a${i}`).join("");
+  await assert.rejects(
+    render(`<br${attributes}>`.repeat(70_000)),
+    /PREVIEW_TOO_LARGE_DOWNLOAD_ORIGINAL/,
+  );
+  // So do texts and comments.
+  await assert.rejects(
+    render("<!>a".repeat(1_300_000)),
+    /PREVIEW_TOO_LARGE_DOWNLOAD_ORIGINAL/,
+  );
+  // Each path is looked up once, and a page cannot ask for an endless number.
+  const images = (count, name) =>
+    Array.from({ length: count }, (_, i) => `<img src="${name(i)}">`).join("");
+  let lookups = 0;
+  const counted = (html) =>
+    renderCorpusHtml(html, "folder/page.html", "snapshot", {
+      corpus: {
+        find: () => {
+          lookups++;
+          return null;
+        },
+      },
+    });
+  await counted(images(30_000, () => "same.png"));
+  assert.equal(lookups, 1);
+  await counted(images(60_000, (i) => `${i}.png`));
+  await assert.rejects(
+    counted(images(100_001, (i) => `${i}.png`)),
+    /PREVIEW_TOO_LARGE_DOWNLOAD_ORIGINAL/,
+  );
+  // A repeated resource is read once.
+  let reads = 0;
+  const repeated = await render(
+    images(3, () => "a.png"),
+    {
+      get "folder/a.png"() {
+        reads++;
+        return "i";
+      },
+    },
+  );
+  assert.equal(repeated.match(/data:image\/png;base64,aQ==/g).length, 3);
+  assert.equal(reads, 2); // its size, then its body
+  // A tree too deep to walk is refused, whether or not its elements load files.
+  for (const element of ["<div>", "<b style=a>"])
+    await assert.rejects(
+      render(element.repeat(60_000)),
+      /PREVIEW_TOO_LARGE_DOWNLOAD_ORIGINAL/,
+    );
+  assert.match(await render("<div>".repeat(4_900) + "fin"), /fin/);
+  assert.match(
+    await render("<p><b><i>" + "<p>x".repeat(1_000)),
+    /(<p><b><i>x<\/i><\/b><\/p>){999}/,
+  );
+});
+test("preview style sheets embed every kind of url()", async () => {
+  const requested = [];
+  const css = (text) =>
+    renderCorpusHtml(
+      `<style>${text}</style>`,
+      "folder/page.html",
+      "snapshot",
+      { corpus: {} },
+      async (path) => {
+        requested.push(path);
+        return { bytes: Buffer.from("i"), mime: "image/png" };
+      },
+    );
+  const embedded = 'url("data:image/png;base64,aQ==")';
+  assert.ok(
+    (
+      await css(
+        `a{b:url(a.png)}a{b:URL( "b c.png" )}a{b:url('d).png')}a{b:url( e.png\n)}`,
+      )
+    ).includes(`a{b:${embedded}}`.repeat(4)),
+  );
+  assert.deepEqual(requested, [
+    "folder/a.png",
+    "folder/b c.png",
+    "folder/d).png",
+    "folder/e.png",
+  ]);
+  for (const kept of ["url(#a)", "url(data:x)", "url(a b)", 'url("a" b)'])
+    assert.ok((await css(kept)).includes(`<style>${kept}</style>`));
+  // An unclosed reference stays as written and hides none of the next ones.
+  assert.ok(
+    (await css("a{b:url(x\n}c{d:url(e.png)}")).includes(
+      `a{b:url(x\n}c{d:${embedded}}`,
+    ),
+  );
+  assert.ok(
+    (await css('a{b:url(}c{d:url("b c.png")}')).includes(
+      `a{b:url(}c{d:${embedded}}`,
+    ),
+  );
+  assert.equal(requested.length, 6);
 });
 test("archive HTML resources are cached and bounded by resolved path", async () => {
   const requested = [];

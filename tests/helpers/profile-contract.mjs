@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { denseHtml } from "./dense-html.mjs";
 import { managedKeysContract } from "./reader-access.mjs";
 
 // Règles d'accès communes à tous les profils. Une protection ajoutée à un profil
@@ -25,6 +26,9 @@ const adminWrites = [
   ["POST", "/api/admin/home-documents", { ids: [] }],
   ["POST", "/api/admin/search-index", {}],
 ];
+
+// Fichiers que chaque test publie dans son profil avant d'appeler le contrat.
+export const contractFiles = [["dense.html", denseHtml]];
 
 /**
  * @param {(path: string, init?: RequestInit) => Promise<Response>} request
@@ -93,6 +97,32 @@ export async function profileContract(request, { admin, reader }) {
       },
     );
   await status(401, "POST", "/api/admin/session", { token: reader });
+
+  // Un aperçu trop grand est refusé, mais l'original reste téléchargeable.
+  for (const [path, original] of contractFiles) {
+    const file = (mode, headers) =>
+      request(`/api/corpus/file?${new URLSearchParams({ path, mode })}`, {
+        headers: {
+          "sec-fetch-dest": "iframe",
+          "sec-fetch-site": "same-origin",
+          ...headers,
+        },
+      });
+    for (const mode of ["html", "download"]) {
+      const anonymous = await file(mode);
+      assert.equal(anonymous.status, 401, mode);
+      await anonymous.arrayBuffer();
+    }
+    const refused = await file("html", readerSession);
+    // 413 pour le profil portable, 422 pour les profils historiques.
+    assert.ok([413, 422].includes(refused.status), `aperçu ${refused.status}`);
+    assert.deepEqual(await refused.json(), {
+      error: "PREVIEW_TOO_LARGE_DOWNLOAD_ORIGINAL",
+    });
+    const download = await file("download", readerSession);
+    assert.equal(download.status, 200);
+    assert.equal(await download.text(), original);
+  }
 
   await managedKeysContract(request, admin, reader);
 

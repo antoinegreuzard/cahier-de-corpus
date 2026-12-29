@@ -10,6 +10,7 @@ import {
   DOCX_PREVIEW_BYTES,
   TEXT_PREVIEW_BYTES,
 } from "../../shared/file-preview.ts";
+import { denseHtml } from "../helpers/dense-html.mjs";
 import { sampleWord } from "../helpers/format-fixtures.mjs";
 import { zipEntries } from "../helpers/library-bundle.mjs";
 
@@ -772,6 +773,7 @@ test("the portable reader publishes complex notes and indexes a previewed archiv
   const diagnostics = t.mock.method(console, "error", () => {});
   const records = new Map([
     ["dense.md", Buffer.from(">".repeat(20_000) + " marqueur")],
+    ["dense.html", Buffer.from(denseHtml + " marqueur")],
     [
       "lot.zip",
       zipFiles([
@@ -829,7 +831,7 @@ test("the portable reader publishes complex notes and indexes a previewed archiv
   ).json();
   assert.deepEqual(
     found.files.map(({ path }) => path),
-    ["dense.md"],
+    ["dense.html", "dense.md"],
   );
   assert.ok(
     diagnostics.mock.calls.some(
@@ -837,6 +839,25 @@ test("the portable reader publishes complex notes and indexes a previewed archiv
         message === "READING_INDEX_LINK_EXTRACTION_FAILED",
     ),
   );
+  assert.equal(
+    diagnostics.mock.calls.filter(
+      ({ arguments: [message] }) =>
+        message === "READING_INDEX_LINK_EXTRACTION_FAILED",
+    ).length,
+    1,
+  );
+  // The original stays available when the preview is refused.
+  const refused = await request("/api/corpus/file?path=dense.html&mode=html", {
+    headers: { "sec-fetch-dest": "iframe", "sec-fetch-site": "same-origin" },
+  });
+  assert.equal(refused.status, 413);
+  assert.deepEqual(await refused.json(), {
+    error: "PREVIEW_TOO_LARGE_DOWNLOAD_ORIGINAL",
+  });
+  const original = await request(
+    "/api/corpus/file?path=dense.html&mode=download",
+  );
+  assert.equal(await original.text(), denseHtml + " marqueur");
   const open = t.mock.method(blobs, "open");
   const preview = await request(
     "/api/corpus/file?path=lot.zip&member=atlas.html&mode=html",

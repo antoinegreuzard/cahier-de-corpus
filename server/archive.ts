@@ -15,6 +15,7 @@ import {
   FILE_IMPORT_ORIGIN,
   LEGACY_LIBRARY_IMPORT_ORIGIN,
 } from "../shared/branding.ts";
+import { fold } from "../shared/search.ts";
 import { localDate } from "./schedule.ts";
 
 export const CATEGORIES = [
@@ -338,23 +339,16 @@ export function createStore(db: Database, previousImportOrigin?: string) {
         ORDER BY coalesce(r.source_date,r.imported_at) DESC, r.id DESC`,
         )
         .all();
-      const normalize = (s: string) =>
-        s
-          .normalize("NFD")
-          .replace(/[\u0300-\u036f]/g, "")
-          .toLowerCase();
-      const search = normalize(q).split(/\s+/).filter(Boolean);
+      const search = fold(q).split(/\s+/).filter(Boolean);
       const found = [];
       for (const { legacy_bytes: _legacyBytes, ...r } of rows) {
         if (category && r.category !== category) continue;
         const data = payload({ id: r.revision_id });
         const body = isText(r.filename) ? data.toString("utf8") : "";
-        if (
-          !search.every((term) =>
-            normalize(`${r.title} ${body} ${r.filename}`).includes(term),
-          )
-        )
-          continue;
+        if (search.length) {
+          const searched = fold(`${r.title} ${body} ${r.filename}`);
+          if (!search.every((term) => searched.includes(term))) continue;
+        }
         found.push({
           ...r,
           origin: displayOrigin(r.origin),
