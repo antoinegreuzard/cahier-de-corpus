@@ -5,7 +5,7 @@ import { extractHtmlIndex, extractLinks } from "../document-links.ts";
 import type { SqlDatabase, SqlExecutor } from "../portable-db/database.ts";
 import { decodeText, isDamaged } from "../text-encoding.ts";
 import { backgroundRepair } from "./repair.ts";
-import { exactLike, insertRows } from "./schema.ts";
+import { insertRows } from "./schema.ts";
 
 export const PORTABLE_INDEX_LIMIT = 256 * 1024;
 export const PORTABLE_INDEX_EXTENSIONS = [
@@ -119,8 +119,9 @@ export async function storeIndex(
 }
 
 /**
- * Earlier versions read every text as UTF-8. The replacement characters they
- * left reveal the contents to index again, once, from the retained originals.
+ * Earlier versions read every text as UTF-8. The characters they left, U+FFFD
+ * or U+0000, reveal the contents to index again, once, from the retained
+ * originals.
  */
 export function portableIndexRepair(
   db: SqlDatabase,
@@ -130,6 +131,14 @@ export function portableIndexRepair(
   ) => Promise<ReadableStream<Uint8Array> | null>,
 ) {
   const tables = ["cahier_search_bodies", "cahier_search"];
+  // PostgreSQL never stored U+0000. SQLite patterns stop at that character.
+  const marks = db.dialect === "postgres" ? ["\ufffd"] : ["\ufffd", "\0"];
+  const contains = {
+    postgres: "POSITION(? IN body)>0",
+    mariadb: "INSTR(body COLLATE utf8mb4_bin,?)>0",
+    sqlite: "INSTR(body,?)>0",
+  }[db.dialect];
+  const misread = `(${marks.map(() => contains).join(" OR ")})`;
 
   async function needed() {
     for (const table of tables)
@@ -145,9 +154,9 @@ export function portableIndexRepair(
     const found = new Set<string>();
     for (const table of tables)
       for (const { content_hash } of await db.query<{ content_hash: string }>(
-        `SELECT content_hash FROM ${table} WHERE content_hash>? AND ${exactLike(db, "body")}
+        `SELECT content_hash FROM ${table} WHERE content_hash>? AND ${misread}
          ORDER BY content_hash LIMIT ${repairBatch}`,
-        [after, "%\ufffd%"],
+        [after, ...marks],
       ))
         found.add(content_hash);
     const items = [...found]

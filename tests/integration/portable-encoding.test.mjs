@@ -312,6 +312,82 @@ for (const [driver, url] of engines) {
       assert.equal(repaired.title, "Relevé");
     },
   );
+
+  test(
+    `portable ${driver} repairs earlier texts that kept U+0000`,
+    { skip },
+    async (t) => {
+      const documents = {
+        "nul.txt": Buffer.from("Avant\0Après"),
+        "sans-marque.txt": Buffer.from("Boreal", "utf16le"),
+        "simple.txt": Buffer.from("Texte ordinaire"),
+      };
+      const { db, blobs, start } = await setup(t, driver, url, documents);
+      const first = await start();
+      const id = await first.corpus.queue(now);
+      await settle(first.corpus);
+      await first.corpus.publish(now, id);
+      const notes = createPortableNotes(db, blobs);
+      await notes.initialize();
+      await notes.import(
+        [
+          { sourceKey: "nul.txt", title: "Note", content: "Avant\0Après" },
+          { sourceKey: "simple.txt", title: "Autre", content: "Ordinaire" },
+        ],
+        now,
+      );
+      await notes.publish(now);
+      const [note] = await notes.list({ q: "avantapres" });
+
+      // The rows an earlier version left. PostgreSQL refused such contents,
+      // but stored the notes, whose search text is binary.
+      const kept = driver !== "postgres";
+      if (kept)
+        for (const { path, content_hash } of await first.corpus.rows(id)) {
+          await db.execute(
+            "UPDATE cahier_search_bodies SET body=? WHERE content_hash=?",
+            [documents[path].toString("utf8"), content_hash],
+          );
+          if (path !== "simple.txt")
+            await db.execute(
+              "DELETE FROM cahier_search_terms WHERE content_hash=?",
+              [content_hash],
+            );
+        }
+      await db.execute("DELETE FROM cahier_search_partial");
+      await db.execute(
+        "UPDATE cahier_note_search SET content=? WHERE revision_id=?",
+        [Buffer.from("note avant\0apres nul.txt"), note.revision_id],
+      );
+      await db.execute(
+        "UPDATE cahier_config SET value='' WHERE name IN ('searchText','noteText')",
+      );
+      assert.deepEqual(await notes.list({ q: "avantapres" }), []);
+
+      const { corpus, reading, search } = await start();
+      const opened = t.mock.method(blobs, "open");
+      while (await corpus.tick(now));
+      assert.equal(await corpus.pendingAt(now), null);
+      assert.equal(opened.mock.callCount(), kept ? 2 : 0);
+      if (kept) {
+        assert.deepEqual(await search("avantapres"), ["nul.txt"]);
+        assert.deepEqual(await search("boreal"), ["sans-marque.txt"]);
+        assert.equal((await reading.indexStatus()).partial, 2);
+      }
+      assert.deepEqual(await search("ordinaire"), ["simple.txt"]);
+
+      const restarted = createPortableNotes(db, blobs);
+      await restarted.initialize();
+      await restarted.repair.initialize();
+      while (await restarted.repair.step(now));
+      assert.equal(await restarted.repair.pendingAt(now), null);
+      const found = await restarted.list({ q: "avantapres" });
+      assert.deepEqual(
+        found.map(({ id }) => id),
+        [note.id],
+      );
+    },
+  );
 }
 
 test("the portable runtime repairs earlier notes in the background", async (t) => {

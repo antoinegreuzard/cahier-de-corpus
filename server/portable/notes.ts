@@ -154,13 +154,16 @@ export function createPortableNotes(
   }
 
   // Earlier versions read UTF-16 notes as UTF-8. The two bytes of the mark
-  // became replacement characters.
+  // became replacement characters. They also kept U+0000.
   const misread = async (after: string) =>
     (
       await db.query<Pick<NoteVersion, "id" | "filename" | "storage_key">>(
-        `SELECT id,filename,storage_key FROM cahier_note_versions
-         WHERE id>? AND ${exactLike(db, "excerpt")} ORDER BY id LIMIT 8`,
-        [Number(after), "\ufffd\ufffd%"],
+        `SELECT v.id,v.filename,v.storage_key FROM cahier_note_versions v
+         WHERE v.id>? AND (${exactLike(db, "v.excerpt")} OR EXISTS
+           (SELECT 1 FROM cahier_note_search chunk
+            WHERE chunk.revision_id=v.id AND ${contains}>0))
+         ORDER BY v.id LIMIT 8`,
+        [Number(after), "\ufffd\ufffd%", Buffer.from([0])],
       )
     ).map((row) => ({ ...row, key: String(row.id) }));
   const repair = backgroundRepair(db, {
@@ -209,7 +212,7 @@ export function createPortableNotes(
     body: string,
     filename: string,
   ) {
-    const text = Buffer.from(fold(`${title} ${body} ${filename}`));
+    const text = Buffer.from(fold(withoutNul(`${title} ${body} ${filename}`)));
     const parts = Array.from(
       { length: Math.ceil(text.length / searchChunkBytes) },
       (_, part) => {
