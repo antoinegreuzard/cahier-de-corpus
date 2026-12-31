@@ -12,11 +12,7 @@ import {
 } from "../corpus.ts";
 import { localDate, localParts, nextPublication } from "../schedule.ts";
 import type { CorpusEntry } from "../../shared/corpus.ts";
-import type {
-  SqlDatabase,
-  SqlExecutor,
-  SqlValue,
-} from "../portable-db/database.ts";
+import type { SqlDatabase, SqlExecutor } from "../portable-db/database.ts";
 import type { PortableBlobStore } from "./blobs.ts";
 import { advanceInventory, discardInventory } from "./inventory.ts";
 import { portablePublications } from "./publications.ts";
@@ -36,7 +32,7 @@ import {
   storeTerms,
 } from "./search-index.ts";
 import {
-  insertRows,
+  insertManyRows,
   lockedSetting,
   lockSettings,
   setSetting,
@@ -49,6 +45,7 @@ import {
 export const collectorPartBytes = 2 * 1024 * 1024;
 const claimMs = 10 * 60 * 1000;
 const reuseBatch = 64;
+const knownBatch = 5000;
 const collectorIdleMs = 24 * 60 * 60 * 1000;
 const nowIso = (date: Date) => date.toISOString();
 const newId = () => randomUUID().replaceAll("-", "");
@@ -132,6 +129,7 @@ type Part = {
   part_no: number;
   content_hash: string;
 };
+type KnownEntry = Omit<PortableEntry, "path" | "metadata">;
 type Original = {
   content_hash: string;
   storage_key: string;
@@ -167,6 +165,21 @@ export function portableCorpus(
       "SELECT * FROM cahier_entries WHERE run_id=? ORDER BY file_id",
       [id],
     );
+  }
+  // libSQL limits the size of an answer. Without the paths and metadata, whose
+  // length varies, a page always fits.
+  async function knownEntries(id: string, tx: SqlExecutor) {
+    const entries: KnownEntry[] = [];
+    let page: KnownEntry[];
+    do {
+      page = await tx.query<KnownEntry>(
+        `SELECT file_id,fingerprint,version_no,content_hash,storage_key,byte_count
+         FROM cahier_entries WHERE run_id=? AND file_id>? ORDER BY file_id LIMIT ${knownBatch}`,
+        [id, entries.at(-1)?.file_id || ""],
+      );
+      for (const entry of page) entries.push(entry);
+    } while (page.length === knownBatch);
+    return entries;
   }
   async function find(id: string, path: string) {
     const [entry] = await db.query<PortableEntry>(
@@ -263,7 +276,7 @@ export function portableCorpus(
     await storeInventoryEntries(
       id,
       entries,
-      base ? await rows(base.id, tx) : [],
+      base ? await knownEntries(base.id, tx) : [],
       tx,
     );
     await tx.execute(
@@ -348,16 +361,20 @@ export function portableCorpus(
       return !complete;
     });
   }
-  const insertEntries = (tx: SqlExecutor, entries: SqlValue[][]) =>
-    insertRows(
+  const insertEntries = (
+    tx: SqlExecutor,
+    entries: (string | number | null)[][],
+  ) =>
+    insertManyRows(
       tx,
+      db.dialect,
       "INSERT INTO cahier_entries(run_id,file_id,path_hash,path,metadata,fingerprint,version_no,content_hash,storage_key,byte_count)",
       entries,
     );
   async function storeInventoryEntries(
     id: string,
     entries: ManifestSource[],
-    previousRows: PortableEntry[],
+    previousRows: KnownEntry[],
     tx: SqlExecutor,
   ) {
     const previous = new Map(previousRows.map((file) => [file.file_id, file]));
@@ -1093,16 +1110,19 @@ export function portableCorpus(
     const offsets = new Map(
       counts.map(({ file_id, count }) => [file_id, Number(count)]),
     );
+    const ids = new Map(manifest.entries.map(({ id }) => [fileId(id), id]));
+    const missing = await db.query<{ file_id: string }>(
+      "SELECT file_id FROM cahier_entries WHERE run_id=? AND content_hash IS NULL ORDER BY file_id",
+      [runId],
+    );
     return {
       runId,
       ready: false,
-      missing: (await rows(runId))
-        .filter((row) => !row.content_hash)
-        .map((row) => ({
-          id: asRecord(row).id,
-          fileId: row.file_id,
-          nextPart: offsets.get(row.file_id) || 0,
-        })),
+      missing: missing.map(({ file_id }) => ({
+        id: ids.get(file_id)!,
+        fileId: file_id,
+        nextPart: offsets.get(file_id) || 0,
+      })),
     };
   }
   /**
