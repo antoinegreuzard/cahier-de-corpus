@@ -8,6 +8,16 @@ export function dailyCorpusTimes(now: Date) {
   return [reception.toISOString(), publication];
 }
 
+/**
+ * Later work is left to the workflows of the following days. Otherwise each of
+ * them would wait for the same deadline and do the same work.
+ */
+export function corpusWake(pendingAt: string | null, now = new Date()) {
+  return pendingAt && Date.parse(pendingAt) - now.getTime() < 24 * 3_600_000
+    ? pendingAt
+    : null;
+}
+
 export async function startDailyCorpus(
   request: Request,
   secret: string | undefined,

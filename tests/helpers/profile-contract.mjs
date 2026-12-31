@@ -28,7 +28,11 @@ const adminWrites = [
 ];
 
 // Fichiers que chaque test publie dans son profil avant d'appeler le contrat.
-export const contractFiles = [["dense.html", denseHtml]];
+const utf16 = (text) => Buffer.from(`\ufeff${text}`, "utf16le");
+export const contractFiles = [
+  ["dense.html", denseHtml],
+  ["utf16.txt", utf16("Comparaison singulière\fpage suivante")],
+];
 
 /**
  * @param {(path: string, init?: RequestInit) => Promise<Response>} request
@@ -99,7 +103,7 @@ export async function profileContract(request, { admin, reader }) {
   await status(401, "POST", "/api/admin/session", { token: reader });
 
   // Un aperçu trop grand est refusé, mais l'original reste téléchargeable.
-  for (const [path, original] of contractFiles) {
+  for (const [path, original] of contractFiles.slice(0, 1)) {
     const file = (mode, headers) =>
       request(`/api/corpus/file?${new URLSearchParams({ path, mode })}`, {
         headers: {
@@ -123,6 +127,51 @@ export async function profileContract(request, { admin, reader }) {
     assert.equal(download.status, 200);
     assert.equal(await download.text(), original);
   }
+
+  // Un texte UTF-16 se lit comme un texte UTF-8, dans le corpus et dans les notes.
+  const text = async (mode) => {
+    const response = await request(
+      `/api/corpus/file?${new URLSearchParams({ path: "utf16.txt", mode })}`,
+      { headers: readerSession },
+    );
+    assert.equal(response.status, 200, mode);
+    return response.json();
+  };
+  assert.deepEqual(await text("preview"), {
+    kind: "text",
+    body: "Comparaison singulière\npage suivante",
+    truncated: false,
+    encoding: "UTF-16LE",
+  });
+  assert.equal(
+    (await text("text")).body,
+    "Comparaison singulière\fpage suivante",
+  );
+  await status(
+    200,
+    "POST",
+    "/api/admin/import",
+    {
+      documents: [
+        {
+          sourceKey: "releve.md",
+          dataBase64: utf16("# Relevé\nÉtalon boréal").toString("base64"),
+        },
+      ],
+    },
+    adminSession,
+  );
+  await status(200, "POST", "/api/admin/publish", {}, adminSession);
+  const found = await send(
+    "GET",
+    "/api/documents?q=boreal",
+    undefined,
+    readerSession,
+  );
+  assert.deepEqual(
+    (await found.json()).map(({ title, excerpt }) => ({ title, excerpt })),
+    [{ title: "Relevé", excerpt: "Étalon boréal" }],
+  );
 
   // Un accès n'exporte qu'une archive à la fois. La note est assez grande pour que
   // le premier export soit encore en cours quand les autres demandes arrivent.

@@ -96,6 +96,8 @@ export function relationCoverageMessages(
     "text-limit": `Seuls les ${coverage.index.limits.fileBytes / 1024} premiers Kio de ce document ont été analysés. Des liens peuvent manquer dans la suite.`,
     "link-limit":
       "Le plafond de 256 références distinctes est atteint pour ce document. D’autres références peuvent manquer.",
+    "text-encoding":
+      "L’encodage de ce fichier n’est pas reconnu (UTF-8 ou UTF-16 attendus) ou son texte est altéré. Des mots et des liens peuvent manquer.",
     "legacy-partial":
       "Cette ancienne analyse est partielle ; sa cause exacte n’a pas été conservée.",
     "not-analyzed":

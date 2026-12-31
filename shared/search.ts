@@ -95,6 +95,7 @@ export type Relations = {
     outgoing: (
       | "text-limit"
       | "link-limit"
+      | "text-encoding"
       | "legacy-partial"
       | "not-analyzed"
       | "unsupported-format"

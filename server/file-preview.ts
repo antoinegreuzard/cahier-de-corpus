@@ -7,39 +7,31 @@ import {
   type FilePreview,
 } from "../shared/file-preview.ts";
 import { inspectCorpusZip } from "./corpus-zip.ts";
+import { decodeText } from "./text-encoding.ts";
 
 export function textPreview(bytes: Buffer, truncated: boolean): FilePreview {
-  const encoding =
-    bytes[0] === 0xff && bytes[1] === 0xfe
-      ? "utf-16le"
-      : bytes[0] === 0xfe && bytes[1] === 0xff
-        ? "utf-16be"
-        : "utf-8";
-  try {
-    // A bounded prefix can end inside a multibyte character. Keep only complete
-    // characters; never silently replace an invalid encoding in the original.
-    const body = new TextDecoder(encoding, {
-      fatal: true,
-      ignoreBOM: false,
-    }).decode(bytes, {
-      stream: truncated,
-    });
-    // Intentional detection of non-text control bytes in a decoded file.
-    // eslint-disable-next-line no-control-regex
-    if (/[\u0000-\u0008\u000b\u000c\u000e-\u001f]/.test(body))
-      return {
-        kind: "unavailable",
-        reason:
-          "Ce fichier contient des données binaires. Téléchargez l’original pour l’ouvrir avec son logiciel.",
-      };
-    return { kind: "text", body, truncated, encoding: encoding.toUpperCase() };
-  } catch {
+  const { text, encoding, valid, hadNul } = decodeText(bytes, truncated);
+  if (!valid)
     return {
       kind: "unavailable",
       reason:
         "L’encodage de ce texte n’est pas reconnu (UTF-8 ou UTF-16 attendus). Téléchargez l’original pour le lire sans altération.",
     };
-  }
+  // Intentional detection of non-text control bytes in a decoded file.
+  // eslint-disable-next-line no-control-regex
+  if (hadNul || /[\u0001-\u0008\u000b\u000e-\u001f]/.test(text))
+    return {
+      kind: "unavailable",
+      reason:
+        "Ce fichier contient des données binaires. Téléchargez l’original pour l’ouvrir avec son logiciel.",
+    };
+  return {
+    kind: "text",
+    // A form feed separates the pages of a converted document.
+    body: text.replaceAll("\f", "\n"),
+    truncated,
+    encoding: encoding.toUpperCase(),
+  };
 }
 
 type Xml = { name: string; val: string; children: Xml[]; text: string };

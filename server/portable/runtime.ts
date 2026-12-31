@@ -181,6 +181,7 @@ export async function createPortableRuntime(
     await initializePortableSchema(db);
     await corpus.initialize();
     await notes.initialize();
+    await notes.repair.initialize();
   });
   const linkRoots = corpusLinkRoots(rootConfig);
   const reading = portableReading(db, corpus, linkRoots);
@@ -783,7 +784,12 @@ export async function createPortableRuntime(
     async pendingAt() {
       const active = await activeRun();
       const now = clock();
-      const maintenance = await corpus.storage.pendingAt(now);
+      const [maintenance = null] = [
+        await corpus.pendingAt(now),
+        await notes.repair.pendingAt(now),
+      ]
+        .filter((value) => value !== null)
+        .sort();
       const intake =
         active?.stage === "ready"
           ? active.release_at
@@ -801,7 +807,7 @@ export async function createPortableRuntime(
         await notes.publish(now, "daily");
         lastNoteCheck = releaseDate;
       }
-      return corpus.tick(now);
+      return (await corpus.tick(now)) || notes.repair.step(now);
     },
   };
 }

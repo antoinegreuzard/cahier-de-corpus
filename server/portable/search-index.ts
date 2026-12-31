@@ -1,0 +1,226 @@
+import { fold } from "../../shared/search.ts";
+import { boundedBody } from "../corpus-reader.ts";
+import { sha } from "../corpus.ts";
+import { extractHtmlIndex, extractLinks } from "../document-links.ts";
+import type { SqlDatabase, SqlExecutor } from "../portable-db/database.ts";
+import { decodeText, isDamaged } from "../text-encoding.ts";
+import { backgroundRepair } from "./repair.ts";
+import { exactLike, insertRows } from "./schema.ts";
+
+export const PORTABLE_INDEX_LIMIT = 256 * 1024;
+export const PORTABLE_INDEX_EXTENSIONS = [
+  ".md",
+  ".markdown",
+  ".txt",
+  ".csv",
+  ".json",
+  ".jsonl",
+  ".html",
+  ".htm",
+];
+
+const repairBatch = 32;
+
+export const terms = (text: string) => [
+  ...new Set(fold(text).match(/[\p{L}\p{N}]+/gu) || []),
+];
+
+export function indexablePath(path: string) {
+  const lower = path.toLowerCase();
+  return PORTABLE_INDEX_EXTENSIONS.some((extension) =>
+    lower.endsWith(extension),
+  );
+}
+
+export function portableIndexKind(path: string) {
+  return /\.html?$/i.test(path) ? 1 : 0;
+}
+
+// A document too complex to parse keeps its original and its searchable text.
+function markdownLinks(text: string) {
+  try {
+    return extractLinks(text);
+  } catch {
+    console.error("READING_INDEX_LINK_EXTRACTION_FAILED");
+    return [];
+  }
+}
+
+export function readIndex(bytes: Uint8Array, kind: number, truncated: boolean) {
+  const decoded = decodeText(bytes, truncated);
+  const { text, links } =
+    kind === 1
+      ? extractHtmlIndex(decoded.text)
+      : { text: decoded.text, links: markdownLinks(decoded.text) };
+  return { text, links, damaged: isDamaged(decoded) };
+}
+
+/** An entry whose links could not be extracted before is completed later. */
+export async function isIndexed(
+  tx: SqlExecutor,
+  digest: string,
+  kind: number,
+  { links }: ReturnType<typeof readIndex>,
+) {
+  for (const table of [
+    "cahier_search_bodies",
+    ...(links.length ? ["cahier_links"] : []),
+  ])
+    if (
+      !(
+        await tx.query(
+          `SELECT 1 FROM ${table} WHERE content_hash=? AND kind=? LIMIT 1`,
+          [digest, kind],
+        )
+      ).length
+    )
+      return false;
+  return true;
+}
+
+async function markDamaged(tx: SqlExecutor, digest: string, kind: number) {
+  await tx.execute(
+    "INSERT INTO cahier_search_partial(content_hash,kind) VALUES (?,?)",
+    [digest, kind],
+  );
+}
+
+export async function storeIndex(
+  tx: SqlExecutor,
+  digest: string,
+  kind: number,
+  { text, links, damaged }: ReturnType<typeof readIndex>,
+) {
+  for (const table of [
+    "cahier_search_bodies",
+    "cahier_search_terms",
+    "cahier_search_partial",
+    "cahier_links",
+  ])
+    await tx.execute(`DELETE FROM ${table} WHERE content_hash=? AND kind=?`, [
+      digest,
+      kind,
+    ]);
+  await tx.execute(
+    "INSERT INTO cahier_search_bodies(content_hash,kind,body) VALUES (?,?,?)",
+    [digest, kind, text],
+  );
+  await insertRows(
+    tx,
+    "INSERT INTO cahier_search_terms(term_hash,content_hash,kind)",
+    terms(text).map((token) => [sha(token), digest, kind]),
+  );
+  await insertRows(
+    tx,
+    "INSERT INTO cahier_links(content_hash,kind,link_hash,href)",
+    links.map((href) => [digest, kind, sha(href), href]),
+  );
+  if (damaged) await markDamaged(tx, digest, kind);
+}
+
+/**
+ * Earlier versions read every text as UTF-8. The replacement characters they
+ * left reveal the contents to index again, once, from the retained originals.
+ */
+export function portableIndexRepair(
+  db: SqlDatabase,
+  open: (
+    key: string,
+    range: { offset: number; length: number },
+  ) => Promise<ReadableStream<Uint8Array> | null>,
+) {
+  const tables = ["cahier_search_bodies", "cahier_search"];
+
+  async function needed() {
+    for (const table of tables)
+      if ((await db.query(`SELECT content_hash FROM ${table} LIMIT 1`)).length)
+        return true;
+    return false;
+  }
+
+  type Copy = { path: string; storage_key: string; byte_count: number };
+  // No index leads from a content to its copies. A batch shares one search
+  // through the entries of every published version.
+  async function next(after: string) {
+    const found = new Set<string>();
+    for (const table of tables)
+      for (const { content_hash } of await db.query<{ content_hash: string }>(
+        `SELECT content_hash FROM ${table} WHERE content_hash>? AND ${exactLike(db, "body")}
+         ORDER BY content_hash LIMIT ${repairBatch}`,
+        [after, "%\ufffd%"],
+      ))
+        found.add(content_hash);
+    const items = [...found]
+      .sort()
+      .slice(0, repairBatch)
+      .map((key) => ({ key, copies: [] as Copy[] }));
+    if (!items.length) return items;
+    const byContent = new Map(items.map((item) => [item.key, item.copies]));
+    for (const { content_hash, ...copy } of await copiesOf([
+      ...byContent.keys(),
+    ]))
+      byContent.get(content_hash)!.push(copy);
+    return items;
+  }
+
+  async function copiesOf(digests: string[]) {
+    const copies = await db.query<Copy & { content_hash: string }>(
+      `SELECT DISTINCT e.content_hash,e.path,e.storage_key,e.byte_count
+       FROM cahier_entries e JOIN cahier_corpus_objects o ON o.storage_key=e.storage_key
+       WHERE e.content_hash IN (${digests.map(() => "?").join(",")}) AND o.state='ready'`,
+      digests,
+    );
+    return copies.filter(({ path }) => indexablePath(path));
+  }
+
+  async function read({ key, copies }: { key: string; copies: Copy[] }) {
+    const indexes = new Map<number, ReturnType<typeof readIndex>>();
+    // Its originals are all gone, as the search of the batch showed.
+    if (!copies.length) return indexes;
+    const tried = new Set<string>();
+    // A copy may have been deleted since the batch was chosen, and another one
+    // received.
+    for (const search of [() => copies, () => copiesOf([key])]) {
+      const current = await search();
+      for (const { storage_key, byte_count } of current) {
+        if (tried.has(storage_key)) continue;
+        tried.add(storage_key);
+        const size = Number(byte_count);
+        const length = Math.min(size, PORTABLE_INDEX_LIMIT);
+        const body = await open(storage_key, { offset: 0, length });
+        if (!body) continue;
+        const bytes = await boundedBody(body, length);
+        for (const kind of new Set(
+          current.map(({ path }) => portableIndexKind(path)),
+        ))
+          indexes.set(kind, readIndex(bytes, kind, size > length));
+        return indexes;
+      }
+    }
+    return indexes;
+  }
+
+  async function apply(
+    tx: SqlExecutor,
+    { key: digest }: { key: string },
+    indexes: Awaited<ReturnType<typeof read>> | null,
+  ) {
+    for (const [kind, index] of indexes || [])
+      await storeIndex(tx, digest, kind, index);
+    if (indexes?.size) return;
+    // Without the original, the misread text stays, marked incomplete.
+    await tx.execute("DELETE FROM cahier_search_partial WHERE content_hash=?", [
+      digest,
+    ]);
+    for (const kind of [0, 1]) await markDamaged(tx, digest, kind);
+  }
+
+  return backgroundRepair(db, {
+    name: "searchText",
+    done: "utf-16",
+    needed,
+    next,
+    prepare: read,
+    apply,
+  });
+}

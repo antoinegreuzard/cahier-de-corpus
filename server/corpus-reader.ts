@@ -18,6 +18,7 @@ import {
 import { docxPreview, textPreview } from "./file-preview.ts";
 import type { SendBody } from "./guarded-stream.ts";
 import { boundedHtml } from "./html-limits.ts";
+import { decodeText } from "./text-encoding.ts";
 
 const CORPUS_STREAM_IDLE_MS = 15_000;
 const CORPUS_STREAM_MAX_MS = 120_000;
@@ -327,7 +328,7 @@ export async function renderCorpusHtml(
             {
               nodeName: "#text",
               value: await cssResources(
-                data?.bytes.toString("utf8") || "",
+                data ? decodeText(data.bytes).text : "",
                 resolveCorpusLink(path, href, roots)?.path || path,
               ),
               parentNode: child,
@@ -347,7 +348,7 @@ export async function renderCorpusHtml(
           child.childNodes = [
             {
               nodeName: "#text",
-              value: data?.bytes.toString("utf8") || "",
+              value: data ? decodeText(data.bytes).text : "",
               parentNode: child,
             },
           ];
@@ -614,11 +615,11 @@ export function mountCorpus(
           const content = await contents.read(member);
           requireCorpus(content, "ARCHIVE_MEMBER_NOT_FOUND");
           if (mode === "text")
-            return res.json({ body: content.toString("utf8") });
+            return res.json({ body: decodeText(content).text });
           if (mode === "html") {
             requireCorpus(memberMime === "text/html", "NOT_HTML");
             const html = await renderCorpusHtml(
-              content.toString("utf8"),
+              decodeText(content).text,
               member,
               snapshot!,
               access,
@@ -679,14 +680,13 @@ export function mountCorpus(
         requireCorpus(object, "ORIGINAL_UNAVAILABLE");
         if (mode === "text") {
           return res.json({
-            body: (await boundedBody(object.body, 24 * 1024 * 1024)).toString(
-              "utf8",
-            ),
+            body: decodeText(await boundedBody(object.body, 24 * 1024 * 1024))
+              .text,
           });
         }
         if (mode === "html") {
           const html = await renderCorpusHtml(
-            (await boundedBody(object.body, 24 * 1024 * 1024)).toString("utf8"),
+            decodeText(await boundedBody(object.body, 24 * 1024 * 1024)).text,
             path,
             snapshot!,
             access,

@@ -68,6 +68,8 @@ test("text decoding keeps accents and complete characters; binary and unsupporte
     encoding: "UTF-8",
   });
   assert.equal(textPreview(cut, false).kind, "unavailable");
+  // pdftotext separates pages with a form feed.
+  assert.equal(textPreview(Buffer.from("un\fdeux"), false).body, "un\ndeux");
 });
 test("DOCX extracts semantic content and emphases without external links, instructions, markup or deleted revisions", async () => {
   const result = await docxPreview(sampleWord);

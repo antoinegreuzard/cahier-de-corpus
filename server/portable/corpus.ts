@@ -11,17 +11,33 @@ import {
   sha,
 } from "../corpus.ts";
 import { localDate, localParts, nextPublication } from "../schedule.ts";
-import { extractHtmlIndex, extractLinks } from "../document-links.ts";
-import { fold } from "../../shared/search.ts";
 import type { CorpusEntry } from "../../shared/corpus.ts";
-import type { SqlDatabase, SqlExecutor } from "../portable-db/database.ts";
+import type {
+  SqlDatabase,
+  SqlExecutor,
+  SqlValue,
+} from "../portable-db/database.ts";
 import type { PortableBlobStore } from "./blobs.ts";
 import { advanceInventory, discardInventory } from "./inventory.ts";
 import { portablePublications } from "./publications.ts";
-import { CorpusStorageRetry, portableRetention } from "./retention.ts";
+import {
+  CorpusStorageRetry,
+  portableRetention,
+  type FailedRun,
+} from "./retention.ts";
+import {
+  indexablePath,
+  isIndexed,
+  PORTABLE_INDEX_LIMIT,
+  portableIndexKind,
+  portableIndexRepair,
+  readIndex,
+  storeIndex,
+} from "./search-index.ts";
 import {
   insertRows,
   lockedSetting,
+  lockSettings,
   setSetting,
   setting,
   type ManifestSource,
@@ -30,18 +46,8 @@ import {
 } from "./schema.ts";
 
 export const collectorPartBytes = 2 * 1024 * 1024;
-export const PORTABLE_INDEX_LIMIT = 256 * 1024;
-export const PORTABLE_INDEX_EXTENSIONS = [
-  ".md",
-  ".markdown",
-  ".txt",
-  ".csv",
-  ".json",
-  ".jsonl",
-  ".html",
-  ".htm",
-];
 const claimMs = 10 * 60 * 1000;
+const reuseBatch = 64;
 const collectorIdleMs = 24 * 60 * 60 * 1000;
 const nowIso = (date: Date) => date.toISOString();
 const newId = () => randomUUID().replaceAll("-", "");
@@ -54,21 +60,17 @@ type Retry = {
   capacity?: { file: string; bytes: number };
 };
 
-// A document too complex to parse keeps its original and its searchable text.
-function markdownLinks(text: string) {
-  try {
-    return extractLinks(text);
-  } catch {
-    console.error("READING_INDEX_LINK_EXTRACTION_FAILED");
-    return [];
-  }
-}
-
 async function retryFor(db: SqlExecutor, id: string) {
   const pending = JSON.parse(
     (await setting(db, "retry")) || "null",
   ) as Retry | null;
   return pending?.id === id ? pending : { id, attempts: 0 };
+}
+// Only consecutive failures exhaust the retries of a run.
+async function progressed(tx: SqlExecutor, id: string) {
+  const pending = await retryFor(tx, id);
+  if (pending.attempts)
+    await setSetting(tx, "retry", JSON.stringify({ ...pending, attempts: 0 }));
 }
 export type PortableSource =
   CorpusSource | { kind: "directory"; identity: string };
@@ -86,21 +88,6 @@ export function portableFile(row: PortableEntry): CorpusEntry {
     sha256: row.content_hash!,
     version: Number(row.version_no),
   };
-}
-
-export const terms = (text: string) => [
-  ...new Set(fold(text).match(/[\p{L}\p{N}]+/gu) || []),
-];
-
-export function indexablePath(path: string) {
-  const lower = path.toLowerCase();
-  return PORTABLE_INDEX_EXTENSIONS.some((extension) =>
-    lower.endsWith(extension),
-  );
-}
-
-export function portableIndexKind(path: string) {
-  return /\.html?$/i.test(path) ? 1 : 0;
 }
 
 function prepareInventory(raw: ManifestSource[]) {
@@ -152,6 +139,7 @@ export function portableCorpus(
   const clock = options.clock || (() => new Date());
   const storage = portableRetention(db, blobs, options);
   const publications = portablePublications(db);
+  const repair = portableIndexRepair(db, storage.open);
   const sourceId = sha(JSON.stringify([source.kind, source.identity]));
   const external = !("inventory" in source);
   const paged = "inventory" in source && source.pagedInventory;
@@ -177,6 +165,7 @@ export function portableCorpus(
   }
   async function initialize() {
     await storage.initialize();
+    await repair.initialize();
     await db.transaction(async (tx) => {
       const saved = await lockedSetting(tx, "source");
       requireCorpus(!saved || saved === sourceId, "CORPUS_SOURCE_MISMATCH");
@@ -256,6 +245,7 @@ export function portableCorpus(
     ) {
       await tx.execute("DELETE FROM cahier_runs WHERE id=?", [id]);
       await setSetting(tx, "active", base.id);
+      await storage.releaseFailed(tx);
       return base.id;
     }
     await storeInventoryEntries(
@@ -270,6 +260,88 @@ export function portableCorpus(
     );
     return id;
   }
+  // Takes over, in short batches, the originals the last failed run received
+  // for the same published version. Returns whether another batch may follow.
+  async function reuseFailed({ id, claim_id }: PortableRun) {
+    const waiting = await storage.failedRun();
+    if (!waiting || (waiting.reuse?.run === id && waiting.reuse.complete))
+      return false;
+    return db.transaction(async (tx) => {
+      await lockSettings(tx, "active", "storageReady");
+      const active = await run(id, tx);
+      requireCorpus(
+        (await setting(tx, "active")) === id && active?.claim_id === claim_id,
+        "CORPUS_TRANSFER_REPLACED",
+      );
+      const kept = await storage.failedRun(tx);
+      if (!kept || active.stage !== "staging") return false;
+      const reuse =
+        kept.reuse?.run === id
+          ? kept.reuse
+          : { run: id, after: "", complete: false };
+      if (reuse.complete) return false;
+      const failed = await run(kept.id, tx);
+      const found =
+        failed && (failed.base_id || null) === (active.base_id || null)
+          ? await tx.query<PortableEntry & { path_hash: string }>(
+              `SELECT e.file_id,e.path_hash,e.path,e.metadata,e.fingerprint,
+                f.version_no,f.content_hash,f.storage_key,f.byte_count
+               FROM cahier_entries e
+               JOIN cahier_entries f ON f.run_id=? AND f.file_id=e.file_id AND f.fingerprint=e.fingerprint
+               JOIN cahier_corpus_objects o ON o.storage_key=f.storage_key AND o.state='ready'
+               WHERE e.run_id=? AND e.content_hash IS NULL AND f.content_hash IS NOT NULL AND e.file_id>?
+               ORDER BY e.file_id LIMIT ${reuseBatch}`,
+              [failed.id, id, reuse.after],
+            )
+          : [];
+      const reused = found.filter((entry) => {
+        const { revision, modifiedAt } = asRecord(entry);
+        return revision || modifiedAt;
+      });
+      if (reused.length) {
+        await tx.execute(
+          `DELETE FROM cahier_entries WHERE run_id=? AND file_id IN (${reused.map(() => "?").join(",")})`,
+          [id, ...reused.map(({ file_id }) => file_id)],
+        );
+        await insertEntries(
+          tx,
+          reused.map((entry) => [
+            id,
+            entry.file_id,
+            entry.path_hash,
+            entry.path,
+            entry.metadata,
+            entry.fingerprint,
+            entry.version_no,
+            entry.content_hash,
+            entry.storage_key,
+            entry.byte_count,
+          ]),
+        );
+      }
+      await progressed(tx, id);
+      const complete = found.length < reuseBatch;
+      await setSetting(
+        tx,
+        "failedRun",
+        JSON.stringify({
+          ...kept,
+          reuse: {
+            run: id,
+            after: found.at(-1)?.file_id || reuse.after,
+            complete,
+          },
+        } satisfies FailedRun),
+      );
+      return !complete;
+    });
+  }
+  const insertEntries = (tx: SqlExecutor, entries: SqlValue[][]) =>
+    insertRows(
+      tx,
+      "INSERT INTO cahier_entries(run_id,file_id,path_hash,path,metadata,fingerprint,version_no,content_hash,storage_key,byte_count)",
+      entries,
+    );
   async function storeInventoryEntries(
     id: string,
     entries: ManifestSource[],
@@ -277,9 +349,8 @@ export function portableCorpus(
     tx: SqlExecutor,
   ) {
     const previous = new Map(previousRows.map((file) => [file.file_id, file]));
-    await insertRows(
+    await insertEntries(
       tx,
-      "INSERT INTO cahier_entries(run_id,file_id,path_hash,path,metadata,fingerprint,version_no,content_hash,storage_key,byte_count)",
       entries.map((entry) => {
         const uid = fileId(entry.id);
         const fingerprint = sha(JSON.stringify(entry));
@@ -334,6 +405,7 @@ export function portableCorpus(
         `DELETE FROM cahier_inventory_scan WHERE run_id=? AND item_key IN (${bindings})`,
         [active.id, ...batch.map(({ item_key }) => item_key)],
       );
+      await progressed(tx, active.id);
       return true;
     });
   }
@@ -479,12 +551,10 @@ export function portableCorpus(
         "FILE_SIZE_MISMATCH",
       );
       const digest = hash.digest("hex");
-      const text = new TextDecoder().decode(Buffer.concat(excerpts));
       const kind = portableIndexKind(entry.path);
-      const { text: indexed, links } =
-        kind === 1
-          ? extractHtmlIndex(text)
-          : { text, links: indexable ? markdownLinks(text) : [] };
+      const index = indexable
+        ? readIndex(Buffer.concat(excerpts), kind, bytes > PORTABLE_INDEX_LIMIT)
+        : undefined;
       await owned(active, async (tx) => {
         await storage.complete(tx, key, bytes);
         if (external) await storage.markDirty(tx);
@@ -514,39 +584,9 @@ export function portableCorpus(
           prior?.content_hash === digest && prior.path === entry.path
             ? prior.version_no
             : Number(previous?.version || 0) + 1;
-        if (
-          indexable &&
-          !(
-            await tx.query(
-              "SELECT 1 FROM cahier_search_bodies WHERE content_hash=? AND kind=?",
-              [digest, kind],
-            )
-          ).length
-        ) {
-          await tx.execute(
-            "INSERT INTO cahier_search_bodies(content_hash,kind,body) VALUES (?,?,?)",
-            [digest, kind, indexed],
-          );
-          await insertRows(
-            tx,
-            "INSERT INTO cahier_search_terms(term_hash,content_hash,kind)",
-            terms(indexed).map((token) => [sha(token), digest, kind]),
-          );
-        }
-        if (
-          links.length &&
-          !(
-            await tx.query(
-              "SELECT link_hash FROM cahier_links WHERE content_hash=? AND kind=? LIMIT 1",
-              [digest, kind],
-            )
-          ).length
-        )
-          await insertRows(
-            tx,
-            "INSERT INTO cahier_links(content_hash,kind,link_hash,href)",
-            links.map((href) => [digest, kind, sha(href), href]),
-          );
+        if (index && !(await isIndexed(tx, digest, kind, index)))
+          await storeIndex(tx, digest, kind, index);
+        await progressed(tx, active.id);
         await tx.execute(
           "UPDATE cahier_entries SET version_no=?,content_hash=?,storage_key=?,byte_count=? WHERE run_id=? AND file_id=?",
           [version, digest, key, bytes, active.id, entry.file_id],
@@ -601,6 +641,7 @@ export function portableCorpus(
         [release, active.id],
       );
       await setSetting(tx, "head", active.id);
+      await storage.releaseFailed(tx);
       if (paged) {
         await discardInventory(tx, active.id);
         await setSetting(tx, "retry", "");
@@ -612,13 +653,7 @@ export function portableCorpus(
       ? await advanceInventory(db, paged, active.id, (persist) =>
           owned(active, async (tx) => {
             await persist(tx);
-            const pending = await retryFor(tx, active.id);
-            if (pending.attempts)
-              await setSetting(
-                tx,
-                "retry",
-                JSON.stringify({ ...pending, attempts: 0 }),
-              );
+            await progressed(tx, active.id);
           }),
         )
       : await adapter.inventory();
@@ -632,7 +667,7 @@ export function portableCorpus(
     if (Number(hour.hour) * 60 + Number(hour.minute) >= 1170)
       await queue(now, true);
     const active = await claim(now);
-    if (!active) return cleaning;
+    if (!active) return (await repair.step(now)) || cleaning;
     let retrying = false;
     let pendingFile: PortableEntry | undefined;
     try {
@@ -642,8 +677,8 @@ export function portableCorpus(
         const manifest = await scan(source, active);
         if (!manifest) return true;
         return await owned(active, async (tx) => {
+          await setSetting(tx, "retry", "");
           if (paged) {
-            await setSetting(tx, "retry", "");
             const base = active.base_id && (await run(active.base_id, tx));
             if (
               !base ||
@@ -670,6 +705,7 @@ export function portableCorpus(
           return id === active.id;
         });
       }
+      if (await reuseFailed(active)) return true;
       const entry = (
         await db.query<PortableEntry>(
           "SELECT * FROM cahier_entries WHERE run_id=? AND content_hash IS NULL ORDER BY file_id LIMIT 1",
@@ -784,6 +820,9 @@ export function portableCorpus(
           [message, active.id],
         );
         if (paged) await discardInventory(tx, active.id);
+        // Before these stages, the inventory of the run is incomplete.
+        if (["staging", "sealing"].includes(active.stage))
+          await storage.keepFailed(tx, active.id, now);
         await storage.markDirty(tx);
         return false;
       }).catch(() => false);
@@ -797,6 +836,10 @@ export function portableCorpus(
       );
     }
   }
+  async function pendingAt(now = clock()) {
+    const due = [await storage.pendingAt(now), await repair.pendingAt(now)];
+    return due.filter((value) => value !== null).sort()[0] || null;
+  }
   async function collectorBegin(input: ManifestSource[], now: Date) {
     requireCorpus(external, "CORPUS_COLLECTOR_DISABLED");
     const manifest = prepareInventory(input);
@@ -804,7 +847,9 @@ export function portableCorpus(
       manifest.entries.every(({ bytes }) => bytes !== null),
       "INVALID_CORPUS_MANIFEST",
     );
-    return db.transaction(async (tx) => {
+    const complete = ({ stage }: PortableRun) =>
+      ["published", "ready", "sealing"].includes(stage);
+    const { runId, current } = await db.transaction(async (tx) => {
       const previousId = await lockedSetting(tx, "active");
       const previous = previousId ? await run(previousId, tx) : undefined;
       let id = previousId;
@@ -836,30 +881,29 @@ export function portableCorpus(
         );
       }
       const current = (await run(id, tx))!;
-      const complete = ["published", "ready", "sealing"].includes(
-        current.stage,
-      );
-      if (complete) return { runId: id, missing: [], ready: true };
-      await touchCollector(tx, id, now);
-      const counts = await tx.query<{ file_id: string; count: number }>(
-        "SELECT file_id,COUNT(*) count FROM cahier_parts WHERE run_id=? GROUP BY file_id",
-        [id],
-      );
-      const offsets = new Map(
-        counts.map(({ file_id, count }) => [file_id, Number(count)]),
-      );
-      return {
-        runId: id,
-        ready: false,
-        missing: (await rows(id, tx))
-          .filter((row) => !row.content_hash)
-          .map((row) => ({
-            id: asRecord(row).id,
-            fileId: row.file_id,
-            nextPart: offsets.get(row.file_id) || 0,
-          })),
-      };
+      if (!complete(current)) await touchCollector(tx, id, now);
+      return { runId: id, current };
     });
+    if (complete(current)) return { runId, missing: [], ready: true };
+    while (await reuseFailed(current));
+    const counts = await db.query<{ file_id: string; count: number }>(
+      "SELECT file_id,COUNT(*) count FROM cahier_parts WHERE run_id=? GROUP BY file_id",
+      [runId],
+    );
+    const offsets = new Map(
+      counts.map(({ file_id, count }) => [file_id, Number(count)]),
+    );
+    return {
+      runId,
+      ready: false,
+      missing: (await rows(runId))
+        .filter((row) => !row.content_hash)
+        .map((row) => ({
+          id: asRecord(row).id,
+          fileId: row.file_id,
+          nextPart: offsets.get(row.file_id) || 0,
+        })),
+    };
   }
   async function collectorPart(
     runId: string,
@@ -995,6 +1039,7 @@ export function portableCorpus(
     publish,
     publications,
     tick,
+    pendingAt,
     collectorBegin,
     collectorPart,
     collectorFinish,

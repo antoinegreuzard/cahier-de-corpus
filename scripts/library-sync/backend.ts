@@ -165,7 +165,7 @@ export function createBackend({
           dataBase64: bytes.toString("base64"),
         };
         const validated = validateRecord(record);
-        if (validated.hash !== r.hash)
+        if (!validated.matchesHash(String(r.hash)))
           throw new SyncError("STORED_INTEGRITY_MISMATCH");
         const { dataBase64: _data, ...meta } = record;
         const revision: StoredRevision = {
@@ -173,7 +173,7 @@ export function createBackend({
           documentId: String(r.document_id),
           version: Number(r.version),
           fileSha256: sha256(bytes),
-          applicationHash: validated.hash,
+          applicationHash: String(r.hash),
           bytes: bytes.length,
           publicationId: r.publication_id as string | null,
         };

@@ -1,5 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
+import { createHash } from "node:crypto";
 import {
   mkdtempSync,
   readFileSync,
@@ -457,4 +458,37 @@ test("a failure on the second original preserves the first commit and resumes wi
   const replay = await f.run();
   assert.equal(replay.notify, false);
   assert.equal(f.writes(), 2);
+});
+
+test("a stored title with U+0000 does not stop the synchronization", async (t) => {
+  const f = fixture(t);
+  const row = f.store.db
+    .prepare(
+      `SELECT r.id,r.title,r.category,r.status,r.source_date sourceDate,r.source_url sourceUrl,
+        r.origin,r.filename FROM revisions r JOIN documents d ON d.id=r.document_id
+        WHERE d.source_key=? ORDER BY r.version LIMIT 1`,
+    )
+    .get(f.records[0].sourceKey);
+  const { id, ...metadata } = { ...row, title: `${row.title}\0` };
+  const data = Buffer.concat(
+    f.store.db
+      .prepare(
+        "SELECT data FROM revision_chunks WHERE revision_id=? ORDER BY position",
+      )
+      .all(id)
+      .map((chunk) => chunk.data),
+  );
+  // The title and the fingerprint an earlier version stored.
+  f.store.db
+    .prepare("UPDATE revisions SET title=?, hash=? WHERE id=?")
+    .run(
+      metadata.title,
+      createHash("sha256")
+        .update(JSON.stringify(metadata))
+        .update(data)
+        .digest("hex"),
+      id,
+    );
+  await f.run();
+  assert.equal(f.writes(), 0);
 });

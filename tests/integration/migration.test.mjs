@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import test from "node:test";
 import assert from "node:assert/strict";
 import { mkdtempSync, rmSync } from "node:fs";
@@ -66,4 +67,77 @@ test("UTF-8 text spanning chunk boundaries remains intact and searchable", (t) =
   assert.ok(row);
   assert.equal(s.document(row.id).body, content);
   assert.equal(s.download(row.id, 1).blob.toString(), content);
+});
+
+test("a UTF-16 note received by an earlier version is recognized and read correctly", (t) => {
+  const store = openStore();
+  t.after(() => store.close());
+  const blob = Buffer.from("\ufeff# Relevé\nÉtalon boréal", "utf16le");
+  const note = {
+    sourceKey: "ancien-releve.md",
+    sourceRevision: "v1",
+    dataBase64: blob.toString("base64"),
+  };
+  assert.equal(store.import([note]).added, 1);
+  // Its title came from the file name, and so did its fingerprint.
+  const metadata = {
+    title: "ancien releve",
+    category: "sources",
+    status: "a_verifier",
+    sourceDate: null,
+    sourceUrl: null,
+    origin: "Import manuel",
+    filename: "ancien-releve.md",
+  };
+  store.db
+    .prepare("UPDATE revisions SET title=?, hash=?")
+    .run(
+      metadata.title,
+      createHash("sha256")
+        .update(JSON.stringify(metadata))
+        .update(blob)
+        .digest("hex"),
+    );
+  assert.equal(store.import([note]).unchanged, 1);
+  assert.equal(store.import([{ ...note, sourceRevision: "" }]).unchanged, 1);
+  const [found] = store.list({ pending: true, q: "boreal" });
+  assert.equal(found.excerpt, "Étalon boréal");
+  assert.equal(
+    store.document(found.id, null, true).body,
+    "# Relevé\nÉtalon boréal",
+  );
+});
+
+test("a note received with U+0000 in its title is still recognized", (t) => {
+  const store = openStore();
+  t.after(() => store.close());
+  const blob = Buffer.from("# Rapport\0\0\nTexte");
+  const note = {
+    sourceKey: "rapport.md",
+    sourceRevision: "v1",
+    dataBase64: blob.toString("base64"),
+  };
+  assert.equal(store.import([note]).added, 1);
+  const metadata = {
+    title: "Rapport\0\0",
+    category: "sources",
+    status: "a_verifier",
+    sourceDate: null,
+    sourceUrl: null,
+    origin: "Import manuel",
+    filename: "rapport.md",
+  };
+  store.db
+    .prepare("UPDATE revisions SET title=?, hash=?")
+    .run(
+      metadata.title,
+      createHash("sha256")
+        .update(JSON.stringify(metadata))
+        .update(blob)
+        .digest("hex"),
+    );
+  assert.equal(store.import([note]).unchanged, 1);
+  assert.equal(store.import([{ ...note, sourceRevision: "" }]).unchanged, 1);
+  // An export of that installation names the title it stored.
+  assert.equal(store.import([{ ...note, title: metadata.title }]).unchanged, 1);
 });

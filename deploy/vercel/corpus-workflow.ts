@@ -3,10 +3,14 @@ import { sleep } from "workflow";
 async function tickCorpus() {
   "use step";
   const { getVercelRuntime } = await import("./runtime.ts");
+  const { corpusWake } = await import("./corpus-cron.ts");
   try {
     const runtime = await getVercelRuntime();
     const more = await runtime.tick();
-    return { more, pendingAt: more ? null : await runtime.pendingAt() };
+    return {
+      more,
+      pendingAt: more ? null : corpusWake(await runtime.pendingAt()),
+    };
   } catch {
     console.error("VERCEL_CORPUS_TICK_FAILED");
     throw new Error("VERCEL_CORPUS_TICK_FAILED");
