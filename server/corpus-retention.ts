@@ -40,18 +40,20 @@ const freshJob: Job = {
   targetDeficitBytes: 0,
 };
 
+// A superseded run can no longer be published: it protects nothing by itself.
 const purgeable = `
   FROM corpus_blobs b
   WHERE b.key NOT IN (SELECT value FROM json_each(?))
   AND NOT EXISTS (
     SELECT 1 FROM corpus_entries p JOIN corpus_runs pr ON pr.id=p.run_id
     WHERE p.sha256=substr(b.key,8) AND (
-      p.run_id IN (?,?,?) OR pr.state IN ('staging','ready') OR NOT EXISTS (
+      p.run_id IN (?,?,?) OR pr.state IN ('staging','ready')
+      OR (pr.state='published' AND NOT EXISTS (
         SELECT 1 FROM corpus_entries n JOIN corpus_runs nr ON nr.id=n.run_id
         JOIN corpus_blobs nb ON nb.key='sha256/'||n.sha256
         WHERE n.library_id=p.library_id AND nr.state='published'
           AND n.version>p.version AND n.sha256<>p.sha256
-      )
+      ))
     )
   )`;
 

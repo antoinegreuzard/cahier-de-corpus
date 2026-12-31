@@ -108,6 +108,9 @@ export function zipEntries(entries, { compress = false } = {}) {
     const local = Buffer.alloc(30);
     local.writeUInt32LE(0x04034b50);
     local.writeUInt16LE(20, 4);
+    // Readers decode names as CP437 without the UTF-8 flag.
+    const flags = path.length === name.length ? 0 : 0x0800;
+    local.writeUInt16LE(flags, 6);
     local.writeUInt16LE(method, 8);
     local.writeUInt32LE(crc, 14);
     local.writeUInt32LE(body.length, 18);
@@ -117,6 +120,7 @@ export function zipEntries(entries, { compress = false } = {}) {
     central.writeUInt32LE(0x02014b50);
     central.writeUInt16LE(20, 4);
     central.writeUInt16LE(20, 6);
+    central.writeUInt16LE(flags, 8);
     central.writeUInt16LE(method, 10);
     central.writeUInt32LE(crc, 16);
     central.writeUInt32LE(body.length, 20);

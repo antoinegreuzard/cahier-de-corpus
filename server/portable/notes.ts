@@ -1,4 +1,5 @@
 import { createHash, randomUUID } from "node:crypto";
+import { composed } from "../../shared/corpus.ts";
 import { fileFormat, fold } from "../../shared/search.ts";
 import { FILE_IMPORT_ORIGIN } from "../../shared/branding.ts";
 import type {
@@ -459,7 +460,7 @@ export function createPortableNotes(
     const eligible = rows.filter(
       (row) =>
         (!category || row.category === category) &&
-        row.source_key.startsWith(folder) &&
+        composed(row.source_key).startsWith(composed(folder)) &&
         (!format || fileFormat(row.source_key) === format),
     );
     const matches = new Set<number>();

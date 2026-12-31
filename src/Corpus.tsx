@@ -6,6 +6,7 @@ import Markdown from "react-markdown";
 import rehypeSlug from "rehype-slug";
 import remarkGfm from "remark-gfm";
 import {
+  composed,
   corpusUrl,
   resolveCorpusLink,
   type CorpusEntry,
@@ -82,6 +83,9 @@ function CorpusBrowser({
   const { params, search, setSearch, change, reset, offset } =
     useSearchControls(query);
   const { data, error } = useCorpus<Catalog>(corpusSearchPath(query));
+  // Stored names may use another form of accents than the address.
+  const within = (path: string) =>
+    composed(path).slice(composed(prefix).length);
   return (
     <>
       <div className="page-title">
@@ -146,7 +150,7 @@ function CorpusBrowser({
             {data.folders.map((folder) => (
               <li key={folder}>
                 <AppLink href={corpusUrl(folder, data.snapshot!)}>
-                  📁 {folder.slice(prefix.length)}
+                  📁 {within(folder)}
                 </AppLink>
               </li>
             ))}
@@ -160,7 +164,7 @@ function CorpusBrowser({
                       : "")
                   }
                 >
-                  {f.path.slice(prefix.length)}
+                  {within(f.path)}
                 </AppLink>
                 {f.snippet && (
                   <p className="search-snippet">
@@ -382,6 +386,7 @@ function CorpusReader({
                 path={path}
                 snapshot={snap}
                 member={member}
+                base={data.path}
                 markdown={/\.md$|\.markdown$/i.test(member || path)}
                 fragment={fragment}
                 highlight={highlight}
@@ -420,6 +425,7 @@ function CorpusText({
   markdown,
   fragment,
   member,
+  base,
   highlight,
   linkRoots,
 }: {
@@ -428,6 +434,8 @@ function CorpusText({
   markdown: boolean;
   fragment: string;
   member: string;
+  /** Stored path of the text, which its relative links start from. */
+  base: string;
   highlight: string;
   linkRoots?: readonly string[];
 }) {
@@ -464,11 +472,7 @@ function CorpusText({
             a: ({ href, children }) => {
               const app = applicationHref(href || "");
               if (app) return <AppLink href={app}>{children}</AppLink>;
-              const ref = resolveCorpusLink(
-                member || path,
-                href || "",
-                linkRoots,
-              );
+              const ref = resolveCorpusLink(base, href || "", linkRoots);
               return (
                 <AppLink
                   href={
@@ -489,7 +493,7 @@ function CorpusText({
             },
             img: ({ src, alt }) => {
               const ref = resolveCorpusLink(
-                member || path,
+                base,
                 typeof src === "string" ? src : "",
                 linkRoots,
               );

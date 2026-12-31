@@ -2,6 +2,7 @@
 import { useRouter, usePathname } from "next/navigation";
 import { useEffect, useState, useRef, useId } from "react";
 import { SlidersHorizontal, RotateCcw, ChevronDown } from "lucide-react";
+import { composed } from "../shared/corpus.ts";
 import { NO_EXTENSION } from "../shared/search.ts";
 export function useSearchControls(query: string) {
   const router = useRouter(),
@@ -132,7 +133,7 @@ export function SearchFilters({
           <label className="folder-filter">
             Dossier
             <select
-              value={params.get("folder") || ""}
+              value={composed(params.get("folder") || "")}
               onChange={(e) => change("folder", e.target.value)}
             >
               <option value="">Tous les dossiers</option>

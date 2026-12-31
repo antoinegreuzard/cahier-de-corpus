@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import { denseHtml } from "./dense-html.mjs";
+import { zipEntries } from "./library-bundle.mjs";
 import { managedKeysContract } from "./reader-access.mjs";
 
 // Règles d'accès communes à tous les profils. Une protection ajoutée à un profil
@@ -29,9 +30,44 @@ const adminWrites = [
 
 // Fichiers que chaque test publie dans son profil avant d'appeler le contrat.
 const utf16 = (text) => Buffer.from(`\ufeff${text}`, "utf16le");
+// macOS décompose les accents des noms (NFD) ; un lien saisi les compose (NFC).
+const forms = ["NFC", "NFD"];
+const nfd = (name) => name.normalize("NFD");
+const accentFolder = nfd("Études/");
+const images = ["été.png", "île.png"];
+// Les mêmes images dans le ZIP, chacune sous une seule forme.
+const pieces = ["été.png", nfd("île.png")];
+const gallery = images
+  .flatMap((name) => forms.map((form) => name.normalize(form)))
+  .map((name) => `<img src="${name}">`)
+  .join("");
 export const contractFiles = [
   ["dense.html", denseHtml],
   ["utf16.txt", utf16("Comparaison singulière\fpage suivante")],
+  [`${accentFolder}relevé.html`, gallery],
+  [`${accentFolder}été.png`, "image composée"],
+  [`${accentFolder}${nfd("île.png")}`, "image décomposée"],
+  [
+    `${accentFolder}pièces.zip`,
+    zipEntries(
+      [
+        [nfd("séance.html"), gallery],
+        ["été.png", "image composée"],
+        [nfd("île.png"), "image décomposée"],
+        // Deux pièces peuvent porter le même nom sous deux formes.
+        [nfd("É/") + "ô.png", "pièce composée"],
+        [nfd("É/ô.png"), "pièce décomposée"],
+        ["ù.txt", "NFC"],
+        [nfd("ù.txt"), "NFD"],
+        [
+          nfd("É/double.html"),
+          forms
+            .map((form) => `<img src="${"ô.png".normalize(form)}">`)
+            .join(""),
+        ],
+      ].map(([name, body]) => [name, Buffer.from(body).toString("base64")]),
+    ),
+  ],
 ];
 
 /**
@@ -126,6 +162,102 @@ export async function profileContract(request, { admin, reader }) {
     const download = await file("download", readerSession);
     assert.equal(download.status, 200);
     assert.equal(await download.text(), original);
+  }
+
+  // Un lien ou une adresse retrouve son fichier, quelle que soit la forme des accents.
+  const corpus = async (route, query, headers = {}) => {
+    const response = await request(
+      `/api/corpus${route}?${new URLSearchParams(query)}`,
+      { headers: { ...readerSession, ...headers } },
+    );
+    const label = `${route} ${encodeURI(JSON.stringify(query))}`;
+    assert.equal(response.status, 200, label);
+    return response;
+  };
+  for (const form of forms) {
+    const named = (name) => name.normalize(form);
+    const folder = named("Études/");
+    const archive = folder + named("pièces.zip");
+    for (const name of images) {
+      const path = folder + named(name);
+      const info = await (await corpus("/file", { path })).json();
+      assert.equal(info.path.normalize("NFC"), `Études/${name}`);
+      assert.ok(info.neighbors.next);
+      await (await corpus("/file", { path, mode: "download" })).arrayBuffer();
+      const member = named(name);
+      const piece = await corpus("/file", {
+        path: archive,
+        member,
+        mode: "download",
+      });
+      assert.match(await piece.text(), /^image /);
+      const stored = pieces.find((item) => item.normalize("NFC") === name);
+      assert.ok(
+        piece.headers
+          .get("content-disposition")
+          .endsWith(`''${encodeURIComponent(stored)}`),
+      );
+    }
+    const inFrame = {
+      "sec-fetch-dest": "iframe",
+      "sec-fetch-site": "same-origin",
+    };
+    for (const query of [
+      { path: folder + named("relevé.html"), mode: "html" },
+      { path: archive, member: named("séance.html"), mode: "html" },
+    ]) {
+      const html = await (await corpus("/file", query, inFrame)).text();
+      assert.equal(html.match(/src="data:image\/png;base64,/g)?.length, 4);
+      assert.doesNotMatch(html, /fichier absent/);
+    }
+    const piece = await (
+      await corpus("/file", { path: archive, member: named("séance.html") })
+    ).json();
+    assert.equal(piece.archivePath.normalize("NFC"), "Études/pièces.zip");
+    assert.ok(piece.neighbors.previous || piece.neighbors.next);
+    const listing = await (await corpus("", { prefix: folder })).json();
+    assert.equal(listing.total, 4);
+    assert.deepEqual(listing.folders, []);
+    const documents = await (
+      await send(
+        "GET",
+        `/api/document-catalog?${new URLSearchParams({ folder })}`,
+        undefined,
+        readerSession,
+      )
+    ).json();
+    assert.equal(documents.total, 4);
+    assert.deepEqual(documents.folders, ["Études/".normalize("NFC")]);
+    const located = await (
+      await corpus("/locate", { path: folder + named("séance.html") })
+    ).json();
+    assert.deepEqual(
+      located.matches.map(({ archivePath, member }) =>
+        [archivePath, member].map((name) => name.normalize("NFC")),
+      ),
+      [["Études/pièces.zip", "séance.html"]],
+    );
+  }
+
+  for (const form of forms) {
+    const path = "Études/ù.txt".normalize(form);
+    const { matches } = await (await corpus("/locate", { path })).json();
+    assert.equal(matches[0].member, "ù.txt".normalize(form));
+    const both = await corpus(
+      "/file",
+      {
+        path: "Études/pièces.zip",
+        member: "É/double.html".normalize(form),
+        mode: "html",
+      },
+      { "sec-fetch-dest": "iframe", "sec-fetch-site": "same-origin" },
+    );
+    assert.deepEqual(
+      [...(await both.text()).matchAll(/image\/png;base64,([^"]+)/g)].map(
+        ([, body]) => Buffer.from(body, "base64").toString(),
+      ),
+      ["pièce composée", "pièce décomposée"],
+    );
   }
 
   // Un texte UTF-16 se lit comme un texte UTF-8, dans le corpus et dans les notes.

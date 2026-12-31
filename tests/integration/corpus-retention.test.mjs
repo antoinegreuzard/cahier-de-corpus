@@ -286,6 +286,55 @@ test("active readers and upload packs pin bytes; superseded staging sessions do 
   assert.equal(blobs.pinned().size, 0);
 });
 
+test("contents received by a superseded transfer are freed unless another version needs them", async (t) => {
+  const { store, corpus, limits, retention, blobs, save, stored } = setup(t);
+  const receive = async (run, item) => {
+    await blobs.put(
+      blobKey(sha(item.content)),
+      new Response(item.content).body,
+      item.metadata.bytes,
+    );
+    corpus.received(
+      run,
+      item.metadata.libraryId,
+      item.metadata,
+      sha(item.content),
+    );
+  };
+  const a1 = file("a", "publié-1");
+  const a2 = file("a", "publié-2", 2);
+  const orphan = file("orphelin", "abandonné");
+  const shared = file("commun", "partagé");
+  await save([a1]);
+  const stale = corpus.begin(
+    manifest([a1, orphan, shared, file("manquant", "jamais reçu")]),
+  ).run.id;
+  await receive(stale, orphan);
+  await receive(stale, shared);
+  assert.equal(corpus.status(stale).run.state, "staging");
+  limits.files = store.db
+    .prepare("SELECT sum(bytes) n FROM corpus_blobs")
+    .get().n;
+  // A transfer that can still be resumed keeps what it received.
+  assert.throws(() => retention.makeRoom(1), /STORAGE_BUDGET/);
+  limits.files = 100000;
+  const copy = file("copie", "partagé");
+  await save([a2, copy]);
+  assert.equal(corpus.status(stale).run.state, "superseded");
+  const recoverable = orphan.metadata.bytes + a1.metadata.bytes;
+  assert.equal(retention.status().recoverableBytes, recoverable);
+  limits.files = retention.status().storedBytes - recoverable;
+  retention.makeRoom(0);
+  assert.equal(stored(orphan.content), false);
+  assert.equal(stored(a1.content), false);
+  assert.equal(stored(shared.content), true);
+  assert.equal(stored(a2.content), true);
+  // The same original can come back with a later transfer.
+  limits.files = 100000;
+  await save([a2, copy, orphan]);
+  assert.equal(stored(orphan.content), true);
+});
+
 test("retained metadata is not reusable as content; a verified later revision can restore the same bytes", async (t) => {
   const { corpus, limits, retention, blobs, save, stored } = setup(t);
   const a1 = file("a", "version-01"),

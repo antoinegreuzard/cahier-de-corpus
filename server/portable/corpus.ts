@@ -11,7 +11,7 @@ import {
   sha,
 } from "../corpus.ts";
 import { localDate, localParts, nextPublication } from "../schedule.ts";
-import type { CorpusEntry } from "../../shared/corpus.ts";
+import { composed, type CorpusEntry } from "../../shared/corpus.ts";
 import type { SqlDatabase, SqlExecutor } from "../portable-db/database.ts";
 import type { PortableBlobStore } from "./blobs.ts";
 import { advanceInventory, discardInventory } from "./inventory.ts";
@@ -203,6 +203,8 @@ export function portableCorpus(
     return Number(count.files);
   }
   async function find(id: string, path: string) {
+    // Every inventory stores composed paths.
+    path = composed(path);
     const [entry] = await db.query<PortableEntry>(
       "SELECT * FROM cahier_entries WHERE run_id=? AND path_hash=?",
       [id, sha(path)],

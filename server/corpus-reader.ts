@@ -7,8 +7,12 @@ import { parse, serialize, type DefaultTreeAdapterMap } from "parse5";
 import type { CorpusAccess } from "./corpus-blobs.ts";
 import { blobKey } from "./corpus-blobs.ts";
 import { CorpusError, requireCorpus, sha } from "./corpus.ts";
-import { corpusUrl, resolveCorpusLink } from "../shared/corpus.ts";
-import { inspectCorpusZip, openCorpusZip } from "./corpus-zip.ts";
+import { composed, corpusUrl, resolveCorpusLink } from "../shared/corpus.ts";
+import {
+  archiveMember,
+  inspectCorpusZip,
+  openCorpusZip,
+} from "./corpus-zip.ts";
 import { searchOptions, folderOf, fileFormat } from "../shared/search.ts";
 import {
   DOCX_PREVIEW_BYTES,
@@ -393,10 +397,10 @@ export async function corpusInfo(access: CorpusAccess, query: URLSearchParams) {
   const roots = corpus.linkRoots();
   const readerConfig = roots.length ? { linkRoots: roots } : {};
   const snapshot = corpus.snapshot(query.get("snapshot") || undefined);
-  const path = query.get("path") || "",
-    member = query.get("member") || "";
-  const file = corpus.find(path, snapshot || undefined);
+  const member = query.get("member") || "";
+  const file = corpus.find(query.get("path") || "", snapshot || undefined);
   if (!file) throw new Error("Fichier absent de cette publication du corpus.");
+  const { path } = file;
   const mime = corpusMime(path);
   if (member) {
     requireCorpus(mime === "application/zip", "NOT_ARCHIVE");
@@ -404,18 +408,18 @@ export async function corpusInfo(access: CorpusAccess, query: URLSearchParams) {
       ...file,
       snapshot: snapshot ?? undefined,
     });
-    const info = contents.members.find((entry) => entry.path === member);
+    const info = archiveMember(contents.members, member);
     requireCorpus(info, "ARCHIVE_MEMBER_NOT_FOUND");
     return {
       ...file,
       ...readerConfig,
-      path: member,
+      path: info.path,
       snapshot,
-      mime: corpusMime(member),
+      mime: corpusMime(info.path),
       bytes: info.bytes,
       archivePath: path,
       history: [],
-      neighbors: neighbors(contents.members, member),
+      neighbors: neighbors(contents.members, info.path),
     };
   }
   return {
@@ -429,8 +433,9 @@ export async function corpusInfo(access: CorpusAccess, query: URLSearchParams) {
   };
 }
 function neighbors(files: { path: string }[], path: string) {
+  const folder = folderOf(composed(path));
   const siblings = files
-    .filter((f) => folderOf(f.path) === folderOf(path))
+    .filter((f) => folderOf(composed(f.path)) === folder)
     .sort((a, b) => comparePaths(a.path, b.path));
   const at = siblings.findIndex((f) => f.path === path);
   return {
@@ -516,13 +521,14 @@ export function mountCorpus(
       const snapshot = corpus.snapshot(
         typeof req.query.snapshot === "string" ? req.query.snapshot : undefined,
       );
-      const path = String(req.query.path || "");
-      const file = corpus.find(path, snapshot || undefined);
+      const requested = String(req.query.path || "");
+      const file = corpus.find(requested, snapshot || undefined);
       if (!file)
         return res.status(404).json({
           error: "Fichier absent de cette publication du corpus.",
-          path,
+          path: requested,
         });
+      const { path } = file;
       const mode = String(req.query.mode || "info");
       const mime = corpusMime(path);
       const archive = {
@@ -607,12 +613,10 @@ export function mountCorpus(
         requireCorpus(mime === "application/zip", "NOT_ARCHIVE");
         const contents = await openCorpusZip(access, archive);
         try {
-          const memberInfo = contents.members.find(
-            (entry) => entry.path === member,
-          );
-          requireCorpus(memberInfo, "ARCHIVE_MEMBER_NOT_FOUND");
-          const memberMime = corpusMime(member);
-          const content = await contents.read(member);
+          const info = archiveMember(contents.members, member);
+          requireCorpus(info, "ARCHIVE_MEMBER_NOT_FOUND");
+          const memberMime = corpusMime(info.path);
+          const content = await contents.read(info.path);
           requireCorpus(content, "ARCHIVE_MEMBER_NOT_FOUND");
           if (mode === "text")
             return res.json({ body: decodeText(content).text });
@@ -620,7 +624,7 @@ export function mountCorpus(
             requireCorpus(memberMime === "text/html", "NOT_HTML");
             const html = await renderCorpusHtml(
               decodeText(content).text,
-              member,
+              info.path,
               snapshot!,
               access,
               async (resource, remainingBytes) => {
@@ -639,7 +643,7 @@ export function mountCorpus(
             /^(image\/(png|jpeg|webp)|application\/pdf)$/.test(memberMime);
           res.set({
             "Content-Type": memberMime,
-            "Content-Disposition": `${inline ? "inline" : "attachment"}; filename*=UTF-8''${encodeURIComponent(member.split("/").at(-1)!)}`,
+            "Content-Disposition": `${inline ? "inline" : "attachment"}; filename*=UTF-8''${encodeURIComponent(info.path.split("/").at(-1)!)}`,
             "Content-Security-Policy":
               "sandbox; default-src 'none'; frame-ancestors 'self'",
             "X-Frame-Options": "SAMEORIGIN",
@@ -747,18 +751,14 @@ export function mountCorpus(
     try {
       const snapshot = String(req.query.snapshot || "");
       const path = String(req.query.path || "");
-      const dir = path.includes("/")
-        ? path.slice(0, path.lastIndexOf("/") + 1)
-        : "";
-      const name = path.slice(dir.length);
+      const dir = composed(folderOf(path));
+      const name = path.slice(folderOf(path).length);
       const offset = Math.max(0, Number(req.query.offset) || 0);
       const page = corpus.catalog(snapshot, dir, ".zip", offset);
       const candidates = page.files
         .slice(0, 5)
         .filter(
-          (f) =>
-            f.path.endsWith(".zip") &&
-            f.path.slice(dir.length).indexOf("/") < 0,
+          (f) => f.path.endsWith(".zip") && folderOf(composed(f.path)) === dir,
         );
       const matches = [];
       let unreadable = 0;
@@ -768,8 +768,9 @@ export function mountCorpus(
             ...archive,
             snapshot: page.snapshot ?? undefined,
           });
-          if (members.some((m) => m.path === name))
-            matches.push({ archivePath: archive.path, member: name });
+          const member = archiveMember(members, name);
+          if (member)
+            matches.push({ archivePath: archive.path, member: member.path });
         } catch {
           unreadable++;
         }

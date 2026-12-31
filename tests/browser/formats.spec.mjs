@@ -376,3 +376,51 @@ test("CSV preview limits and ambiguous rows are explicit, with literal text stil
   await page.getByRole("button", { name: "Texte brut" }).click();
   await expect(page.locator("code")).toContainText('Alpha,"incomplet');
 });
+
+test("Markdown links in a ZIP start from the stored name, whatever the form of the address", async ({
+  page,
+  fixtures,
+}) => {
+  const path = "Formats/pieces.zip";
+  const member = "É/note.md";
+  const stored = member.normalize("NFD");
+  const image = "É/ô.png".normalize("NFD");
+  const target = "É/suite.md".normalize("NFD");
+  await fixtures([
+    {
+      path: corpusFileUrl(path, snapshot, "info", member),
+      json: {
+        path: stored,
+        archivePath: path,
+        snapshot,
+        mime: "text/markdown",
+        bytes: 60,
+        version: 1,
+        history: [],
+      },
+    },
+    {
+      path: corpusFileUrl(path, snapshot, "text", member),
+      json: {
+        body: `![Plan](${"ô.png".normalize("NFD")})\n\n[Suite](suite.md)`,
+      },
+    },
+  ]);
+  const r = await page.request.post("/api/session", {
+    data: { token: process.env.E2E_VIEWER_TOKEN },
+  });
+  expect(r.ok()).toBe(true);
+  await page.goto(
+    `${corpusUrl(path, snapshot)}&member=${encodeURIComponent(member)}`,
+  );
+  await expect(page.getByRole("img", { name: "Plan" })).toHaveAttribute(
+    "src",
+    corpusFileUrl(path, snapshot, "view", image),
+  );
+  await expect(
+    page.getByRole("link", { name: "Suite", exact: true }),
+  ).toHaveAttribute(
+    "href",
+    `${corpusUrl(path, snapshot)}&member=${encodeURIComponent(target)}&fragment=`,
+  );
+});

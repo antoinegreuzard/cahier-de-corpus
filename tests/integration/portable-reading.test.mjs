@@ -873,3 +873,91 @@ test("the portable reader publishes complex notes and indexes a previewed archiv
   // One read for the page itself, one shared by all of its resources.
   assert.equal(open.mock.callCount(), 2);
 });
+
+test("portable references resolve whatever the form of their accents", async (t) => {
+  const root = await mkdtemp(join(tmpdir(), "cahier-portable-accents-"));
+  const db = openLocalSqlite();
+  t.after(async () => {
+    await db.close();
+    await rm(root, { force: true, recursive: true });
+  });
+  const forms = ["NFC", "NFD"];
+  const target = "Séries/relevé.md";
+  const records = new Map([
+    [
+      "é.md".normalize("NFD"),
+      forms
+        .flatMap((form) => [
+          `[pièce](${target.normalize(form)})`,
+          `[route](/corpus?path=${encodeURIComponent(target.normalize(form))})`,
+          `[dossier](${"Séries/".normalize(form)})`,
+        ])
+        .join(" "),
+    ],
+    [target.normalize("NFD"), "[retour](../é.md)".normalize("NFD")],
+  ]);
+  const runtime = await createPortableRuntime({
+    db,
+    blobs: privateFileBlobs(join(root, "blobs")),
+    adminToken,
+    readerToken,
+    publicOrigin: readerOrigin,
+    clock: () => new Date("2030-07-01T18:12:00Z"),
+    source: {
+      kind: "directory",
+      identity: "portable-accents-fixture",
+      async inventory() {
+        return [...records].map(([path, body]) => ({
+          id: path,
+          path,
+          revision: "1",
+          bytes: Buffer.byteLength(body),
+          modifiedAt: null,
+          mime: null,
+        }));
+      },
+      async open(entry) {
+        return new Response(records.get(entry.id)).body;
+      },
+    },
+  });
+  await runtime.fetch(
+    new Request(`${readerOrigin}/api/admin/corpus-sync`, {
+      method: "POST",
+      headers: { authorization: `Bearer ${adminToken}`, origin: readerOrigin },
+    }),
+  );
+  for (let step = 0; step < 20 && (await runtime.tick()); step++);
+  for (const form of forms) {
+    const relations = async (path) => {
+      const response = await runtime.fetch(
+        new Request(
+          `${readerOrigin}/api/corpus/relations?${new URLSearchParams({ path: path.normalize(form) })}`,
+          { headers: { authorization: `Bearer ${adminToken}` } },
+        ),
+      );
+      assert.equal(response.status, 200);
+      return response.json();
+    };
+    const { outgoing, incoming: back } = await relations("é.md");
+    assert.deepEqual(
+      back.map(({ path }) => path),
+      [target],
+    );
+    assert.deepEqual(
+      outgoing.map(({ path, state }) => [path.normalize("NFC"), state]).sort(),
+      forms
+        .flatMap(() => [
+          ["Séries/", "available"],
+          [target, "available"],
+          [target, "available"],
+        ])
+        .sort(),
+    );
+    const { incoming } = await relations(target);
+    assert.deepEqual(
+      incoming.map(({ path }) => path),
+      ["é.md"],
+    );
+  }
+});

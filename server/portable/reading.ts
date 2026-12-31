@@ -1,5 +1,5 @@
 import { comparePaths } from "../../shared/collation.ts";
-import { corpusUrl } from "../../shared/corpus.ts";
+import { composed, corpusUrl } from "../../shared/corpus.ts";
 import {
   DOCX_PREVIEW_BYTES,
   TEXT_PREVIEW_BYTES,
@@ -22,7 +22,11 @@ import {
   renderCorpusHtml,
   ARCHIVE_RESOURCE_BYTES,
 } from "../corpus-reader.ts";
-import { inspectCorpusZip, openCorpusZip } from "../corpus-zip.ts";
+import {
+  archiveMember,
+  inspectCorpusZip,
+  openCorpusZip,
+} from "../corpus-zip.ts";
 import { requireCorpus, sha } from "../corpus.ts";
 import {
   compareCatalogDocuments,
@@ -199,7 +203,9 @@ export function portableReading(
   async function matchingFiles(query: URLSearchParams, documentMode = false) {
     const { run, entries } = await snapshot(query.get("snapshot"));
     const options = searchOptions(query);
-    const prefix = documentMode ? options.folder : query.get("prefix") || "";
+    const prefix = composed(
+      documentMode ? options.folder : query.get("prefix") || "",
+    );
     const q = (query.get("q") || "").slice(0, 300);
     const search = fold(q);
     const matches =
@@ -418,12 +424,11 @@ export function portableReading(
     );
   async function fileContext(query: URLSearchParams) {
     const run = await publishedRun(query.get("snapshot"));
-    const path = query.get("path") || "";
     requireCorpus(run, "CORPUS_FILE_NOT_FOUND");
-    const row = await corpus.find(run.id, path);
+    const row = await corpus.find(run.id, query.get("path") || "");
     requireCorpus(row, "CORPUS_FILE_NOT_FOUND");
     return {
-      path,
+      path: row.path,
       row,
       file: portableFile(row),
       run,
@@ -431,14 +436,16 @@ export function portableReading(
     };
   }
   async function info(context: Awaited<ReturnType<typeof fileContext>>) {
-    const { file, path, run, row, member } = context;
-    const members = member ? (await inspectArchive(row)).members : undefined;
-    const item = member
-      ? members!.find((item) => item.path === member)
+    const { file, path, run, row } = context;
+    const members = context.member
+      ? (await inspectArchive(row)).members
       : undefined;
-    if (member) requireCorpus(item, "ARCHIVE_MEMBER_NOT_FOUND");
+    const item = members && archiveMember(members, context.member!);
+    if (members) requireCorpus(item, "ARCHIVE_MEMBER_NOT_FOUND");
+    const member = item?.path;
+    const folder = folderOf(composed(member || path));
     const siblings = (members || (await corpus.rows(run.id)))
-      .filter((entry) => folderOf(entry.path) === folderOf(member || path))
+      .filter((entry) => folderOf(composed(entry.path)) === folder)
       .sort((a, b) => comparePaths(a.path, b.path));
     const at = siblings.findIndex((entry) => entry.path === (member || path));
     const revisions = member
@@ -522,9 +529,13 @@ export function portableReading(
         reason:
           "Ce DOCX dépasse la limite d’aperçu. Téléchargez l’original pour le consulter.",
       };
-    const content = member
-      ? (await inspectArchive(row, member, limit)).content
+    const opened = member
+      ? await inspectArchive(row, member, limit)
       : undefined;
+    const content = opened?.content;
+    const stored = opened
+      ? archiveMember(opened.members, member!)?.path || target
+      : target;
     if (member) requireCorpus(content, "ARCHIVE_MEMBER_NOT_FOUND");
     if (["text", "html", "preview"].includes(mode)) {
       let data = content;
@@ -548,14 +559,14 @@ export function portableReading(
       const render = (resource?: Parameters<typeof renderCorpusHtml>[4]) =>
         renderCorpusHtml(
           body,
-          target,
+          stored,
           run.id,
           {
             blobs: snapshotBlobs(entries),
             corpus: {
               linkRoots: () => linkRoots,
               find(path: string) {
-                const entry = files.get(path);
+                const entry = files.get(composed(path));
                 return entry ? portableFile(entry) : null;
               },
             },
@@ -609,7 +620,7 @@ export function portableReading(
       headers: {
         "Content-Type": mime,
         "Content-Disposition": withAttachment(
-          target.split("/").at(-1)!,
+          stored.split("/").at(-1)!,
         ).replace(/^attachment/, inline ? "inline" : "attachment"),
         "Content-Security-Policy":
           "sandbox; default-src 'none'; frame-ancestors 'self'",
@@ -627,20 +638,21 @@ export function portableReading(
   async function locate(query: URLSearchParams) {
     const { entries } = await snapshot(query.get("snapshot"));
     const path = query.get("path") || "";
-    const folder = folderOf(path);
+    const folder = composed(folderOf(path));
     const offset = integer(query, "offset", 0, 20000);
     const archives = entries.filter(
       (entry) =>
         folderOf(entry.path) === folder && fileFormat(entry.path) === "zip",
     );
-    const name = path.slice(folder.length);
+    const name = path.slice(folderOf(path).length);
     const matches = [];
     let unreadable = 0;
     for (const archive of archives.slice(offset, offset + 5)) {
       try {
         const { members } = await inspectArchive(archive);
-        if (members.some(({ path }) => path === name))
-          matches.push({ archivePath: archive.path, member: name });
+        const member = archiveMember(members, name);
+        if (member)
+          matches.push({ archivePath: archive.path, member: member.path });
       } catch {
         unreadable++;
       }
@@ -696,12 +708,13 @@ export function portableReading(
       const ref = resolveDocumentLink(path, href, linkRoots);
       if (!ref) return [];
       const snapshot = ref.snapshot || run.id;
-      const targetHash = sha(ref.path);
+      const target = composed(ref.path);
+      const targetHash = sha(target);
       const key = JSON.stringify([snapshot, targetHash]);
-      if (!ref.path || ref.path.endsWith("/")) {
+      if (!target || target.endsWith("/")) {
         // A trailing slash and the next ASCII character delimit the prefix.
-        const upper = ref.path ? ref.path.slice(0, -1) + "0" : null;
-        folders.set(key, [snapshot, ref.path, upper]);
+        const upper = target ? target.slice(0, -1) + "0" : null;
+        folders.set(key, [snapshot, target, upper]);
       } else files.set(key, [snapshot, targetHash]);
       return [{ ref, snapshot, key }];
     });
@@ -780,7 +793,9 @@ export function portableReading(
           .filter((entry) => {
             const ref = resolveDocumentLink(entry.path, entry.href, linkRoots);
             return (
-              ref?.path === path && (!ref.snapshot || ref.snapshot === run.id)
+              ref &&
+              composed(ref.path) === path &&
+              (!ref.snapshot || ref.snapshot === run.id)
             );
           })
           .map(({ path }) => path),

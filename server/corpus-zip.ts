@@ -3,7 +3,7 @@ import { Readable } from "node:stream";
 import { crc32 } from "node:zlib";
 import type { CorpusAccess } from "./corpus-blobs.ts";
 import { blobKey } from "./corpus-blobs.ts";
-import type { CorpusEntry } from "../shared/corpus.ts";
+import { composed, type CorpusEntry } from "../shared/corpus.ts";
 import { CorpusError, requireCorpus, safeCorpusPath } from "./corpus.ts";
 
 type ArchiveSource = Pick<CorpusEntry, "bytes" | "sha256"> & {
@@ -72,6 +72,16 @@ function open(access: Pick<CorpusAccess, "blobs">, file: ArchiveSource) {
     ),
   );
 }
+/** Prefer the exact name, then the same name with other accent forms. */
+export function archiveMember<T extends { path: string }>(
+  members: readonly T[],
+  name: string,
+) {
+  return (
+    members.find(({ path }) => path === name) ??
+    members.find(({ path }) => composed(path) === composed(name))
+  );
+}
 export async function inspectCorpusZip(
   access: Pick<CorpusAccess, "blobs">,
   file: ArchiveSource,
@@ -133,11 +143,15 @@ export async function openCorpusZip(
       });
       zip.readEntry();
     });
+    const names = new Map(
+      members.map(({ path }) => [composed(path), path] as const).reverse(),
+    );
     let closed = false;
     return {
       members,
       async read(member: string, limit = 24 * 1024 * 1024) {
-        const entry = entries.get(member);
+        const entry =
+          entries.get(member) ?? entries.get(names.get(composed(member))!);
         if (!entry) return undefined;
         requireCorpus(
           entry.uncompressedSize <= limit,

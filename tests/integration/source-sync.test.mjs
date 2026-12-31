@@ -6,11 +6,12 @@ import { join } from "node:path";
 import { setTimeout } from "node:timers/promises";
 import test from "node:test";
 import { createApp } from "../../server/app.ts";
-import { createCorpus } from "../../server/corpus.ts";
+import { CorpusError, createCorpus } from "../../server/corpus.ts";
 import { CorpusSourceError } from "../../server/corpus-sources/source.ts";
 import { directorySource } from "../../server/corpus-sources/directory.ts";
 import { configuredCorpusSource } from "../../server/corpus-sources/index.ts";
 import { nodeCorpus } from "../../server/node-corpus.ts";
+import { createCorpusSync, sourceIdentity } from "../../server/source-sync.ts";
 import { openStore } from "../../server/store.ts";
 
 const token = "a".repeat(32);
@@ -252,6 +253,117 @@ test("provider failures spaced by received files do not exhaust the retries", as
   }
   assert.equal(sync.status().job.state, "complete");
   assert.equal(failures, 5);
+});
+
+test("a sync blocked by an open reading resumes without another request", async (t) => {
+  const { state, db } = await fixture(t);
+  const store = openStore(db);
+  t.after(() => store.close());
+  let revision = "1";
+  let failures = 0;
+  let inventories = 0;
+  const { access, sync, tick } = await nodeCorpus(
+    store,
+    {
+      kind: "directory",
+      identity: "fixture",
+      async inventory() {
+        inventories++;
+        return [
+          {
+            id: "a",
+            path: "a.txt",
+            revision,
+            bytes: 8,
+            mime: "text/plain",
+            modifiedAt: null,
+          },
+        ];
+      },
+      async open() {
+        if (failures-- > 0)
+          throw new CorpusSourceError("CORPUS_SOURCE_RATE_LIMITED");
+        return new Response(`version${revision}`).body;
+      },
+    },
+    state,
+    { CAHIER_CORPUS_STORAGE_LIMIT: "16" },
+  );
+  t.after(() => sync.stop());
+  // Two versions fill the storage. Only the first one can be removed.
+  for (revision of ["1", "2"]) {
+    sync.queue();
+    assert.equal((await waitForJob(sync)).state, "complete");
+    access.corpus.publishNow(access.corpus.pending().runId);
+  }
+  const first = access.corpus.history(access.corpus.find("a.txt").libraryId)[1];
+  const { sha256 } = access.corpus.find("a.txt", first.snapshot);
+  const reading = await access.blobs.get(`sha256/${sha256}`);
+  revision = "3";
+  let now = new Date("2030-07-01T10:00:00Z");
+  const settle = async () => {
+    for (let attempt = 0; attempt < 250; attempt++) {
+      const { job } = sync.status();
+      if (job.state !== "running") return job;
+      await setTimeout(10);
+    }
+    assert.fail("La synchronisation n’a pas rendu de résultat.");
+  };
+  sync.queue();
+  for (let wait = 0; wait < 5; wait++) {
+    const job = await settle();
+    assert.equal(job.error, "CORPUS_RETENTION_RETRY_REQUIRED");
+    assert.equal(job.state, "queued");
+    assert.ok(Date.parse(job.retryAt) > Date.parse(job.at));
+    assert.equal(job.attempts, 0);
+    now = new Date(Math.max(now, Date.parse(job.retryAt)) + 60_000);
+    await tick(now);
+  }
+  assert.equal(access.storage().cleanup.retryAt, null);
+  // The source is not read again as long as the reading blocks the cleanup.
+  await settle();
+  const read = inventories;
+  await tick((now = new Date(now.getTime() + 3_600_000)));
+  assert.equal((await settle()).state, "queued");
+  assert.equal(inventories, read);
+  await reading.body.cancel();
+  // Waiting for space does not use up the retries of the source.
+  failures = 1;
+  for (let attempt = 0; attempt < 10; attempt++) {
+    const job = await settle();
+    if (job.state !== "queued") break;
+    now = new Date(Math.max(now, Date.parse(job.retryAt)) + 60_000);
+    await tick(now);
+  }
+  assert.equal(sync.status().job.state, "complete");
+  assert.equal(access.corpus.pending().files, 1);
+});
+
+test("a sync without a cleanup date tries again after a default delay", async (t) => {
+  const { directory, state, db } = await fixture(t);
+  await writeFile(join(directory, "a.txt"), "a");
+  const store = openStore(db);
+  t.after(() => store.close());
+  const source = directorySource(directory);
+  const sync = await createCorpusSync({
+    source,
+    store,
+    corpus: createCorpus(store, { sourceId: sourceIdentity(source) }),
+    blobs: {
+      prepare() {
+        throw new CorpusError("CORPUS_RETENTION_RETRY_REQUIRED");
+      },
+    },
+    staging: state,
+    anticipate() {},
+    cleanup: () => ({ state: "idle", retryAt: null }),
+  });
+  t.after(() => sync.stop());
+  sync.queue();
+  while (sync.status().job.state === "running") await setTimeout(10);
+  const { job } = sync.status();
+  assert.equal(job.state, "queued");
+  assert.equal(Date.parse(job.retryAt) - Date.parse(job.at), 60_000);
 });
 
 test("a generic source cannot silently replace a legacy Work snapshot", async (t) => {

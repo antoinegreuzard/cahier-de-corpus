@@ -10,19 +10,21 @@ test("document criteria survive direct reload and history; debounced typing reta
   page,
 }) => {
   const headers = { authorization: `Bearer ${process.env.E2E_ADMIN_TOKEN}` };
+  // A saved address may use decomposed accents.
+  const folder = "Relevés/".normalize("NFD");
   await page.request.post("/api/admin/import", {
     headers,
     data: {
       documents: [
         {
-          sourceKey: "Lecture/etude.md",
+          sourceKey: `${folder}etude.md`,
           filename: "etude.md",
           title: "Essai de recherche documentaire",
           content: "# Étude\n\ncomparaison spéciale",
           category: "travaux",
         },
         {
-          sourceKey: "Lecture/mesure.csv",
+          sourceKey: `${folder}mesure.csv`,
           filename: "mesure.csv",
           title: "Essai de recherche données",
           content: "colonne,valeur\nmesure,4",
@@ -33,11 +35,13 @@ test("document criteria survive direct reload and history; debounced typing reta
   });
   await page.request.post("/api/admin/publish", { headers, data: {} });
   await login(page);
-  await page.goto("/documents?folder=Lecture%2F&format=md&sort=size&q=Essai");
+  await page.goto(
+    `/documents?folder=${encodeURIComponent(folder)}&format=md&sort=size&q=Essai`,
+  );
   await expect(page.locator(".document-card")).toHaveCount(1);
   await expect(
     page.getByRole("combobox", { name: "Dossier", exact: true }),
-  ).toHaveValue("Lecture/");
+  ).toHaveValue(folder.normalize("NFC"));
   await expect(
     page.getByRole("combobox", { name: "Format", exact: true }),
   ).toHaveValue("md");
