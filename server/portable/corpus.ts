@@ -12,11 +12,7 @@ import {
 } from "../corpus.ts";
 import { localDate, localParts, nextPublication } from "../schedule.ts";
 import { composed, type CorpusEntry } from "../../shared/corpus.ts";
-import type {
-  SqlDatabase,
-  SqlExecutor,
-  SqlValue,
-} from "../portable-db/database.ts";
+import type { SqlDatabase, SqlExecutor } from "../portable-db/database.ts";
 import type { PortableBlobStore } from "./blobs.ts";
 import { advanceInventory, discardInventory } from "./inventory.ts";
 import { portablePublications } from "./publications.ts";
@@ -36,7 +32,7 @@ import {
   storeTerms,
 } from "./search-index.ts";
 import {
-  insertRows,
+  insertManyRows,
   lockedSetting,
   lockSettings,
   setSetting,
@@ -49,6 +45,8 @@ import {
 export const collectorPartBytes = 2 * 1024 * 1024;
 const claimMs = 10 * 60 * 1000;
 const reuseBatch = 64;
+const entryBatch = 2000;
+const knownBatch = 5000;
 const collectorIdleMs = 24 * 60 * 60 * 1000;
 const nowIso = (date: Date) => date.toISOString();
 const newId = () => randomUUID().replaceAll("-", "");
@@ -132,6 +130,7 @@ type Part = {
   part_no: number;
   content_hash: string;
 };
+type KnownEntry = Omit<PortableEntry, "path" | "metadata">;
 type Original = {
   content_hash: string;
   storage_key: string;
@@ -162,11 +161,46 @@ export function portableCorpus(
       await tx.query<PortableRun>("SELECT * FROM cahier_runs WHERE id=?", [id])
     )[0];
   }
-  async function rows(id: string, tx: SqlExecutor = db) {
-    return tx.query<PortableEntry>(
-      "SELECT * FROM cahier_entries WHERE run_id=? ORDER BY file_id",
+  // libSQL refuses an answer of more than 10 MB, less than a large inventory.
+  async function readEntries<Row extends { file_id: string }>(
+    tx: SqlExecutor,
+    id: string,
+    columns: string,
+    limit: number,
+  ) {
+    const entries: Row[] = [];
+    let page: Row[];
+    do {
+      page = await tx.query<Row>(
+        `SELECT ${columns} FROM cahier_entries
+         WHERE run_id=? AND file_id>? ORDER BY file_id LIMIT ${limit}`,
+        [id, entries.at(-1)?.file_id || ""],
+      );
+      for (const entry of page) entries.push(entry);
+    } while (page.length === limit);
+    return entries;
+  }
+  const rows = (id: string) =>
+    readEntries<PortableEntry>(db, id, "*", entryBatch);
+  // Without the paths and metadata, more entries fit in an answer.
+  const knownEntries = (id: string, tx: SqlExecutor) =>
+    readEntries<KnownEntry>(
+      tx,
+      id,
+      "file_id,fingerprint,version_no,content_hash,storage_key,byte_count",
+      knownBatch,
+    );
+  const missingEntries = (id: string, tx: SqlExecutor = db) =>
+    tx.query<{ file_id: string }>(
+      "SELECT file_id FROM cahier_entries WHERE run_id=? AND content_hash IS NULL ORDER BY file_id",
       [id],
     );
+  async function fileCount(id: string, tx: SqlExecutor = db) {
+    const [count] = await tx.query<{ files: number }>(
+      "SELECT COUNT(*) AS files FROM cahier_entries WHERE run_id=?",
+      [id],
+    );
+    return Number(count.files);
   }
   async function find(id: string, path: string) {
     // Every inventory stores composed paths.
@@ -265,7 +299,7 @@ export function portableCorpus(
     await storeInventoryEntries(
       id,
       entries,
-      base ? await rows(base.id, tx) : [],
+      base ? await knownEntries(base.id, tx) : [],
       tx,
     );
     await tx.execute(
@@ -350,16 +384,20 @@ export function portableCorpus(
       return !complete;
     });
   }
-  const insertEntries = (tx: SqlExecutor, entries: SqlValue[][]) =>
-    insertRows(
+  const insertEntries = (
+    tx: SqlExecutor,
+    entries: (string | number | null)[][],
+  ) =>
+    insertManyRows(
       tx,
+      db.dialect,
       "INSERT INTO cahier_entries(run_id,file_id,path_hash,path,metadata,fingerprint,version_no,content_hash,storage_key,byte_count)",
       entries,
     );
   async function storeInventoryEntries(
     id: string,
     entries: ManifestSource[],
-    previousRows: PortableEntry[],
+    previousRows: KnownEntry[],
     tx: SqlExecutor,
   ) {
     const previous = new Map(previousRows.map((file) => [file.file_id, file]));
@@ -428,15 +466,11 @@ export function portableCorpus(
       const published = await lockedSetting(tx, "published");
       if (requested === published) {
         const previous = await run(published, tx);
-        const [count] = await tx.query<{ files: number }>(
-          "SELECT COUNT(*) AS files FROM cahier_entries WHERE run_id=?",
-          [published],
-        );
         return {
           runId: published,
           publishedAt: previous?.published_at,
           replayed: true,
-          files: Number(count.files),
+          files: await fileCount(published, tx),
         };
       }
       const pending = requested
@@ -1095,16 +1129,15 @@ export function portableCorpus(
     const offsets = new Map(
       counts.map(({ file_id, count }) => [file_id, Number(count)]),
     );
+    const ids = new Map(manifest.entries.map(({ id }) => [fileId(id), id]));
     return {
       runId,
       ready: false,
-      missing: (await rows(runId))
-        .filter((row) => !row.content_hash)
-        .map((row) => ({
-          id: asRecord(row).id,
-          fileId: row.file_id,
-          nextPart: offsets.get(row.file_id) || 0,
-        })),
+      missing: (await missingEntries(runId)).map(({ file_id }) => ({
+        id: ids.get(file_id)!,
+        fileId: file_id,
+        nextPart: offsets.get(file_id) || 0,
+      })),
     };
   }
   /**
@@ -1242,7 +1275,7 @@ export function portableCorpus(
   }
   async function collectorFinish(runId: string, files: ManifestSource[]) {
     requireCorpus(external, "CORPUS_COLLECTOR_DISABLED");
-    const { hash } = prepareInventory(files);
+    const { hash, entries } = prepareInventory(files);
     await db.transaction(async (tx) => {
       requireCorpus(
         (await lockedSetting(tx, "active")) === runId,
@@ -1262,11 +1295,13 @@ export function portableCorpus(
       const bytes = new Map(
         parts.map(({ file_id, bytes }) => [file_id, Number(bytes)]),
       );
+      // The same inventory was stored when this run was opened.
+      const expected = new Map(
+        entries.map(({ id, bytes }) => [fileId(id), bytes]),
+      );
       requireCorpus(
-        (await rows(runId, tx)).every(
-          (entry) =>
-            entry.content_hash ||
-            (bytes.get(entry.file_id) || 0) === asRecord(entry).bytes,
+        (await missingEntries(runId, tx)).every(
+          ({ file_id }) => (bytes.get(file_id) || 0) === expected.get(file_id),
         ),
         "CORPUS_INCOMPLETE",
       );
@@ -1283,6 +1318,7 @@ export function portableCorpus(
     queue,
     run,
     rows,
+    fileCount,
     find,
     publish,
     publications,

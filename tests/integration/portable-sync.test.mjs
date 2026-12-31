@@ -7,7 +7,10 @@ import {
   portableCorpus,
 } from "../../server/portable/corpus.ts";
 import { portableReading } from "../../server/portable/reading.ts";
-import { initializePortableSchema } from "../../server/portable/schema.ts";
+import {
+  initializePortableSchema,
+  insertManyRows,
+} from "../../server/portable/schema.ts";
 import { storeIndex, storeTerms } from "../../server/portable/search-index.ts";
 import {
   engines,
@@ -32,9 +35,16 @@ async function setup(t, driver, url, { fileLimit, collector = false } = {}) {
     // Lets a test act before a statement, within its transaction if any.
     before: async () => {},
     longest: 0,
+    largest: 0,
   };
+  async function answer(executor, sql, args) {
+    const rows = await executor.query(sql, args);
+    state.largest = Math.max(state.largest, JSON.stringify(rows).length);
+    return rows;
+  }
   const db = {
     ...engine,
+    query: (sql, args) => answer(engine, sql, args),
     async execute(sql, args) {
       await state.before(sql, engine);
       return engine.execute(sql, args);
@@ -47,7 +57,7 @@ async function setup(t, driver, url, { fileLimit, collector = false } = {}) {
         return run({
           query(sql, args) {
             count();
-            return tx.query(sql, args);
+            return answer(tx, sql, args);
           },
           async execute(sql, args) {
             count();
@@ -325,6 +335,163 @@ for (const [driver, url] of engines) {
   );
 
   test(
+    `portable ${driver} opens a large inventory while others write`,
+    { skip },
+    async (t) => {
+      const { db, state, corpus } = await setup(t, driver, url, {
+        collector: true,
+      });
+      const files = Array.from({ length: 20_000 }, (_, i) => ({
+        id: `fichier "${i}" \u{1f4c4}`,
+        path: `dossier ${i % 200}/sous-dossier/e\u0301tude fictive nume\u0301ro ${i}.txt`,
+        revision: "1",
+        modifiedAt: i % 2 ? "2030-01-01T00:00:00.000Z" : null,
+        mime: null,
+        bytes: 100,
+      }));
+      // libSQL ends a transaction of more than 5 seconds that keeps another
+      // writer waiting.
+      async function begin(input) {
+        let open = true;
+        const opened = corpus
+          .collectorBegin(input, state.now)
+          .finally(() => (open = false));
+        const others = (async () => {
+          while (open) {
+            await db.execute("UPDATE cahier_rate SET hits=hits+1");
+            await delay(20);
+          }
+        })();
+        const [result] = await Promise.allSettled([opened, others]);
+        await others;
+        if (result.status === "rejected") throw result.reason;
+        return result.value;
+      }
+      await db.execute(
+        "INSERT INTO cahier_rate(bucket,hits,expires_at) VALUES ('autre',0,'2030')",
+      );
+
+      // An interrupted opening leaves nothing behind and can run again.
+      let batches = 0;
+      state.before = async (sql) => {
+        if (/INTO cahier_entries/.test(sql) && ++batches === 3)
+          throw new Error("Database failure");
+      };
+      await assert.rejects(begin(files), /Database failure/);
+      for (const table of ["cahier_runs", "cahier_entries"])
+        assert.deepEqual(await db.query(`SELECT * FROM ${table} LIMIT 1`), []);
+
+      state.longest = 0;
+      const first = await begin(files);
+      assert.ok(state.longest <= 120, `${state.longest} statements.`);
+      assert.equal(first.ready, false);
+      assert.deepEqual(
+        first.missing.map(({ id }) => id).sort(),
+        files.map(({ id }) => id).sort(),
+      );
+      const [{ fileId }] = first.missing.filter(({ id }) => id === files[7].id);
+      const [stored] = await db.query(
+        "SELECT * FROM cahier_entries WHERE run_id=? AND file_id=?",
+        [first.runId, fileId],
+      );
+      assert.equal(stored.path, files[7].path.normalize("NFC"));
+      assert.equal(stored.path_hash, digest(stored.path));
+      assert.deepEqual(JSON.parse(stored.metadata), files[7]);
+      assert.equal(stored.fingerprint, digest(stored.metadata));
+      assert.equal(stored.version_no, 0);
+      for (const column of ["content_hash", "storage_key", "byte_count"])
+        assert.equal(stored[column], null);
+      assert.deepEqual(await begin(files), first);
+
+      // The next version keeps what the previous one holds.
+      await db.execute(
+        "UPDATE cahier_entries SET version_no=3,content_hash=fingerprint,storage_key=file_id,byte_count=100 WHERE run_id=?",
+        [first.runId],
+      );
+      await db.execute("UPDATE cahier_runs SET stage='ready' WHERE id=?", [
+        first.runId,
+      ]);
+      await db.execute("UPDATE cahier_config SET value=? WHERE name='head'", [
+        first.runId,
+      ]);
+      state.longest = 0;
+      const second = await begin(
+        files.map((file, i) => (i === 7 ? { ...file, revision: "2" } : file)),
+      );
+      assert.ok(state.longest <= 120, `${state.longest} statements.`);
+      assert.notEqual(second.runId, first.runId);
+      assert.deepEqual(second.missing, [
+        { id: files[7].id, fileId, nextPart: 0 },
+      ]);
+      const [kept] = await db.query(
+        `SELECT COUNT(*) total FROM cahier_entries WHERE run_id=? AND version_no=3
+         AND content_hash=fingerprint AND storage_key=file_id AND byte_count=100`,
+        [second.runId],
+      );
+      assert.equal(Number(kept.total), files.length - 1);
+    },
+  );
+
+  test(
+    `portable ${driver} completes and reads a large corpus`,
+    { skip },
+    async (t) => {
+      const { db, state, corpus } = await setup(t, driver, url, {
+        collector: true,
+      });
+      const reading = portableReading(db, corpus);
+      const files = Array.from({ length: 20_000 }, (_, i) => ({
+        id: `fichier-${i}`,
+        path: `dossier ${i % 200}/un sous-dossier au nom fictif assez long/document fictif ${i}.txt`,
+        revision: "1",
+        modifiedAt: "2030-01-01T00:00:00.000Z",
+        mime: "text/plain",
+        bytes: i ? 0 : 1,
+      }));
+      const { runId, missing } = await corpus.collectorBegin(files, state.now);
+      await assert.rejects(
+        corpus.collectorFinish(runId, files),
+        /CORPUS_INCOMPLETE/,
+      );
+      const { fileId } = missing.find(({ id }) => id === "fichier-0");
+      const body = Buffer.from("x");
+      await corpus.collectorPart(runId, fileId, 0, digest(body), body);
+      await corpus.collectorFinish(runId, files);
+      assert.equal((await corpus.run(runId)).stage, "sealing");
+
+      // Receiving each file is not the subject here.
+      await db.execute(
+        "UPDATE cahier_entries SET version_no=1,content_hash=fingerprint,storage_key=file_id,byte_count=1 WHERE run_id=?",
+        [runId],
+      );
+      await db.execute(
+        "UPDATE cahier_runs SET stage='published',published_at=? WHERE id=?",
+        [state.now.toISOString(), runId],
+      );
+      await db.execute(
+        "UPDATE cahier_config SET value=? WHERE name='published'",
+        [runId],
+      );
+      const stored = await corpus.rows(runId);
+      assert.deepEqual(
+        stored.map(({ path }) => path).sort(),
+        files.map(({ path }) => path).sort(),
+      );
+      assert.equal(await corpus.fileCount(runId), files.length);
+      const found = await reading.catalog(
+        new URLSearchParams({ q: "fictif 19999.txt" }),
+      );
+      assert.equal(found.corpusTotal, files.length);
+      assert.deepEqual(
+        found.files.map(({ path }) => path),
+        [files.find(({ id }) => id === "fichier-19999").path],
+      );
+      // libSQL refuses a larger answer.
+      assert.ok(state.largest < 10_000_000, `${state.largest} characters.`);
+    },
+  );
+
+  test(
     `portable ${driver} resolves many linked folders`,
     { skip },
     async (t) => {
@@ -423,6 +590,44 @@ for (const [driver, url, dialect] of [
       // MariaDB connections keep each distinct statement.
       for (let count = 3; count < 300; count += 7) await store(words(count));
       assert.ok(statements.size <= 24, `${statements.size} statements.`);
+    },
+  );
+}
+
+for (const [driver, url, dialect] of [
+  ...engines,
+  ["sqlite", null, "postgres"],
+]) {
+  const skip = driver !== "sqlite" && !url;
+  test(
+    `portable ${driver}${dialect ? ` (${dialect} statements)` : ""} inserts any number of rows with few statements`,
+    { skip },
+    async (t) => {
+      const { db } = await setup(t, driver, url);
+      const statements = new Set();
+      const counted = {
+        execute(sql, args) {
+          statements.add(sql);
+          return db.execute(sql, args);
+        },
+      };
+      let total = 0;
+      for (const count of [0, 1, 2, 3, 7, 100, 255, 256, 257, 511, 700]) {
+        const run = `lot-${count}`;
+        await insertManyRows(
+          counted,
+          dialect || db.dialect,
+          "INSERT INTO cahier_parts(run_id,file_id,part_no,content_hash,storage_key,byte_count)",
+          Array.from({ length: count }, (_, i) => [run, "f", i, "h", "k", i]),
+        );
+        total += count;
+        const [stored] = await db.query(
+          "SELECT COUNT(*) total FROM cahier_parts",
+        );
+        assert.equal(Number(stored.total), total);
+      }
+      // MariaDB connections keep each distinct statement.
+      assert.ok(statements.size <= 9, `${statements.size} statements.`);
     },
   );
 }

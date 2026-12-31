@@ -1,8 +1,11 @@
 import type {
   SqlDatabase,
+  SqlDialect,
   SqlExecutor,
   SqlValue,
 } from "../portable-db/database.ts";
+
+const jsonBatchBytes = 512 * 1024;
 
 export type ManifestSource = {
   id: string;
@@ -254,4 +257,55 @@ export async function insertRows(
       .join(",");
     await db.execute(`${statement} VALUES ${bindings}`, batch.flat());
   }
+}
+
+/**
+ * Inserts many rows with few statements, for a transaction that keeps other
+ * writers waiting: libSQL ends it after a few seconds.
+ */
+export async function insertManyRows(
+  db: SqlExecutor,
+  dialect: SqlDialect,
+  statement: string,
+  rows: (string | number | null)[][],
+) {
+  if (!rows.length) return;
+  if (dialect !== "sqlite") {
+    // A connection to MariaDB keeps every distinct statement in memory. Powers
+    // of two leave few sizes.
+    let size = 256;
+    for (let offset = 0; offset < rows.length; offset += size) {
+      while (size > rows.length - offset) size /= 2;
+      const batch = rows.slice(offset, offset + size);
+      const bindings = `(${batch[0].map(() => "?").join(",")})`;
+      await db.execute(
+        `${statement} VALUES ${batch.map(() => bindings).join(",")}`,
+        batch.flat(),
+      );
+    }
+    return;
+  }
+  // Durable SQLite accepts 100 bindings and values of 2 MB, so a batch travels
+  // as one JSON value of limited size.
+  const columns = rows[0].map(
+    (_, index) => `json_extract(value,'$[${index}]')`,
+  );
+  const insert = (batch: string[]) =>
+    db.execute(`${statement} SELECT ${columns.join(",")} FROM json_each(?)`, [
+      `[${batch.join(",")}]`,
+    ]);
+  let batch: string[] = [];
+  let bytes = 0;
+  for (const row of rows) {
+    const item = JSON.stringify(row);
+    const length = Buffer.byteLength(item) + 1;
+    if (batch.length && bytes + length > jsonBatchBytes) {
+      await insert(batch);
+      batch = [];
+      bytes = 0;
+    }
+    batch.push(item);
+    bytes += length;
+  }
+  await insert(batch);
 }

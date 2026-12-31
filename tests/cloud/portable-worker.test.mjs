@@ -377,6 +377,51 @@ test("native Cloudflare SQLite resolves more than five linked folders", async (t
   );
 });
 
+test("native Cloudflare SQLite opens an inventory larger than one stored value", async (t) => {
+  const runtime = await worker(t, nativeEntry, {
+    durableObjects: {
+      CAHIER_ARCHIVE: { className: "CahierCorpus", useSQLite: true },
+    },
+    bindings: {
+      CAHIER_DATABASE_ENGINE: "sqlite",
+      CAHIER_INGEST_TOKEN: token,
+      CORPUS_SOURCE: "directory",
+      CORPUS_SOURCE_ID: "portable-worker-fixture",
+      CAHIER_ADMIN_TOKEN: admin,
+      CAHIER_VIEWER_TOKEN: reader,
+      PUBLIC_APP_ORIGIN: origin,
+    },
+  });
+  // Durable SQLite refuses a value of more than 2 MB.
+  const files = Array.from({ length: 1500 }, (_, i) => ({
+    id: String(i),
+    path: `${"é".repeat(1000)}/${i}.txt`,
+    revision: "1",
+    modifiedAt: null,
+    mime: null,
+    bytes: 1,
+  }));
+  assert.ok(Buffer.byteLength(JSON.stringify(files)) > 2_000_000);
+  const response = await runtime.dispatchFetch(
+    `${origin}/api/corpus-ingest/begin`,
+    {
+      method: "POST",
+      headers: {
+        authorization: `Bearer ${token}`,
+        "content-type": "application/json",
+      },
+      body: JSON.stringify({ files }),
+    },
+  );
+  assert.equal(response.status, 200, await response.clone().text());
+  assert.deepEqual(
+    (await response.json()).missing
+      .map(({ id }) => Number(id))
+      .sort((a, b) => a - b),
+    files.map((_, i) => i),
+  );
+});
+
 test("native R2 multipart handles unknown lengths and rejects a wrong declared size", async (t) => {
   const runtime = await worker(
     t,
