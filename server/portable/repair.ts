@@ -25,6 +25,7 @@ export function backgroundRepair<Item extends { key: string }, Value>(
     needed,
     next,
     prepare,
+    stage,
     apply,
   }: {
     /** Setting that holds the progress, then `done`. */
@@ -34,6 +35,11 @@ export function backgroundRepair<Item extends { key: string }, Value>(
     /** The next items, in the order of their keys. */
     next: (after: string) => Promise<Item[]>;
     prepare: (item: Item) => Promise<Value>;
+    /**
+     * Writes ahead of the transaction, in short statements that may run again,
+     * what would make it too long.
+     */
+    stage?: (item: Item, value: Value) => Promise<void>;
     /** Receives null when the item could not be read in this pass. */
     apply: (tx: SqlExecutor, item: Item, value: Value | null) => Promise<void>;
   },
@@ -87,6 +93,7 @@ export function backgroundRepair<Item extends { key: string }, Value>(
         } catch {
           console.error("STORED_TEXT_REPAIR_FAILED");
         }
+        if (value !== null) await stage?.(item, value);
         const skipped = value === null && progress.pass < passes - 1;
         const following: Progress = {
           ...progress,

@@ -87,6 +87,7 @@ await check(
     "tests/integration/portable-notes.test.mjs",
     "tests/integration/portable-retention.test.mjs",
     "tests/integration/portable-resume.test.mjs",
+    "tests/integration/portable-sync.test.mjs",
     "tests/integration/portable-encoding.test.mjs",
   ],
   ({ postgres, mariadb, libsql }) => ({

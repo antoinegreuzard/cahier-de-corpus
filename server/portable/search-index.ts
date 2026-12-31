@@ -20,6 +20,7 @@ export const PORTABLE_INDEX_EXTENSIONS = [
 ];
 
 const repairBatch = 32;
+const termBatch = 1024;
 
 export const terms = (text: string) => [
   ...new Set(fold(text).match(/[\p{L}\p{N}]+/gu) || []),
@@ -85,6 +86,80 @@ async function markDamaged(tx: SqlExecutor, digest: string, kind: number) {
   );
 }
 
+/**
+ * Writes the terms of a content before `storeIndex`, which makes them count.
+ * Each statement commits alone: libSQL ends a transaction that keeps other
+ * writers waiting for a few seconds. An interrupted call can run again.
+ */
+export async function storeTerms(
+  db: SqlDatabase,
+  digest: string,
+  kind: number,
+  { text }: ReturnType<typeof readIndex>,
+) {
+  // Durable SQLite accepts 100 bindings, so a batch travels as one JSON value.
+  const json = db.dialect === "sqlite";
+  const ignore =
+    db.dialect === "mariadb"
+      ? "ON DUPLICATE KEY UPDATE kind=VALUES(kind)"
+      : "ON CONFLICT DO NOTHING";
+  async function each(
+    hashes: string[],
+    write: (batch: string[]) => Promise<unknown>,
+  ) {
+    for (let offset = 0; offset < hashes.length; offset += termBatch) {
+      const batch = hashes.slice(offset, offset + termBatch);
+      // A connection to MariaDB keeps every distinct statement in memory.
+      // Repeating a term leaves few sizes.
+      if (!json)
+        while (!Number.isInteger(Math.log2(batch.length))) batch.push(batch[0]);
+      await write(batch);
+    }
+  }
+  // Instances that index at the same time take the rows in the same order.
+  const hashes = terms(text).map(sha).sort();
+  await each(hashes, (batch) =>
+    json
+      ? db.execute(
+          `INSERT INTO cahier_search_terms(term_hash,content_hash,kind)
+           SELECT value,?,? FROM json_each(?) WHERE true ${ignore}`,
+          [digest, kind, JSON.stringify(batch)],
+        )
+      : db.execute(
+          `INSERT INTO cahier_search_terms(term_hash,content_hash,kind)
+           VALUES ${batch.map(() => "(?,?,?)").join(",")} ${ignore}`,
+          batch.flatMap((hash) => [hash, digest, kind]),
+        ),
+  );
+  const [indexed] = await db.query(
+    "SELECT 1 FROM cahier_search_bodies WHERE content_hash=? AND kind=?",
+    [digest, kind],
+  );
+  if (!indexed) return;
+  // An earlier reading of the same content may have found other terms.
+  const current = new Set(hashes);
+  const stored = await db.query<{ term_hash: string }>(
+    "SELECT term_hash FROM cahier_search_terms WHERE content_hash=? AND kind=?",
+    [digest, kind],
+  );
+  await each(
+    stored
+      .map(({ term_hash }) => term_hash)
+      .filter((hash) => !current.has(hash))
+      .sort(),
+    (batch) =>
+      db.execute(
+        `DELETE FROM cahier_search_terms WHERE content_hash=? AND kind=? AND term_hash IN (${
+          json
+            ? "SELECT value FROM json_each(?)"
+            : batch.map(() => "?").join(",")
+        })`,
+        [digest, kind, ...(json ? [JSON.stringify(batch)] : batch)],
+      ),
+  );
+}
+
+/** Completes the index of a content whose terms are stored. */
 export async function storeIndex(
   tx: SqlExecutor,
   digest: string,
@@ -93,7 +168,6 @@ export async function storeIndex(
 ) {
   for (const table of [
     "cahier_search_bodies",
-    "cahier_search_terms",
     "cahier_search_partial",
     "cahier_links",
   ])
@@ -104,11 +178,6 @@ export async function storeIndex(
   await tx.execute(
     "INSERT INTO cahier_search_bodies(content_hash,kind,body) VALUES (?,?,?)",
     [digest, kind, text],
-  );
-  await insertRows(
-    tx,
-    "INSERT INTO cahier_search_terms(term_hash,content_hash,kind)",
-    terms(text).map((token) => [sha(token), digest, kind]),
   );
   await insertRows(
     tx,
@@ -209,6 +278,14 @@ export function portableIndexRepair(
     return indexes;
   }
 
+  async function stage(
+    { key: digest }: { key: string },
+    indexes: Awaited<ReturnType<typeof read>>,
+  ) {
+    for (const [kind, index] of indexes)
+      await storeTerms(db, digest, kind, index);
+  }
+
   async function apply(
     tx: SqlExecutor,
     { key: digest }: { key: string },
@@ -230,6 +307,7 @@ export function portableIndexRepair(
     needed,
     next,
     prepare: read,
+    stage,
     apply,
   });
 }
