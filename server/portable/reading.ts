@@ -742,11 +742,17 @@ export function portableReading(
         : db.dialect === "postgres"
           ? 'e.path COLLATE "C"'
           : "e.path";
+    // Durable SQLite accepts five terms in a compound SELECT, but any number of
+    // rows in VALUES. MariaDB finds nothing with prepared values in VALUES.
+    const folderRows = (count: number) =>
+      db.dialect === "sqlite"
+        ? `VALUES ${Array(count).fill("(?,?,?)").join(",")}`
+        : Array(count).fill("SELECT ?,?,?").join(" UNION ALL ");
     for (let offset = 0; offset < folderRanges.length; offset += 30) {
       const batch = folderRanges.slice(offset, offset + 30);
       const found = await db.query<{ run_id: string; prefix: string }>(
         `WITH folders(run_id,prefix,upper_bound) AS (
-           ${batch.map(() => "SELECT ?,?,?").join(" UNION ALL ")}
+           ${folderRows(batch.length)}
          )
          SELECT f.run_id,f.prefix FROM folders f JOIN cahier_runs r ON r.id=f.run_id
          WHERE r.stage='published' AND EXISTS (

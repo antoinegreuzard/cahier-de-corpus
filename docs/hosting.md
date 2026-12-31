@@ -85,7 +85,11 @@ Le plafond des originaux et fragments se règle par installation avec `CAHIER_CO
 
 L’indexation en arrière-plan des profils historiques applique `CAHIER_INDEX_TEXT_LIMIT` en octets et les plafonds journaliers `CAHIER_INDEX_DAILY_READ_LIMIT` et `CAHIER_INDEX_DAILY_WRITE_LIMIT`. Les valeurs par défaut sont de 384 Mio, 100 000 lectures et 20 000 écritures. Les profils portables indexent les textes à la réception des fichiers. Les quotas du fournisseur de stockage et de la base restent propres au déploiement.
 
-En cas de pression, le nettoyage libère les anciens originaux qui ne sont plus protégés. Il conserve les métadonnées et les liens historiques. Le lot courant, la dernière publication, la dernière version disponible de chaque fichier et les téléchargements en cours sont protégés. Les fragments d’un dépôt inactif sont récupérables après 24 heures. Pour un transfert par collecteur, prévoir la place pour les fragments et pour l’original pendant l’assemblage. Si la place reste insuffisante, le lot en cours de réception est refusé et le corpus publié reste accessible.
+En cas de pression, le nettoyage libère les anciens originaux qui ne sont plus protégés. Il conserve les métadonnées et les liens historiques. Le lot courant, la dernière publication, la dernière version disponible de chaque fichier et les téléchargements en cours sont protégés. Les fragments d’un dépôt inactif sont récupérables après 24 heures. Pour un transfert par collecteur, prévoir la place pour les fragments et pour l’original pendant l’assemblage.
+
+Sur le profil portable, un fichier dont seules la date ou la révision changent garde l’original déjà conservé. Sa réception demande au plus une copie temporaire à la fois. Si la place manque pour cette copie, le contenu est d’abord comparé aux originaux conservés de ce fichier, sans être stocké. Un contenu réellement modifié est alors lu une seconde fois. Un fichier renommé, déplacé ou copié peut recevoir un nouvel identifiant selon la source : son contenu est alors conservé une seconde fois.
+
+Si la place reste insuffisante, le lot en cours de réception est refusé et le corpus publié reste accessible.
 
 ### Recette isolée
 

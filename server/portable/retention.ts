@@ -162,6 +162,12 @@ export function portableRetention(
     );
   }
 
+  /** Whether an original can be stored without removing another one. */
+  async function fits(bytes: number) {
+    const { stored, reserved } = await usage(db);
+    return stored + reserved + bytes <= fileLimit;
+  }
+
   async function demand(tx: SqlExecutor, now: Date) {
     const previous = JSON.parse(
       (await setting(tx, "storageDemand")) || "null",
@@ -610,6 +616,7 @@ export function portableRetention(
     failedRun,
     releaseFailed,
     pin,
+    fits,
     reserve: (key: string, wanted: number, now: Date, exact = true) =>
       allocate(key, wanted, now, exact ? "exact" : "partial"),
     extend: (key: string, wanted: number, now: Date) =>

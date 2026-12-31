@@ -292,6 +292,91 @@ test(
   (t) => collectedCorpus(t, 256 * 1024 * 1024, 120_000),
 );
 
+test("native Cloudflare SQLite resolves more than five linked folders", async (t) => {
+  const runtime = await worker(t, nativeEntry, {
+    durableObjects: {
+      CAHIER_ARCHIVE: { className: "CahierCorpus", useSQLite: true },
+    },
+    bindings: {
+      CAHIER_DATABASE_ENGINE: "sqlite",
+      CAHIER_INGEST_TOKEN: token,
+      CORPUS_SOURCE: "directory",
+      CORPUS_SOURCE_ID: "portable-worker-fixture",
+      CAHIER_ADMIN_TOKEN: admin,
+      CAHIER_VIEWER_TOKEN: reader,
+      PUBLIC_APP_ORIGIN: origin,
+    },
+  });
+  const folders = Array.from({ length: 32 }, (_, i) => `dossier-${i}/`);
+  // Enough terms for several batches of the index.
+  const terms = Array.from({ length: 2500 }, (_, i) => `terme${i}`).join(" ");
+  const files = new Map([
+    [
+      "index.md",
+      `${folders.map((folder) => `[lien](${folder})`).join("\n")}\n${terms}`,
+    ],
+    ...folders.map((folder) => [`${folder}piece.txt`, folder]),
+  ]);
+  await collectCorpus({
+    origin,
+    token,
+    source: {
+      kind: "directory",
+      identity: "portable-worker-fixture",
+      inventory: async () =>
+        [...files].map(([path, body]) => ({
+          id: path,
+          path,
+          revision: "1",
+          modifiedAt: null,
+          mime: null,
+          bytes: Buffer.byteLength(body),
+        })),
+      open: async ({ id }) => new Response(files.get(id)).body,
+    },
+    fetcher: (url, options) => runtime.dispatchFetch(url, options),
+  });
+  const request = (path, options) =>
+    runtime.dispatchFetch(origin + path, options);
+  const headers = { origin, authorization: `Bearer ${admin}` };
+  const deadline = Date.now() + 30_000;
+  for (;;) {
+    const { corpusPending } = await (
+      await request("/api/admin/status", { headers })
+    ).json();
+    if (corpusPending) {
+      const published = await request("/api/admin/publish", {
+        method: "POST",
+        headers: { ...headers, "content-type": "application/json" },
+        body: JSON.stringify({ corpusRunId: corpusPending.runId }),
+      });
+      assert.equal(published.status, 200, await published.clone().text());
+    }
+    const current = await (await request("/api/corpus", { headers })).json();
+    if (current.total) break;
+    assert.ok(Date.now() < deadline, "The corpus was not published.");
+    await delay(50);
+  }
+  const response = await request("/api/corpus/relations?path=index.md", {
+    headers,
+  });
+  assert.equal(response.status, 200, await response.clone().text());
+  assert.deepEqual(
+    (await response.json()).outgoing
+      .map(({ path, state }) => [path, state])
+      .sort(([a], [b]) => (a < b ? -1 : 1)),
+    folders.sort().map((folder) => [folder, "available"]),
+  );
+  const search = await request(
+    "/api/corpus?scope=content&q=terme0%20terme2499",
+    { headers },
+  );
+  assert.deepEqual(
+    (await search.json()).files.map(({ path }) => path),
+    ["index.md"],
+  );
+});
+
 test("native R2 multipart handles unknown lengths and rejects a wrong declared size", async (t) => {
   const runtime = await worker(
     t,

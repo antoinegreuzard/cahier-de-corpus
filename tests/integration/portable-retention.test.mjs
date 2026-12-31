@@ -662,7 +662,9 @@ for (const bytes of [4, null])
     const pinned = await corpus.storage.open(key);
     const id = await enqueue(3, "3333", bytes);
     assert.equal(await corpus.tick(clock()), false);
-    const beforeRetry = bytes === null ? 3 : 2;
+    // The content is compared once with the published original, which would
+    // need no space. It is not read again while waiting.
+    const beforeRetry = bytes === null ? 4 : 3;
     assert.equal(opened(), beforeRetry);
     const waiting = await corpus.run(id);
     assert.equal(waiting.error_code, "CORPUS_RETENTION_RETRY_REQUIRED");

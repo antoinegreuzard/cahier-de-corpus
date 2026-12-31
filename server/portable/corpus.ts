@@ -33,6 +33,7 @@ import {
   portableIndexRepair,
   readIndex,
   storeIndex,
+  storeTerms,
 } from "./search-index.ts";
 import {
   insertRows,
@@ -58,6 +59,8 @@ type Retry = {
   attempts: number;
   cursorRestarts?: number;
   capacity?: { file: string; bytes: number };
+  /** The file already compared with its stored originals, which differ. */
+  changed?: string;
 };
 
 async function retryFor(db: SqlExecutor, id: string) {
@@ -129,6 +132,15 @@ type Part = {
   part_no: number;
   content_hash: string;
 };
+type Original = {
+  content_hash: string;
+  storage_key: string;
+  byte_count: number;
+};
+const partRange = (number: number, length: number) => ({
+  offset: number * collectorPartBytes,
+  length,
+});
 
 export function portableCorpus(
   db: SqlDatabase,
@@ -441,12 +453,19 @@ export function portableCorpus(
         );
       if (!pending) return null;
       const date = nowIso(at);
-      await tx.execute(
-        requested
-          ? "UPDATE cahier_runs SET stage='published',published_at=? WHERE stage='ready'"
-          : "UPDATE cahier_runs SET stage='published',published_at=? WHERE stage='ready' AND release_at<=?",
-        requested ? [date] : [date, date],
-      );
+      // A later version can become ready meanwhile. It waits for its own turn.
+      // A failed version may stand between two ready ones.
+      for (
+        let included: PortableRun | undefined = pending;
+        included && included.stage !== "published";
+        included = included.base_id
+          ? await run(included.base_id, tx)
+          : undefined
+      )
+        await tx.execute(
+          "UPDATE cahier_runs SET stage='published',published_at=? WHERE id=? AND stage='ready'",
+          [date, included.id],
+        );
       const event = await publications.remember(tx, {
         ...pending,
         published_at: date,
@@ -483,9 +502,11 @@ export function portableCorpus(
   async function owned<T>(
     active: PortableRun,
     fn: (tx: SqlExecutor) => Promise<T>,
+    ...locks: string[]
   ) {
     return db.transaction(async (tx) => {
-      const id = await lockedSetting(tx, "active");
+      await lockSettings(tx, "active", ...locks);
+      const id = await setting(tx, "active");
       requireCorpus(
         id === active.id && (await run(id, tx))?.claim_id === active.claim_id,
         "CORPUS_TRANSFER_REPLACED",
@@ -493,71 +514,193 @@ export function portableCorpus(
       return fn(tx);
     });
   }
-  async function recordFile(
-    active: PortableRun,
-    entry: PortableEntry,
-    parts: Part[],
-    now: Date,
-  ) {
-    const key = `originals/${newId()}`;
-    const metadata = asRecord(entry);
-    const capacity =
-      metadata.bytes === null
-        ? (await retryFor(db, active.id)).capacity
-        : undefined;
-    const minimum =
-      metadata.bytes ??
-      (capacity?.file === entry.file_id ? capacity.bytes : null);
-    let reserved = await storage.reserve(
-      key,
-      minimum ?? CORPUS_FILE_LIMIT,
-      now,
-      minimum !== null,
+  async function versionOriginal(id: string, file: string) {
+    const [original] = await db.query<Original>(
+      `SELECT e.content_hash,e.storage_key,e.byte_count FROM cahier_entries e
+       JOIN cahier_corpus_objects o ON o.storage_key=e.storage_key AND o.state='ready'
+       WHERE e.run_id=? AND e.file_id=?`,
+      [id, file],
     );
+    return original;
+  }
+  /** An original of any version of a file, read again to check it. */
+  async function keptOriginal(file: string, digest: string) {
+    const [original] = await db.query<Original>(
+      `SELECT e.content_hash,e.storage_key,e.byte_count FROM cahier_entries e
+       JOIN cahier_corpus_objects o ON o.storage_key=e.storage_key AND o.state='ready'
+       WHERE e.file_id=? AND e.content_hash=? ORDER BY e.version_no DESC LIMIT 1`,
+      [file, digest],
+    );
+    if (!original) return null;
+    // The received copy replaces an original that is lost or damaged.
     const hash = createHash("sha256");
-    const excerpts: Uint8Array[] = [];
-    let bytes = 0;
-    let capacityError: CorpusError | undefined;
-    const indexable = indexablePath(entry.path);
     try {
-      const body =
-        "open" in source ? await source.open(metadata) : partStream(parts);
-      const stream = body.pipeThrough(
-        new TransformStream<Uint8Array, Uint8Array>({
-          async transform(chunk, transfer) {
-            if (indexable && bytes < PORTABLE_INDEX_LIMIT)
-              excerpts.push(chunk.slice(0, PORTABLE_INDEX_LIMIT - bytes));
-            bytes += chunk.byteLength;
-            requireCorpus(
-              bytes <= (metadata.bytes ?? CORPUS_FILE_LIMIT),
-              "FILE_SIZE_MISMATCH",
-            );
-            if (bytes > reserved) {
-              try {
-                reserved = await storage.extend(key, bytes, clock());
-              } catch (error) {
-                if (error instanceof CorpusError) capacityError = error;
-                throw error;
-              }
-            }
+      const body = await storage.open(original.storage_key);
+      if (!body) return null;
+      await body.pipeTo(
+        new WritableStream({
+          write(chunk) {
             hash.update(chunk);
-            transfer.enqueue(chunk);
           },
         }),
       );
-      await blobs.write(key, stream, metadata.bytes);
-      requireCorpus(
-        metadata.bytes === null || bytes === metadata.bytes,
-        "FILE_SIZE_MISMATCH",
-      );
-      const digest = hash.digest("hex");
-      const kind = portableIndexKind(entry.path);
-      const index = indexable
-        ? readIndex(Buffer.concat(excerpts), kind, bytes > PORTABLE_INDEX_LIMIT)
-        : undefined;
-      await owned(active, async (tx) => {
-        await storage.complete(tx, key, bytes);
-        if (external) await storage.markDirty(tx);
+    } catch {
+      return null;
+    }
+    return hash.digest("hex") === digest ? original.storage_key : null;
+  }
+  /** Part of an original, or null when its storage cannot return it. */
+  async function readOriginal(
+    key: string,
+    range: { offset: number; length: number },
+  ) {
+    try {
+      const body = await storage.open(key, range);
+      return body && new Uint8Array(await new Response(body).arrayBuffer());
+    } catch {
+      return null;
+    }
+  }
+  // Cleanup removes the other parts with their storage. These would stay as
+  // long as the original they read from.
+  async function dropSharedParts(tx: SqlExecutor, id: string, file?: string) {
+    await tx.execute(
+      `DELETE FROM cahier_parts WHERE run_id=? AND storage_key LIKE 'originals/%' ${file ? "AND file_id=?" : ""}`,
+      file ? [id, file] : [id],
+    );
+  }
+  /** Reads a file as it passes, to check and index it. */
+  function measure(
+    entry: PortableEntry,
+    parts: Part[],
+    admit: (bytes: number) => Promise<void>,
+  ) {
+    const hash = createHash("sha256");
+    const excerpts: Uint8Array[] = [];
+    const indexable = indexablePath(entry.path);
+    let bytes = 0;
+    return {
+      async open() {
+        const body =
+          "open" in source
+            ? await source.open(asRecord(entry))
+            : partStream(parts);
+        return body.pipeThrough(
+          new TransformStream<Uint8Array, Uint8Array>({
+            async transform(chunk, transfer) {
+              if (indexable && bytes < PORTABLE_INDEX_LIMIT)
+                excerpts.push(chunk.slice(0, PORTABLE_INDEX_LIMIT - bytes));
+              bytes += chunk.byteLength;
+              await admit(bytes);
+              hash.update(chunk);
+              transfer.enqueue(chunk);
+            },
+          }),
+        );
+      },
+      result() {
+        const kind = portableIndexKind(entry.path);
+        return {
+          bytes,
+          digest: hash.digest("hex"),
+          kind,
+          index: indexable
+            ? readIndex(
+                Buffer.concat(excerpts),
+                kind,
+                bytes > PORTABLE_INDEX_LIMIT,
+              )
+            : undefined,
+        };
+      },
+    };
+  }
+  // A source may announce a new revision for the same content. When storing
+  // it again would remove earlier versions, or exceed the budget, the content
+  // is first compared without being stored.
+  async function recordUnchanged(
+    active: PortableRun,
+    entry: PortableEntry,
+    parts: Part[],
+  ) {
+    const { bytes: expected } = asRecord(entry);
+    const [original] = await db.query<{ size: number | null }>(
+      `SELECT MAX(e.byte_count) size FROM cahier_entries e
+       JOIN cahier_corpus_objects o ON o.storage_key=e.storage_key AND o.state='ready'
+       WHERE e.file_id=? ${expected === null ? "" : "AND e.byte_count=?"}`,
+      [entry.file_id, ...(expected === null ? [] : [expected])],
+    );
+    if (original.size === null) return false;
+    const size = Number(original.size);
+    if (
+      (await storage.fits(size)) ||
+      (await retryFor(db, active.id)).changed === entry.file_id
+    )
+      return false;
+    let larger = false;
+    const content = measure(entry, parts, async (bytes) => {
+      larger = bytes > size;
+      requireCorpus(!larger, "FILE_SIZE_MISMATCH");
+    });
+    try {
+      await (await content.open()).pipeTo(new WritableStream());
+    } catch (error) {
+      if (!larger) throw error;
+    }
+    const received = content.result();
+    if (
+      !larger &&
+      received.bytes === (expected ?? received.bytes) &&
+      (await register(active, entry, received))
+    )
+      return true;
+    await owned(active, async (tx) =>
+      setSetting(
+        tx,
+        "retry",
+        JSON.stringify({
+          ...(await retryFor(tx, active.id)),
+          changed: entry.file_id,
+        } satisfies Retry),
+      ),
+    );
+    return false;
+  }
+  /**
+   * Records what a file contains, with an original already stored for it if
+   * there is one, else with the received copy. Returns whether one was found.
+   */
+  async function register(
+    active: PortableRun,
+    entry: PortableEntry,
+    received: ReturnType<ReturnType<typeof measure>["result"]>,
+    copy?: string,
+  ) {
+    const { bytes, digest, kind, index } = received;
+    const metadata = asRecord(entry);
+    const kept = await keptOriginal(entry.file_id, digest);
+    if (!kept && !copy) return false;
+    const incomplete =
+      index && !(await isIndexed(db, digest, kind, index)) ? index : undefined;
+    if (incomplete) await storeTerms(db, digest, kind, incomplete);
+    return owned(
+      active,
+      async (tx) => {
+        const available =
+          kept &&
+          (
+            await tx.query(
+              "SELECT storage_key FROM cahier_corpus_objects WHERE storage_key=? AND state='ready'",
+              [kept],
+            )
+          ).length > 0;
+        const key = available ? kept : copy;
+        if (!key) return false;
+        if (key === copy) await storage.complete(tx, key, bytes);
+        if (external) {
+          await dropSharedParts(tx, active.id, entry.file_id);
+          await storage.markDirty(tx);
+        }
         const prior = (
           await tx.query<PortableEntry>(
             "SELECT * FROM cahier_entries WHERE run_id=? AND file_id=?",
@@ -584,19 +727,69 @@ export function portableCorpus(
           prior?.content_hash === digest && prior.path === entry.path
             ? prior.version_no
             : Number(previous?.version || 0) + 1;
-        if (index && !(await isIndexed(tx, digest, kind, index)))
-          await storeIndex(tx, digest, kind, index);
+        if (incomplete) await storeIndex(tx, digest, kind, incomplete);
         await progressed(tx, active.id);
         await tx.execute(
           "UPDATE cahier_entries SET version_no=?,content_hash=?,storage_key=?,byte_count=? WHERE run_id=? AND file_id=?",
           [version, digest, key, bytes, active.id, entry.file_id],
         );
-      });
+        return true;
+      },
+      "storageReady",
+    );
+  }
+  async function recordFile(
+    active: PortableRun,
+    entry: PortableEntry,
+    parts: Part[],
+    now: Date,
+  ) {
+    if (await recordUnchanged(active, entry, parts)) return;
+    const key = `originals/${newId()}`;
+    const metadata = asRecord(entry);
+    const capacity =
+      metadata.bytes === null
+        ? (await retryFor(db, active.id)).capacity
+        : undefined;
+    const minimum =
+      metadata.bytes ??
+      (capacity?.file === entry.file_id ? capacity.bytes : null);
+    let reserved = await storage.reserve(
+      key,
+      minimum ?? CORPUS_FILE_LIMIT,
+      now,
+      minimum !== null,
+    );
+    let capacityError: CorpusError | undefined;
+    const content = measure(entry, parts, async (bytes) => {
+      requireCorpus(
+        bytes <= (metadata.bytes ?? CORPUS_FILE_LIMIT),
+        "FILE_SIZE_MISMATCH",
+      );
+      if (bytes > reserved) {
+        try {
+          reserved = await storage.extend(key, bytes, clock());
+        } catch (error) {
+          if (error instanceof CorpusError) capacityError = error;
+          throw error;
+        }
+      }
+    });
+    try {
+      await blobs.write(key, await content.open(), metadata.bytes);
+      const received = content.result();
+      requireCorpus(
+        metadata.bytes === null || received.bytes === metadata.bytes,
+        "FILE_SIZE_MISMATCH",
+      );
+      await register(active, entry, received, key);
     } catch (error) {
       // Only a still-reserved key can be reclaimed after an uncertain SQL acknowledgment.
       await storage.discard(key, now).catch(() => undefined);
       throw capacityError ?? error;
     }
+    // The copy stays reserved when an original with this content was found.
+    await storage.discard(key, now).catch(() => undefined);
   }
   function partStream(parts: Part[]) {
     let index = 0;
@@ -607,7 +800,13 @@ export function portableCorpus(
           controller.close();
           return;
         }
-        const body = await blobs.open(part.storage_key);
+        const body = await blobs.open(
+          part.storage_key,
+          // An unchanged part is read from the published original.
+          part.storage_key.startsWith("originals/")
+            ? partRange(Number(part.part_no), Number(part.byte_count))
+            : undefined,
+        );
         requireCorpus(body, "CORPUS_PART_MISSING");
         const chunk = new Uint8Array(await new Response(body).arrayBuffer());
         requireCorpus(
@@ -867,6 +1066,7 @@ export function portableCorpus(
           );
           await storage.markDirty(tx);
         }
+        await dropSharedParts(tx, previousId);
         await tx.execute(
           "INSERT INTO cahier_runs(id,base_id,stage,created_at) VALUES (?,?,?,?)",
           [id, (await setting(tx, "head")) || null, "queued", nowIso(now)],
@@ -904,6 +1104,34 @@ export function portableCorpus(
           nextPart: offsets.get(row.file_id) || 0,
         })),
     };
+  }
+  /**
+   * The original that already holds this part, at the same place, in the latest
+   * version or in the published one.
+   */
+  async function unchangedPart(
+    runId: string,
+    file: string,
+    number: number,
+    digest: string,
+    data: Uint8Array,
+  ) {
+    const range = partRange(number, data.length);
+    const versions = new Set([
+      (await run(runId))?.base_id,
+      await setting(db, "published"),
+    ]);
+    for (const version of versions) {
+      const original = version && (await versionOriginal(version, file));
+      if (
+        !original ||
+        Number(original.byte_count) < range.offset + range.length
+      )
+        continue;
+      const stored = await readOriginal(original.storage_key, range);
+      if (stored && sha(stored) === digest) return original.storage_key;
+    }
+    return null;
   }
   async function collectorPart(
     runId: string,
@@ -967,6 +1195,27 @@ export function portableCorpus(
       return nextPart;
     });
     if (replay !== null) return { nextPart: replay };
+    const insertPart = (tx: SqlExecutor, key: string) =>
+      tx.execute(
+        "INSERT INTO cahier_parts(run_id,file_id,part_no,content_hash,storage_key,byte_count) VALUES (?,?,?,?,?,?)",
+        [runId, file, number, digest, key, data.length],
+      );
+    const original = await unchangedPart(runId, file, number, digest, data);
+    if (original) {
+      const nextPart = await db.transaction(async (tx) => {
+        await lockSettings(tx, "active", "storageReady");
+        const existing = await validate(tx);
+        if (existing !== null) return existing;
+        const [kept] = await tx.query(
+          "SELECT storage_key FROM cahier_corpus_objects WHERE storage_key=? AND state='ready'",
+          [original],
+        );
+        if (!kept) return null;
+        await insertPart(tx, original);
+        return number + 1;
+      });
+      if (nextPart !== null) return { nextPart };
+    }
     await storage.reserve(storageKey, data.length, now);
     try {
       await blobs.write(
@@ -978,10 +1227,7 @@ export function portableCorpus(
         const existing = await validate(tx);
         if (existing !== null) return { nextPart: existing, reused: true };
         await storage.complete(tx, storageKey, data.length);
-        await tx.execute(
-          "INSERT INTO cahier_parts(run_id,file_id,part_no,content_hash,storage_key,byte_count) VALUES (?,?,?,?,?,?)",
-          [runId, file, number, digest, storageKey, data.length],
-        );
+        await insertPart(tx, storageKey);
         return { nextPart: number + 1, reused: false };
       });
       if (outcome.reused)
