@@ -1212,6 +1212,11 @@ main {
   position: relative;
   overflow: hidden;
 }
+// The field covering the button is transparent, and so is its own outline.
+.upload-actions label:has(:focus-visible) {
+  outline: 3px solid #b9754e;
+  outline-offset: 4px;
+}
 .upload-actions input {
   position: absolute;
   opacity: 0;

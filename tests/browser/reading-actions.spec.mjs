@@ -382,3 +382,22 @@ test("without a corpus, the index panel does not load forever", async ({
   ).toBeVisible();
   await expect(page.getByText("Chargement de l’index…")).toHaveCount(0);
 });
+
+test("the import buttons show the keyboard focus", async ({ page }) => {
+  await login(page);
+  await page.goto("/administration");
+  const inputs = page.locator(".upload-actions input");
+  await expect(inputs.first()).toBeEnabled();
+  for (let i = 0; i < (await inputs.count()); i++) {
+    const label = page.locator(".upload-actions label").nth(i);
+    const outline = () =>
+      label.evaluate((node) => getComputedStyle(node).outlineStyle);
+    expect(await outline()).toBe("none");
+    await inputs.nth(i).focus();
+    // Focus set by a script is only visible after a keyboard action.
+    await page.keyboard.press("Shift+Tab");
+    await page.keyboard.press("Tab");
+    await expect(inputs.nth(i)).toBeFocused();
+    expect(await outline()).toBe("solid");
+  }
+});
