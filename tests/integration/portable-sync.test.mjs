@@ -35,9 +35,16 @@ async function setup(t, driver, url, { fileLimit, collector = false } = {}) {
     // Lets a test act before a statement, within its transaction if any.
     before: async () => {},
     longest: 0,
+    largest: 0,
   };
+  async function answer(executor, sql, args) {
+    const rows = await executor.query(sql, args);
+    state.largest = Math.max(state.largest, JSON.stringify(rows).length);
+    return rows;
+  }
   const db = {
     ...engine,
+    query: (sql, args) => answer(engine, sql, args),
     async execute(sql, args) {
       await state.before(sql, engine);
       return engine.execute(sql, args);
@@ -50,7 +57,7 @@ async function setup(t, driver, url, { fileLimit, collector = false } = {}) {
         return run({
           query(sql, args) {
             count();
-            return tx.query(sql, args);
+            return answer(tx, sql, args);
           },
           async execute(sql, args) {
             count();
@@ -422,6 +429,65 @@ for (const [driver, url] of engines) {
         [second.runId],
       );
       assert.equal(Number(kept.total), files.length - 1);
+    },
+  );
+
+  test(
+    `portable ${driver} completes and reads a large corpus`,
+    { skip },
+    async (t) => {
+      const { db, state, corpus } = await setup(t, driver, url, {
+        collector: true,
+      });
+      const reading = portableReading(db, corpus);
+      const files = Array.from({ length: 20_000 }, (_, i) => ({
+        id: `fichier-${i}`,
+        path: `dossier ${i % 200}/un sous-dossier au nom fictif assez long/document fictif ${i}.txt`,
+        revision: "1",
+        modifiedAt: "2030-01-01T00:00:00.000Z",
+        mime: "text/plain",
+        bytes: i ? 0 : 1,
+      }));
+      const { runId, missing } = await corpus.collectorBegin(files, state.now);
+      await assert.rejects(
+        corpus.collectorFinish(runId, files),
+        /CORPUS_INCOMPLETE/,
+      );
+      const { fileId } = missing.find(({ id }) => id === "fichier-0");
+      const body = Buffer.from("x");
+      await corpus.collectorPart(runId, fileId, 0, digest(body), body);
+      await corpus.collectorFinish(runId, files);
+      assert.equal((await corpus.run(runId)).stage, "sealing");
+
+      // Receiving each file is not the subject here.
+      await db.execute(
+        "UPDATE cahier_entries SET version_no=1,content_hash=fingerprint,storage_key=file_id,byte_count=1 WHERE run_id=?",
+        [runId],
+      );
+      await db.execute(
+        "UPDATE cahier_runs SET stage='published',published_at=? WHERE id=?",
+        [state.now.toISOString(), runId],
+      );
+      await db.execute(
+        "UPDATE cahier_config SET value=? WHERE name='published'",
+        [runId],
+      );
+      const stored = await corpus.rows(runId);
+      assert.deepEqual(
+        stored.map(({ path }) => path).sort(),
+        files.map(({ path }) => path).sort(),
+      );
+      assert.equal(await corpus.fileCount(runId), files.length);
+      const found = await reading.catalog(
+        new URLSearchParams({ q: "fictif 19999.txt" }),
+      );
+      assert.equal(found.corpusTotal, files.length);
+      assert.deepEqual(
+        found.files.map(({ path }) => path),
+        [files.find(({ id }) => id === "fichier-19999").path],
+      );
+      // libSQL refuses a larger answer.
+      assert.ok(state.largest < 10_000_000, `${state.largest} characters.`);
     },
   );
 
