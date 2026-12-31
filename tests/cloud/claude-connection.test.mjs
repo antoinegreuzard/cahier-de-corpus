@@ -1,3 +1,5 @@
+import { connect } from "node:net";
+import { text } from "node:stream/consumers";
 import test from "node:test";
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
@@ -222,6 +224,23 @@ test("Claude connector: consent, direct uploads and coexistence with Library tra
       ...(method === "PUT" ? { body } : {}),
     });
 
+  // Without a Content-Length header, the Worker receives no body at all.
+  const uploadNothing = async (url, ticket) => {
+    const { hostname, port } = await mf.ready;
+    const socket = connect(Number(port), hostname);
+    socket.write(
+      [
+        `PUT ${new URL(url).pathname} HTTP/1.1`,
+        `Host: ${hostname}`,
+        `Authorization: Bearer ${ticket}`,
+        "Connection: close",
+        "\r\n",
+      ].join("\r\n"),
+    );
+    const [head, body] = (await text(socket)).split("\r\n\r\n");
+    return new Response(body, { status: Number(head.split(" ")[1]) });
+  };
+
   await t.test(
     "oversized direct lots stop before tool validation",
     async () => {
@@ -292,6 +311,7 @@ test("Claude connector: consent, direct uploads and coexistence with Library tra
   const files = {
     "Notes/alpha.md": "Alpha revu par Claude",
     "Claude/nouveau.md": "Nouveau",
+    "Claude/__init__.py": "",
   };
   const lot = Object.entries(files).map(([path, text]) => describe(path, text));
   let prepared;
@@ -299,13 +319,13 @@ test("Claude connector: consent, direct uploads and coexistence with Library tra
     prepared = await call("cahier_files_begin", { files: lot });
     assert.equal(prepared.error, undefined);
     assert.equal(prepared.state, "staging");
-    assert.deepEqual(prepared.counts, { total: 3, received: 1 });
+    assert.deepEqual(prepared.counts, { total: 4, received: 1 });
     assert.deepEqual(
       prepared.missing.map((file) => file.path).sort(),
       Object.keys(files).sort(),
     );
     const { ticket, runId } = prepared;
-    const { uploadUrl, path } = prepared.missing[0];
+    const { uploadUrl, path } = prepared.missing.find((file) => file.bytes);
     assert.ok(uploadUrl.startsWith(`${backend}/api/connect/upload/libfile_`));
     assert.equal((await upload(uploadUrl, null, files[path])).status, 401);
     assert.equal((await upload(uploadUrl, token, files[path])).status, 401);
@@ -346,14 +366,16 @@ test("Claude connector: consent, direct uploads and coexistence with Library tra
 
   await t.test("a completed lot keeps every other file", async () => {
     for (const { uploadUrl, path } of prepared.missing) {
-      const response = await upload(uploadUrl, prepared.ticket, files[path]);
+      const response = await (files[path]
+        ? upload(uploadUrl, prepared.ticket, files[path])
+        : uploadNothing(uploadUrl, prepared.ticket));
       assert.equal(response.status, 200, await response.text());
     }
     const { runId } = prepared;
     const receipt = await call("cahier_files_commit", { runId });
     assert.equal(receipt.error, undefined);
-    assert.equal(receipt.files, 3);
-    assert.equal(receipt.changed, 2);
+    assert.equal(receipt.files, 4);
+    assert.equal(receipt.changed, 3);
     assert.equal(receipt.published, false);
     assert.equal((await call("cahier_files_commit", { runId })).replayed, true);
     const again = await call("cahier_files_begin", { files: lot });

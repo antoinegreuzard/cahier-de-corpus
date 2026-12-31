@@ -161,4 +161,11 @@ test("private R2 adapter verifies bytes, deduplicates, reads ranges and only cle
   assert.equal((await objects()).length, 1);
   assert.equal((await call(abandonedKey)).status, 404);
   assert.equal(await (await call(key)).text(), original);
+
+  assert.deepEqual(await (await call(hash(""), { bytes: 0 }, "")).json(), {
+    stored: true,
+  });
+  const empty = await call(hash(""));
+  assert.equal(empty.status, 200);
+  assert.equal(await empty.text(), "");
 });

@@ -16,7 +16,7 @@ export const uploadLot = (limit: number) => ({
     .array(
       z.object({
         path,
-        bytes: z.number().int().min(1).max(CORPUS_UPLOAD_LIMIT),
+        bytes: z.number().int().min(0).max(CORPUS_UPLOAD_LIMIT),
         sha256: z.string().regex(/^[a-f0-9]{64}$/),
         mime: z.string().min(1).max(200).optional(),
       }),
