@@ -185,7 +185,7 @@ const markdown = [
       `| ${labels[key]} | ${s.files} | ${s.lines.pct} % | ${s.branches.pct} % | ${s.functions.pct} % |`,
   ),
   "",
-  "Les fichiers jamais exécutés sont inclus. Mesure V8 pour Node/Next/Chromium, Istanbul pour les Workers Cloudflare historique et portable. Les rapports détaillés HTML et LCOV sont dans l’artefact de couverture. Types seuls, styles, générateurs Python, dépendances, tests et instrumentation ne constituent pas du code applicatif JavaScript exécuté.",
+  "Les fichiers jamais exécutés sont inclus. Mesure V8 pour Node/Next/Chromium, Istanbul pour les Workers Cloudflare historique et portable. Les rapports détaillés HTML et LCOV ne sont pas joints à l’exécution : lancer `npm run coverage:full` en local pour les consulter. Types seuls, styles, générateurs Python, dépendances, tests et instrumentation ne constituent pas du code applicatif JavaScript exécuté.",
   "",
 ].join("\n");
 const published = path.join(coverageDir, "report");

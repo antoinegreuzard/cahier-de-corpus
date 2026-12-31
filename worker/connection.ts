@@ -137,7 +137,7 @@ async function receiveUpload(request: Request, env: WorkEnv, id: string) {
       ? reply(result, 422)
       : reply(uploadInstructions(env, ticket.userId, result), 200);
   }
-  if (!/^libfile_[a-zA-Z0-9]+$/.test(id) || !request.body)
+  if (!/^libfile_[a-zA-Z0-9]+$/.test(id))
     return reply({ error: "INVALID_CORPUS_UPLOAD" }, 400);
   if (Number(request.headers.get("content-length")) > CORPUS_UPLOAD_LIMIT)
     return reply({ error: "FILE_SIZE_MISMATCH" }, 413);
@@ -145,7 +145,8 @@ async function receiveUpload(request: Request, env: WorkEnv, id: string) {
   const result = (await archive(env).corpusOperation("upload", {
     runId: ticket.runId,
     libraryId: id,
-    body: request.body,
+    // An empty file is sent without a body.
+    body: request.body ?? new Blob([]).stream(),
   })) as Record<string, unknown>;
   return reply(result, "error" in result ? 422 : 200);
 }

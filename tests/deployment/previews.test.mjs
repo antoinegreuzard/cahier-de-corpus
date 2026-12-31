@@ -427,3 +427,55 @@ test("preview isolation refuses production before any API call and requires dedi
   );
   assert.equal(calls, 0);
 });
+
+test("a preview that cannot be deployed is reported as a failure", () => {
+  const { origin: api } = new URL("https://api.github.com");
+  const answers = {
+    [`/v9/projects/${previewId}`]: { id: previewId, accountId: targets.team },
+    [`/v10/projects/${previewId}/env`]: { envs: [] },
+    "/v6/deployments": { deployments: [] },
+    [`/client/v4/accounts/${targets.account}/workers/scripts`]: {
+      success: true,
+      result: [],
+    },
+    [`/repos/${targets.repo}/pulls`]: [pr],
+    [`/repos/${targets.repo}/actions/workflows/ci.yml/runs`]: {
+      workflow_runs: [
+        {
+          id: 7,
+          head_sha: pr.head.sha,
+          head_repository: { id: targets.repoId },
+          path: ".github/workflows/ci.yml",
+          conclusion: "success",
+        },
+      ],
+    },
+    [`/repos/${targets.repo}/actions/runs/7/artifacts`]: { artifacts: [] },
+  };
+  const mock = `const answers = ${JSON.stringify(answers)};
+    globalThis.fetch = async (url) => {
+      const { pathname } = new URL(url, ${JSON.stringify(api)});
+      if (!(pathname in answers)) throw new Error("Requête inattendue : " + pathname);
+      return Response.json(answers[pathname]);
+    };`;
+  const result = spawnSync(
+    process.execPath,
+    [
+      "--import",
+      `data:text/javascript,${encodeURIComponent(mock)}`,
+      "scripts/reconcile-previews.ts",
+    ],
+    {
+      encoding: "utf8",
+      env: {
+        ...process.env,
+        CAHIER_PREVIEW_VERCEL_PROJECT_ID: previewId,
+        CAHIER_PREVIEW_CLOUDFLARE_API_TOKEN: "fictif",
+        GH_TOKEN: "fictif",
+        VERCEL_TOKEN: "fictif",
+      },
+    },
+  );
+  assert.match(result.stderr, /PR 42 non déployée.*preview-worker/);
+  assert.equal(result.status, 1);
+});

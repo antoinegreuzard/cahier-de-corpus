@@ -15,7 +15,7 @@ export function IndexAdmin() {
     [busy, setBusy] = useState(false),
     [message, setMessage] = useState("");
   const tick = useRefresh();
-  const { data, error } = useData<IndexStatus | null>(
+  const { data, error, loading } = useData<IndexStatus | null>(
     "/api/search-index",
     refresh + tick.refresh,
   );
@@ -163,7 +163,9 @@ export function IndexAdmin() {
         <p role="status">
           {error
             ? "L’état de l’index est momentanément indisponible."
-            : "Chargement de l’index…"}
+            : loading
+              ? "Chargement de l’index…"
+              : "La recherche dans les textes demande un corpus. Aucun corpus n’est configuré sur cette installation."}
         </p>
       )}
       {error && (

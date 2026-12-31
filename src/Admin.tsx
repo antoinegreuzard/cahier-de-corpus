@@ -480,22 +480,36 @@ function AdminWorkspace({ overview, changed, refresh }: AdminProps) {
       return `${total.added} ajout(s), ${total.updated} nouvelle(s) version(s), ${total.unchanged} inchangé(s). Les documents attendent leur publication.`;
     });
   }
+  // When an answer is lost, sending the note again updates the one already
+  // received instead of adding a second one. Another note typed over it, with
+  // both its title and text changed, must not replace it.
+  const sent = useRef<{ id: string; title: string; content: string } | null>(
+    null,
+  );
   async function saveNote(e: FormEvent<HTMLFormElement>) {
     e.preventDefault();
     await run(async () => {
+      const { title, content } = note;
+      const last = sent.current;
+      const id =
+        last && (last.title === title || last.content === content)
+          ? last.id
+          : crypto.randomUUID();
+      sent.current = { id, title, content };
       await api<ImportResult>("/api/admin/import", {
         method: "POST",
         body: JSON.stringify({
           documents: [
             {
               ...note,
-              sourceKey: `notes/${crypto.randomUUID()}.md`,
+              sourceKey: `notes/${id}.md`,
               filename: "note-de-recherche.md",
               origin: "Note de recherche",
             },
           ],
         }),
       });
+      sent.current = null;
       setNote({
         title: "",
         content: "",

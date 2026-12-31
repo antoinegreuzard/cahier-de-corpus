@@ -20,6 +20,7 @@ import { MarkdownTable } from "./MarkdownTable.tsx";
 import { SearchFilters, useSearchControls } from "./SearchControls.tsx";
 import {
   ReadingOutline,
+  sectionLink,
   Highlight,
   rehypeHighlight,
   IndexCoverage,
@@ -330,16 +331,16 @@ function CorpusReader({
             <label>
               Historique{" "}
               <select
-                value={snap}
+                value={data.version}
                 onChange={(e) => {
                   const h = data.history.find(
-                    (h) => h.snapshot === e.target.value,
+                    (h) => String(h.version) === e.target.value,
                   )!;
                   router.push(corpusUrl(h.path, h.snapshot));
                 }}
               >
                 {data.history.map((h) => (
-                  <option key={h.snapshot} value={h.snapshot}>
+                  <option key={h.version} value={h.version}>
                     Version {h.version}
                   </option>
                 ))}
@@ -486,6 +487,9 @@ function CorpusText({
                   }
                   target={ref ? undefined : "_blank"}
                   rel="noopener noreferrer"
+                  {...(ref?.fragment && composed(ref.path) === composed(base)
+                    ? sectionLink(ref.fragment)
+                    : {})}
                 >
                   {children}
                 </AppLink>

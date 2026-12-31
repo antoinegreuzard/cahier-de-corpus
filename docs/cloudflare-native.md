@@ -44,6 +44,6 @@ Si l’autorisation OneDrive expire ou est révoquée, renouveler le jeton et sa
 
 L’inventaire d’une source distante doit tenir dans une invocation. Sur Workers Free, vérifier que les demandes de pages, de dossiers et d’authentification tiennent dans la limite de 50 sous-requêtes externes par invocation. [Limites de Cloudflare Workers](https://developers.cloudflare.com/workers/platform/limits/#subrequests)
 
-Les mêmes alarmes reprennent le nettoyage du stockage. Le budget est configurable en octets avec `CAHIER_CORPUS_STORAGE_LIMIT`. [Rétention du corpus portable](hosting.md#rétention-du-corpus-portable)
+Les mêmes alarmes reprennent le nettoyage du stockage. Le budget est configurable en octets avec `CAHIER_CORPUS_STORAGE_LIMIT`. [Limites de stockage et d’indexation](hosting.md#limites-de-stockage-et-dindexation)
 
 Pour vérification, compiler la configuration avec `npx wrangler deploy --config wrangler.corpus.jsonc --dry-run` et tester les rôles, la reprise du transfert et la publication sur un corpus fictif. Pour les grandes archives, garder une règle de cycle de vie qui annule les transferts multipart abandonnés tout en conservant les originaux validés. [Transferts multipart R2](https://developers.cloudflare.com/r2/objects/upload-objects/)

@@ -50,3 +50,22 @@ test("comparison chunks reconstruct both exact document versions", () => {
     );
   }
 });
+
+test("rewriting a long document does not freeze the comparison", () => {
+  const lines = Array.from({ length: 40_000 }, (_, i) => `${i},valeur\n`);
+  const previous = lines.join("");
+  const current = previous.replaceAll("valeur", "mesure");
+  // Without setting aside the lines found in one version only, this goes far
+  // beyond the limit.
+  assert.deepEqual(compareDocumentLines(previous, current), [
+    { kind: "removed", value: previous },
+    { kind: "added", value: current },
+  ]);
+});
+
+test("a comparison that would take too long is refused", () => {
+  const lines = Array.from({ length: 40_000 }, (_, i) => `${i}\n`);
+  const reversed = lines.toReversed().join("");
+  assert.equal(compareDocumentLines(lines.join(""), reversed), null);
+  assert.ok(compareDocumentLines("a\nb\nc\n", "c\nb\na\n"));
+});

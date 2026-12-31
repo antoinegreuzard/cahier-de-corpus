@@ -5,7 +5,16 @@ type DocumentDifference = {
   value: string;
 };
 
-export function compareDocumentLines(previous: string, current: string) {
+/** Beyond this work, a comparison would freeze the page. */
+const COMPARISON_LIMIT = 20_000_000;
+class TooDifferent extends Error {}
+
+/** Returns null when the versions are too different to be compared quickly. */
+export function compareDocumentLines(
+  previous: string,
+  current: string,
+  limit = COMPARISON_LIMIT,
+) {
   // Keep each line ending with its text, including CRLF and blank lines.
   const previousLines = previous.match(/[^\n]*\n|[^\n]+/g) ?? [];
   const currentLines = current.match(/[^\n]*\n|[^\n]+/g) ?? [];
@@ -28,18 +37,40 @@ export function compareDocumentLines(previous: string, current: string) {
     appendPart("added", currentLines, currentOffset, currentEnd);
   }
 
-  diffSequences(
-    previousLines.length,
-    currentLines.length,
-    (previousIndex, currentIndex) =>
-      previousLines[previousIndex] === currentLines[currentIndex],
-    (commonLength, previousStart, currentStart) => {
-      appendChanges(previousStart, currentStart);
-      previousOffset = previousStart + commonLength;
-      currentOffset = currentStart + commonLength;
-      appendPart("unchanged", currentLines, currentStart, currentOffset);
-    },
-  );
+  // A line absent from the other version is never common: leave it aside, or
+  // rewriting a whole document would take a time quadratic in its length.
+  const inPrevious = new Set(previousLines);
+  const inCurrent = new Set(currentLines);
+  const shared = (lines: string[], other: Set<string>) =>
+    lines.flatMap((line, index) => (other.has(line) ? [{ line, index }] : []));
+  const left = shared(previousLines, inCurrent);
+  const right = shared(currentLines, inPrevious);
+  let comparisons = 0;
+  try {
+    diffSequences(
+      left.length,
+      right.length,
+      (a, b) => {
+        if (++comparisons > limit) throw new TooDifferent();
+        return left[a].line === right[b].line;
+      },
+      (length, a, b) => {
+        for (let i = 0; i < length; i++) {
+          const { line, index } = right[b + i];
+          const previousIndex = left[a + i].index;
+          appendChanges(previousIndex, index);
+          const last = parts.at(-1);
+          if (last?.kind === "unchanged") last.value += line;
+          else parts.push({ kind: "unchanged", value: line });
+          previousOffset = previousIndex + 1;
+          currentOffset = index + 1;
+        }
+      },
+    );
+  } catch (error) {
+    if (error instanceof TooDifferent) return null;
+    throw error;
+  }
   appendChanges(previousLines.length, currentLines.length);
   return parts;
 }

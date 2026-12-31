@@ -16,7 +16,9 @@ Cette commande reconstruit l’application pour les tests, exécute les suites N
 
 `npm run verify` conserve toute la chaîne de vérification existante, puis exécute cette collecte complète. Le backend Node conserve ses seuils natifs : **95 % de lignes, 85 % de branches et 95 % de fonctions** sur les modules chargés de `server/**` et `worker/storage.ts`. Ces seuils historiques ne représentent pas la couverture de toute l’application.
 
-Sur GitHub Actions, le tableau est ajouté au résumé du job. L’artefact **`couverture-application`** conserve les rapports pendant sept jours, uniquement après validation de leur intégrité. Les traces brutes des processus et les caches de collecte ne sont pas joints. Les rapports contiennent le code source du dépôt : les conserver avec les mêmes droits d’accès que celui-ci.
+Sur macOS, les tests d’import réservés à Linux sont ignorés : la mesure est plus basse que sur la CI et proche du seuil des fonctions. Si un seuil n’est pas atteint sans test en échec, lancer séparément les scripts suivants de `verify:code` et se fier au résultat de la CI. Ne pas baisser les seuils.
+
+Sur GitHub Actions, le tableau est ajouté au résumé du job. Aucun rapport n’est joint à l’exécution : lancer `npm run coverage:full` en local pour consulter les détails. Les rapports contiennent le code source du dépôt : les conserver avec les mêmes droits d’accès que celui-ci.
 
 ## Périmètre et méthode
 
