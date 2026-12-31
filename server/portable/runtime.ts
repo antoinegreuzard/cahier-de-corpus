@@ -243,7 +243,7 @@ export async function createPortableRuntime(
         run?.stage === "ready"
           ? {
               runId: run.id,
-              files: (await corpus.rows(run.id)).length,
+              files: await corpus.fileCount(run.id),
               releaseAt: run.release_at,
             }
           : null,
