@@ -106,3 +106,56 @@ test("a failed comparison is announced, and its message leaves on the next try",
   await expect(page.locator(".diff .removed")).toHaveText("− Ligne ancienne.");
   await expect(alert).toHaveCount(0);
 });
+
+test("saving a note again after a lost answer does not add a second one", async ({
+  page,
+}) => {
+  await login(page);
+  await page.goto("/administration");
+  const keys = [];
+  let lost = false;
+  await page.route("**/api/admin/import", async (route) => {
+    keys.push(route.request().postDataJSON().documents[0].sourceKey);
+    if (lost) return route.continue();
+    lost = true;
+    // The server has saved the note when the connection drops.
+    expect((await route.fetch()).ok()).toBe(true);
+    await route.abort("connectionreset");
+  });
+  const title = page.getByLabel("Titre", { exact: true });
+  const content = page.getByLabel("Contenu · Markdown accepté");
+  const save = page.getByRole("button", { name: "Enregistrer la note" });
+  const saved = page.locator(".notice[role=status]");
+  await title.fill("Note sans réponse");
+  await content.fill("Une seule fois.");
+  await save.click();
+  await expect(page.locator(".notice[role=alert]")).toBeVisible();
+  await expect(content).toHaveValue("Une seule fois.");
+  await save.click();
+  await expect(saved).toContainText("enregistrée");
+  await expect(title).toHaveValue("");
+  expect(keys).toHaveLength(2);
+  expect(keys[1]).toBe(keys[0]);
+  const status = await (await page.request.get("/api/admin/status")).json();
+  expect(
+    status.documents.filter((d) => d.title === "Note sans réponse"),
+  ).toHaveLength(1);
+
+  // Another note typed over the one whose answer was lost.
+  lost = false;
+  await title.fill("Première note");
+  await content.fill("Premier texte.");
+  await save.click();
+  await expect(page.locator(".notice[role=alert]")).toBeVisible();
+  await title.fill("Une autre note");
+  await content.fill("Un autre texte.");
+  await save.click();
+  await expect(title).toHaveValue("");
+  expect(new Set(keys).size).toBe(3);
+  const after = await (await page.request.get("/api/admin/status")).json();
+  expect(
+    after.documents
+      .map((d) => d.title)
+      .filter((name) => ["Première note", "Une autre note"].includes(name)),
+  ).toHaveLength(2);
+});
