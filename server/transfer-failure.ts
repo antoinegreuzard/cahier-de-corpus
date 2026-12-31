@@ -20,6 +20,11 @@ export function transferFailure(
   return fallback;
 }
 
+// Cloudflare renews its daily quotas at 00:00 UTC.
+export function dailyQuotaReset(now = Date.now()) {
+  return new Date(now).setUTCHours(24, 0, 1, 0);
+}
+
 export function isDailyCorpusQuota(code: string) {
   return (
     code === "CORPUS_DAILY_READ_LIMIT" || code === "CORPUS_DAILY_WRITE_LIMIT"

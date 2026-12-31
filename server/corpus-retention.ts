@@ -5,7 +5,11 @@ import {
   CORPUS_DATABASE_BUDGET,
   CORPUS_STORAGE_BUDGET,
 } from "./corpus-limits.ts";
-import { isDailyCorpusQuota, transferFailure } from "./transfer-failure.ts";
+import {
+  dailyQuotaReset,
+  isDailyCorpusQuota,
+  transferFailure,
+} from "./transfer-failure.ts";
 import type { CorpusStorageStatus } from "../shared/corpus.ts";
 
 export { CORPUS_DATABASE_BUDGET, CORPUS_STORAGE_BUDGET };
@@ -314,10 +318,9 @@ export function createCorpusRetention(
 
   function pauseForQuota(code: string, now = Date.now()) {
     if (!background || !isDailyCorpusQuota(code)) return;
-    const reset = new Date(now);
-    reset.setUTCHours(24, 0, 1, 0);
-    if (job.quotaCode === code && job.nextAt === reset.getTime()) return;
-    const paused = { ...job, quotaCode: code, nextAt: reset.getTime() };
+    // A refusal at the very end of a pause must not add a day to it.
+    if (job.quotaCode && job.nextAt !== null && job.nextAt > now) return;
+    const paused = { ...job, quotaCode: code, nextAt: dailyQuotaReset(now) };
     try {
       save(paused);
     } catch (error) {

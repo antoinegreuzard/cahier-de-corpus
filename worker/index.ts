@@ -42,6 +42,7 @@ import {
 import { readCorpusPack, PACK_LIMIT } from "../server/corpus-pack.ts";
 import { downloadWorkFile } from "../server/work-file.ts";
 import {
+  dailyQuotaReset,
   isDailyCorpusQuota,
   transferFailure,
 } from "../server/transfer-failure.ts";
@@ -94,6 +95,25 @@ type RetentionEnvironment = Env &
     CAHIER_LIBRARY_SCOPE?: string;
   };
 
+function quotaRefusal(error: unknown) {
+  if (!isDailyCorpusQuota(transferFailure(error))) return null;
+  const wait = Math.ceil((dailyQuotaReset() - Date.now()) / 1000);
+  return {
+    body: {
+      error:
+        "Le quota journalier de Cloudflare est atteint. Réessayez après minuit UTC.",
+    },
+    headers: { "Cache-Control": "no-store", "Retry-After": String(wait) },
+  };
+}
+// Once the daily quota is spent, Cloudflare refuses to start the archive: no
+// route can answer until the reset.
+function quotaUnavailable(error: unknown) {
+  const quota = quotaRefusal(error);
+  if (!quota) throw error;
+  return Response.json(quota.body, { status: 503, headers: quota.headers });
+}
+
 // Names, inside the Durable Object only, the body that replaces an empty one.
 const BODY_HEADER = "x-cahier-body";
 
@@ -131,6 +151,8 @@ export class CahierArchive extends DurableObject<RetentionEnvironment> {
   private corpusRetention!: ReturnType<typeof createCorpusRetention>;
   private reading!: ContentIndex;
   private corpusR2: CorpusR2Rollout | null = null;
+  // When to set again an alarm that the daily quota refused.
+  private alarmRetry: number | null = null;
   constructor(ctx: DurableObjectState, env: RetentionEnvironment) {
     super(ctx, env);
     this.ready = ctx.blockConcurrencyWhile(async () => {
@@ -295,13 +317,16 @@ export class CahierArchive extends DurableObject<RetentionEnvironment> {
           totalBytes: 20 * 1024 * 1024,
         },
       });
-      const errorHandler: ErrorRequestHandler = (error, req, res, _next) =>
+      const errorHandler: ErrorRequestHandler = (error, req, res, _next) => {
+        const quota = quotaRefusal(error);
+        if (quota) return res.status(503).set(quota.headers).json(quota.body);
         res.status(error.status || 500).json({
           error:
             error.status === 413
               ? "Lot trop volumineux."
               : "La requête a échoué.",
         });
+      };
       app.use(errorHandler);
       const server = createServer(app).listen(0);
       const address = server.address();
@@ -311,14 +336,27 @@ export class CahierArchive extends DurableObject<RetentionEnvironment> {
       if (preview) await seedPreview(this.store, this.corpus, this.corpusBlobs);
       else {
         this.corpusRetention.wake();
-        tick(this.store);
-        if (!this.corpusR2) this.corpus.publishDue();
+        // Reading must stay possible when only the writes are refused.
+        try {
+          tick(this.store);
+          if (!this.corpusR2) this.corpus.publishDue();
+        } catch (error) {
+          this.pauseForQuota(error);
+        }
         await this.schedule();
       }
     });
   }
-  async fetch(request: Request) {
+  private async started() {
     await this.ready;
+    // Without an alarm, only a request can resume the background work.
+    if (this.alarmRetry !== null && this.alarmRetry <= Date.now()) {
+      this.alarmRetry = null;
+      this.ctx.waitUntil(this.schedule());
+    }
+  }
+  async fetch(request: Request) {
+    await this.started();
     const response = await handleAsNodeRequest(this.port, request);
     const id = response.headers.get(BODY_HEADER);
     if (!id) return response;
@@ -332,7 +370,7 @@ export class CahierArchive extends DurableObject<RetentionEnvironment> {
     return new Response(null, { status, headers });
   }
   async connectionIdentity(cookie: string) {
-    await this.ready;
+    await this.started();
     const [id] = sessionCookieValues(
       cookie,
       sessionCookieNames(this.env.CAHIER_PREVIOUS_NAMESPACE),
@@ -346,11 +384,11 @@ export class CahierArchive extends DurableObject<RetentionEnvironment> {
       : null;
   }
   async connectionUserId() {
-    await this.ready;
+    await this.started();
     return this.store.getSetting("instanceId");
   }
   async libraryStatus() {
-    await this.ready;
+    await this.started();
     if (!this.library) return { error: "LIBRARY_SCOPE_NOT_CONFIGURED" };
     try {
       return this.library.transfers.status();
@@ -362,7 +400,7 @@ export class CahierArchive extends DurableObject<RetentionEnvironment> {
     }
   }
   async libraryPreview(bytes: Uint8Array) {
-    await this.ready;
+    await this.started();
     if (!this.library) return { error: "LIBRARY_SCOPE_NOT_CONFIGURED" };
     const { transfers, folderId, folderPath, scope } = this.library;
     try {
@@ -382,7 +420,7 @@ export class CahierArchive extends DurableObject<RetentionEnvironment> {
     }
   }
   async libraryApply(bytes: Uint8Array, proposalId: string) {
-    await this.ready;
+    await this.started();
     if (!this.library) return { error: "LIBRARY_SCOPE_NOT_CONFIGURED" };
     const { transfers, folderId, folderPath, scope } = this.library;
     try {
@@ -454,9 +492,7 @@ export class CahierArchive extends DurableObject<RetentionEnvironment> {
       else await this.reading.step(now);
       return publication;
     } catch (error) {
-      const code = transferFailure(error);
-      if (!isDailyCorpusQuota(code)) throw error;
-      this.corpusRetention.pauseForQuota(code);
+      this.pauseForQuota(error);
       return null;
     } finally {
       await this.schedule();
@@ -467,39 +503,52 @@ export class CahierArchive extends DurableObject<RetentionEnvironment> {
       ? Number(this.store.getSetting("corpusR2PublicationRetry") || 0)
       : 0;
   }
+  private pauseForQuota(error: unknown) {
+    const code = transferFailure(error);
+    if (!isDailyCorpusQuota(code)) throw error;
+    this.corpusRetention.pauseForQuota(code);
+  }
+  private nextAlarm() {
+    const now = Date.now();
+    const quotaUntil = this.corpusRetention.quotaUntil();
+    if (quotaUntil !== null && quotaUntil > now) return quotaUntil;
+    const pending = this.corpus.pending();
+    return Math.min(
+      Date.parse(nextPublication(new Date(now))),
+      pending
+        ? Math.max(
+            now + 1000,
+            Date.parse(pending.releaseAt),
+            this.r2PublicationRetry(),
+          )
+        : Infinity,
+      this.reading.next() ?? Infinity,
+      this.corpusRetention.next() ?? Infinity,
+      this.corpusR2?.nextCleanup() ?? Infinity,
+    );
+  }
   private async schedule() {
     if (this.env.APP_ENV === "preview") {
       await this.ctx.storage.deleteAlarm();
       return;
     }
-    const now = Date.now();
-    const quotaUntil = this.corpusRetention.quotaUntil();
-    if (quotaUntil !== null && quotaUntil > now) {
-      await this.ctx.storage.setAlarm(quotaUntil);
-      return;
+    try {
+      const current = await this.ctx.storage.getAlarm();
+      const next = this.nextAlarm();
+      // Setting an alarm costs one written row, even for the same time.
+      if (next !== current || next <= Date.now())
+        await this.ctx.storage.setAlarm(next);
+      this.alarmRetry = null;
+    } catch (error) {
+      this.pauseForQuota(error);
+      this.alarmRetry = this.corpusRetention.quotaUntil();
     }
-    const pending = this.corpus.pending();
-    await this.ctx.storage.setAlarm(
-      Math.min(
-        Date.parse(nextPublication(new Date(now))),
-        pending
-          ? Math.max(
-              now + 1000,
-              Date.parse(pending.releaseAt),
-              this.r2PublicationRetry(),
-            )
-          : Infinity,
-        this.reading.next() ?? Infinity,
-        this.corpusRetention.next() ?? Infinity,
-        this.corpusR2?.nextCleanup() ?? Infinity,
-      ),
-    );
   }
   async alarm() {
     await this.publishDue();
   }
   async corpusR2CopyBatch(run: string, index = 1) {
-    await this.ready;
+    await this.started();
     return (
       this.corpusR2?.copyBatch(run, index) ?? {
         status: "paused",
@@ -510,7 +559,7 @@ export class CahierArchive extends DurableObject<RetentionEnvironment> {
     );
   }
   async corpusOperation(operation: string, args: Record<string, unknown>) {
-    await this.ready;
+    await this.started();
     if (this.env.APP_ENV === "preview")
       return { error: "WORK_DISABLED_IN_PREVIEW" };
     const folderId = this.env.CAHIER_CORPUS_FOLDER_ID;
@@ -692,13 +741,7 @@ export class CahierArchive extends DurableObject<RetentionEnvironment> {
       }
       return { error: code };
     } finally {
-      if (previousAlarm !== this.corpusRetention.next()) {
-        await this.schedule().catch((error: unknown) => {
-          const code = transferFailure(error);
-          if (!isDailyCorpusQuota(code)) throw error;
-          this.corpusRetention.pauseForQuota(code);
-        });
-      }
+      if (previousAlarm !== this.corpusRetention.next()) await this.schedule();
     }
   }
 }
@@ -765,7 +808,9 @@ export default {
       if (!pathname.startsWith("/api/") || pathname.startsWith("/api/auth/"))
         return new Response(null, { status: 404 });
     } else {
-      const connection = await connectionRoute(request, env, ctx);
+      const connection = await connectionRoute(request, env, ctx).catch(
+        quotaUnavailable,
+      );
       if (connection) return connection;
     }
     if (pathname.startsWith("/api/")) {
@@ -785,7 +830,9 @@ export default {
         "x-cahier-client-address",
         isIP(address) ? address : "unknown",
       );
-      return archive(env).fetch(new Request(request, { headers }));
+      return archive(env)
+        .fetch(new Request(request, { headers }))
+        .catch(quotaUnavailable);
     }
     if (!["/connection.css", "/favicon.svg"].includes(pathname)) {
       const target = URL.parse(env.PUBLIC_APP_ORIGIN);

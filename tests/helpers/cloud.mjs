@@ -13,7 +13,7 @@ export function inspectArchive(mf) {
   });
 }
 
-/** @param {{port?: number, persistence?: string, archiveObject?: string, archiveNamespace?: string, admin?: string, reader?: string, oauth?: Record<string, string>, probe?: boolean, coverage?: boolean, r2?: boolean, outboundService?: (request: Request) => Promise<Response>}} [options] */
+/** @param {{port?: number, persistence?: string, archiveObject?: string, archiveNamespace?: string, admin?: string, reader?: string, oauth?: Record<string, string>, probe?: boolean, wrapper?: string, coverage?: boolean, r2?: boolean, outboundService?: (request: Request) => Promise<Response>}} [options] */
 export function createCloud({
   port,
   persistence,
@@ -24,6 +24,8 @@ export function createCloud({
   oauth = {},
   outboundService,
   probe = false,
+  // Main module placed around the compiled Worker, which it imports as "./index.js".
+  wrapper,
   r2 = false,
   coverage = process.env.CAHIER_WORKER_COVERAGE === "true",
 } = {}) {
@@ -32,18 +34,29 @@ export function createCloud({
     : ".local/worker-bundle/index.js";
   const options = convertV4MiniflareOptions({
     name: workerName,
-    modules: true,
+    modules: wrapper
+      ? [
+          { type: "ESModule", path: "wrapper.js", contents: wrapper },
+          {
+            type: "ESModule",
+            path: "index.js",
+            contents: readFileSync(bundle, "utf8"),
+          },
+        ]
+      : true,
     ...(coverage ? { inspectorPort: 0, inspectorHost: "127.0.0.1" } : {}),
-    ...(probe
-      ? {
-          script: readFileSync(bundle, "utf8").replace(
-            "  async corpusOperation(operation, args) {",
-            `  async readingDiagnostics() { await this.ready; return { databaseBytes: this.ctx.storage.sql.databaseSize, metrics: this.store.db.metrics(), alarm: await this.ctx.storage.getAlarm() }; }
+    ...(wrapper
+      ? {}
+      : probe
+        ? {
+            script: readFileSync(bundle, "utf8").replace(
+              "  async corpusOperation(operation, args) {",
+              `  async readingDiagnostics() { await this.ready; return { databaseBytes: this.ctx.storage.sql.databaseSize, metrics: this.store.db.metrics(), alarm: await this.ctx.storage.getAlarm() }; }
   async readingHistoryProbe() { await this.ready; const sql=this.ctx.storage.sql, current=this.store.getSetting('corpusPublished'); this.ctx.storage.transactionSync(()=>{for(let i=0;i<100;i++){const id='probe-history-'+i; sql.exec("INSERT INTO corpus_runs(id,manifest_hash,state,created_at) VALUES(?,?,'published','2026-01-01T00:00:00Z')",id,id);sql.exec("INSERT INTO corpus_entries(run_id,library_id,path,metadata,fingerprint,sha256,version) SELECT ?,library_id,path,metadata,fingerprint,sha256,version FROM corpus_entries WHERE run_id=?",id,current);}}); }
   async corpusOperation(operation, args) {`,
-          ),
-        }
-      : { scriptPath: bundle }),
+            ),
+          }
+        : { scriptPath: bundle }),
     compatibilityDate: "2026-10-24",
     compatibilityFlags: ["nodejs_compat", "global_fetch_strictly_public"],
     kvNamespaces: ["OAUTH_KV"],

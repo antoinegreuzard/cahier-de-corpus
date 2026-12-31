@@ -237,7 +237,8 @@
           "task": "T008",
           "tests": [
             "tests/integration/corpus-retention.test.mjs",
-            "tests/cloud/corpus.test.mjs"
+            "tests/cloud/corpus.test.mjs",
+            "tests/cloud/daily-quota.test.mjs"
           ],
           "manual": null
         },
