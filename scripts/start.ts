@@ -14,9 +14,14 @@ const cloud =
   process.env.E2E_BACKEND === "cloud" || process.argv.includes("--cloud");
 const port = settings?.port ?? Number(process.env.PORT || 3000);
 const apiPort = settings?.apiPort ?? Number(process.env.API_PORT || port + 1);
+// Browsers leave out a default port: http://127.0.0.1:80 is http://127.0.0.1.
+function browserOrigin(value: string | undefined) {
+  const url = value ? URL.parse(value) : null;
+  return url && url.href === `${url.origin}/` ? url.origin : value;
+}
 const origin =
   settings?.origin ||
-  process.env.PUBLIC_APP_ORIGIN ||
+  browserOrigin(process.env.PUBLIC_APP_ORIGIN) ||
   `http://127.0.0.1:${port}`;
 const externalBackend = process.env.CAHIER_BACKEND_URL;
 const relaySecret = externalBackend

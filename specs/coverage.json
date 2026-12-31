@@ -1237,6 +1237,7 @@
           "task": "T003",
           "tests": [
             "tests/unit/backend.test.mjs",
+            "tests/integration/compose.test.mjs",
             "tests/integration/source-sync.test.mjs"
           ]
         },
@@ -1262,6 +1263,7 @@
           "acceptance": "AC-005",
           "task": "T009",
           "tests": [
+            "tests/integration/cli.test.mjs",
             "tests/integration/portable-backup.test.mjs",
             "tests/integration/private-files.test.mjs"
           ],

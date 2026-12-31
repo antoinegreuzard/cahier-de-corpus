@@ -5,7 +5,7 @@
 ### US1 — Mettre à jour une installation existante
 
 - **AC-001 · FR-001** — Le site affiche le nouveau nom. Après redémarrage, la configuration historique retrouve l’archive, les accès, les liens, le connecteur Work, les cookies et les réglages R2 existants.
-- **AC-005 · FR-005** — Une installation Node SQLite en service est sauvegardée. La copie restaurée dans un nouveau dossier retrouve les documents publiés, les notes et leurs originaux. Un original introuvable fait échouer la commande sans laisser de sauvegarde incomplète.
+- **AC-005 · FR-005** — Une installation Node SQLite en service est sauvegardée. La copie restaurée dans un nouveau dossier retrouve les documents publiés, les notes et leurs originaux. Un original introuvable fait échouer la commande sans laisser de sauvegarde incomplète. L’import et la publication en ligne de commande refusent un répertoire qui contient des données portables, et la sauvegarde s’arrête si les deux profils y ont des données.
 
 ### US2 — Choisir une source sur une nouvelle instance
 

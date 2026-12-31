@@ -6,7 +6,11 @@ import { mkdirSync, readFileSync, writeFileSync, existsSync } from "node:fs";
 import { resolve, join } from "node:path";
 import { randomBytes } from "node:crypto";
 import { openStore } from "./store.ts";
-import { archiveDatabasePath } from "./archive-database.ts";
+import {
+  archiveDatabasePath,
+  portableDataBeside,
+  portableProfile,
+} from "./archive-database.ts";
 import { createApp } from "./app.ts";
 import { accountLoginConfig } from "./account-login.ts";
 import { tick } from "./schedule.ts";
@@ -27,13 +31,20 @@ if (engine !== "sqlite" && engine !== "postgres" && engine !== "mariadb")
   throw new Error(
     "CAHIER_DATABASE_ENGINE doit désigner SQLite, PostgreSQL ou MariaDB.",
   );
-const portableRuntime =
-  engine !== "sqlite" || process.env.CAHIER_RUNTIME === "portable";
+const portableRuntime = portableProfile();
 if (portableRuntime && !source)
   throw new Error("Une source de corpus est requise pour le profil portable.");
 if (portableRuntime && existsSync(archiveFile))
   throw new Error(
     "Le profil portable requiert un répertoire de données distinct de l’installation historique.",
+  );
+if (
+  !portableRuntime &&
+  !existsSync(archiveFile) &&
+  portableDataBeside(archiveFile, dataDir)
+)
+  throw new Error(
+    "Ce répertoire de données contient des données du profil portable. Rétablir sa configuration (CAHIER_RUNTIME=portable ou CAHIER_DATABASE_ENGINE) ou choisir un autre DATA_DIR.",
   );
 mkdirSync(dataDir, { recursive: true, mode: 0o700 });
 const tokenPath = join(dataDir, "admin-token");
