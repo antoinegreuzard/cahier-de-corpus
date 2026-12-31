@@ -5,6 +5,7 @@ import {
   mkdir,
   mkdtemp,
   readdir,
+  rename,
   rm,
   unlink,
   writeFile,
@@ -18,6 +19,7 @@ import { backupPortable } from "../../server/portable/backup.ts";
 import { privateFileBlobs } from "../../server/portable/node.ts";
 import { createPortableRuntime } from "../../server/portable/runtime.ts";
 import { openLocalSqlite } from "../../server/portable-db/sqlite.ts";
+import { openStore } from "../../server/store.ts";
 
 const origin = "https://cahier.example.test";
 const adminToken = "local-fixture-backup-admin-token-0001";
@@ -139,6 +141,25 @@ test("a missing original fails the backup and leaves no partial copy", async (t)
   assert.equal(result.status, 1);
   assert.match(result.stderr, /1 original\(aux\) introuvable/);
   assert.deepEqual(await readdir(target), []);
+});
+
+test("the command refuses to choose between two databases", async (t) => {
+  const { root, dataDir } = await instance(t);
+  const archive = join(dataDir, "archive.sqlite");
+  openStore(archive).close();
+  const target = join(root, "sauvegardes");
+  const refused = spawnSync(...cli(dataDir, target));
+  assert.equal(refused.status, 1);
+  assert.match(refused.stderr, /Deux profils ont des données/);
+  // The originals alone show that the portable database is elsewhere.
+  await rename(join(dataDir, "cahier.sqlite"), join(root, "ailleurs.sqlite"));
+  assert.match(spawnSync(...cli(dataDir, target)).stderr, /Deux profils/);
+  await assert.rejects(readdir(target), { code: "ENOENT" });
+  await rename(join(root, "ailleurs.sqlite"), join(dataDir, "cahier.sqlite"));
+
+  for (const suffix of ["", "-wal", "-shm"])
+    await rm(archive + suffix, { force: true });
+  assert.match(execFileSync(...cli(dataDir, target)), /base et 2 originaux/);
 });
 
 test("the command refuses an external database and an empty directory", async (t) => {

@@ -16,6 +16,7 @@ COPY public ./public
 COPY scripts/build.ts ./scripts/build.ts
 ARG CAHIER_BACKEND_URL
 ARG NEXT_PUBLIC_CAHIER_NAME
+ARG PUBLIC_APP_ORIGIN
 RUN npm run build
 
 FROM node:24.24.0-bookworm-slim AS runtime

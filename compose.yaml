@@ -4,6 +4,7 @@ services:
       context: .
       args:
         NEXT_PUBLIC_CAHIER_NAME: ${NEXT_PUBLIC_CAHIER_NAME:-}
+        PUBLIC_APP_ORIGIN: ${PUBLIC_APP_ORIGIN:-}
     restart: unless-stopped
     ports:
       - "127.0.0.1:${CAHIER_HOST_PORT:-3000}:3000"
@@ -11,13 +12,11 @@ services:
       - cahier-data:/data
       # Pour une synchronisation continue, monter un export local de la librairie :
       # - /chemin/export-documents:/inbox:ro
+    # Une valeur placée dans environment l’emporterait sur le fichier privé.
+    env_file:
+      - deploy/compose.env
     environment:
       PRIVATE_MODE: "true"
-      NEXT_PUBLIC_CAHIER_NAME: ${NEXT_PUBLIC_CAHIER_NAME:-}
-      # Mettre true derrière un proxy HTTPS.
-      SECURE_COOKIES: ${SECURE_COOKIES:-false}
-      # Activer uniquement si le proxy HTTPS est le seul accès au relais.
-      CAHIER_TRUSTED_PROXY: ${CAHIER_TRUSTED_PROXY:-false}
       # LIBRARY_DIR: /inbox
     init: true
 volumes:

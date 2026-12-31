@@ -1,11 +1,12 @@
 import { DatabaseSync, backup } from "node:sqlite";
 import { resolve, join } from "node:path";
 import { existsSync, mkdirSync } from "node:fs";
-import { archiveDatabasePath } from "../server/archive-database.ts";
 import {
-  backupPortable,
+  archiveDatabasePath,
   PORTABLE_DATABASE,
-} from "../server/portable/backup.ts";
+  portableDataBeside,
+} from "../server/archive-database.ts";
+import { backupPortable } from "../server/portable/backup.ts";
 // The copy holds every private document, even in a directory open to others.
 process.umask(0o077);
 const target = process.argv[2];
@@ -19,8 +20,13 @@ if (engine !== "sqlite")
 const dataDir = resolve(process.env.DATA_DIR || ".local");
 const archive = archiveDatabasePath(dataDir);
 const hasArchive = existsSync(archive);
-// Same rule as the server: the portable profile never starts beside an archive.
-const hasPortable = !hasArchive && existsSync(join(dataDir, PORTABLE_DATABASE));
+const portable = portableDataBeside(archive, dataDir);
+const hasPortable = portable === join(dataDir, PORTABLE_DATABASE);
+// Choosing one of them could report a success without the documents in use.
+if (hasArchive && portable)
+  throw new Error(
+    `Deux profils ont des données dans ce répertoire : ${archive} (historique) et ${portable} (portable). Arrêter l’instance, déplacer hors de DATA_DIR les données que le site n’utilise pas, avec les fichiers -wal et -shm d’une base, puis relancer la sauvegarde.`,
+  );
 if (!hasArchive && !hasPortable)
   throw new Error("Base de données introuvable.");
 mkdirSync(resolve(target), { recursive: true, mode: 0o700 });

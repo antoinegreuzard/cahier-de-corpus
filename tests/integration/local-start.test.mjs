@@ -30,6 +30,7 @@ test("the public relay waits for Next before reporting a healthy API", async (t)
     writeFile(
       join(backend, "index.ts"),
       `const { createServer } = require("node:http");
+require("node:fs").writeFileSync("origin", process.env.PUBLIC_APP_ORIGIN);
 createServer((_request, response) => response.end("healthy"))
   .listen(Number(process.env.PORT), "127.0.0.1");
 `,
@@ -51,7 +52,12 @@ createServer((request, response) => {
   const apiPort = await availableLoopbackPort();
   const supervisor = spawn(process.execPath, [start, "--production"], {
     cwd: directory,
-    env: { PORT: String(port), API_PORT: String(apiPort) },
+    env: {
+      PORT: String(port),
+      API_PORT: String(apiPort),
+      // The default of deploy/compose.env with CAHIER_HOST_PORT=80.
+      PUBLIC_APP_ORIGIN: "http://127.0.0.1:80",
+    },
     stdio: ["ignore", "ignore", "inherit"],
   });
   const exited = once(supervisor, "exit");
@@ -78,18 +84,11 @@ createServer((request, response) => {
   );
   assert.equal(await publicHealth(), undefined);
   assert.ok(existsSync(probed));
+  assert.equal(
+    await readFile(join(directory, "origin"), "utf8"),
+    "http://127.0.0.1",
+  );
 
   await writeFile(join(directory, "frontend-ready"), "");
   await waitFor(async () => (await publicHealth()) === 200);
-});
-
-test("Compose requires explicit trusted proxy opt-in", async () => {
-  const compose = await readFile(
-    new URL("../../compose.yaml", import.meta.url),
-    "utf8",
-  );
-  assert.match(
-    compose,
-    /^\s+CAHIER_TRUSTED_PROXY: \$\{CAHIER_TRUSTED_PROXY:-false\}$/m,
-  );
 });

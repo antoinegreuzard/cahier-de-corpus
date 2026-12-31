@@ -5,12 +5,14 @@ import {
   mkdir,
   writeFile,
   readFile,
+  readdir,
   stat,
+  symlink,
   rm,
 } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
-import { execFileSync } from "node:child_process";
+import { execFileSync, spawnSync } from "node:child_process";
 import { parseEnv, stripVTControlCharacters } from "node:util";
 import { openStore } from "../../server/store.ts";
 
@@ -68,6 +70,94 @@ test("CLI imports documents and a historical manifest, publishes once and retain
   } finally {
     store.close();
   }
+});
+
+test("import, publication and the historical server never create a second database", async (t) => {
+  const root = await mkdtemp(join(tmpdir(), "cahier-portable-cli-"));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const manifest = join(root, "lot.json");
+  await writeFile(
+    manifest,
+    JSON.stringify({ documents: [{ sourceKey: "a.md", content: "# Lot" }] }),
+  );
+  const env = { ...process.env };
+  for (const name of [
+    "CAHIER_RUNTIME",
+    "CAHIER_DATABASE_ENGINE",
+    "CAHIER_ARCHIVE_DATABASE_FILE",
+    "CORPUS_SOURCE",
+  ])
+    delete env[name];
+  const refuse = async (dataDir, args, settings, message) => {
+    const before = await readdir(dataDir);
+    const { status, stderr } = spawnSync(process.execPath, args, {
+      env: { ...env, DATA_DIR: dataDir, PORT: "0", ...settings },
+      encoding: "utf8",
+      timeout: 20_000,
+    });
+    assert.equal(status, 1, args[0]);
+    assert.match(stderr, message);
+    assert.deepEqual(await readdir(dataDir), before);
+  };
+  const commands = [["scripts/import.ts", manifest], ["scripts/publish.ts"]];
+
+  const fresh = join(root, "vide");
+  await mkdir(fresh);
+  for (const settings of [
+    { CAHIER_RUNTIME: "portable" },
+    { CAHIER_DATABASE_ENGINE: "postgres" },
+  ])
+    for (const command of commands)
+      await refuse(fresh, command, settings, /réservée au profil historique/);
+
+  // The settings can be missing from the terminal: the file is enough.
+  const portable = join(root, "portable");
+  await mkdir(portable);
+  await writeFile(join(portable, "cahier.sqlite"), "");
+  for (const command of commands)
+    await refuse(portable, command, {}, /réservée au profil historique/);
+  await refuse(portable, ["server/index.ts"], {}, /CAHIER_RUNTIME=portable/);
+
+  // PostgreSQL and MariaDB leave only the originals in this directory.
+  const external = join(root, "externe");
+  await mkdir(join(external, "originaux/originals"), { recursive: true });
+  for (const command of [...commands, ["server/index.ts"]])
+    await refuse(external, command, {}, /profil portable/);
+
+  // An archive can keep any name chosen by its installation.
+  const other = join(root, "casse");
+  for (const command of commands)
+    assert.equal(
+      spawnSync(process.execPath, command, {
+        env: {
+          ...env,
+          DATA_DIR: other,
+          CAHIER_ARCHIVE_DATABASE_FILE: "Cahier.sqlite",
+        },
+      }).status,
+      0,
+      command[0],
+    );
+  const renamed = { CAHIER_ARCHIVE_DATABASE_FILE: "cahier.sqlite" };
+  const { status, stdout } = spawnSync(process.execPath, commands[0], {
+    env: { ...env, DATA_DIR: fresh, ...renamed },
+    encoding: "utf8",
+  });
+  assert.equal(status, 0);
+  assert.equal(JSON.parse(stdout).added, 1);
+  // The same file through a link is not a second database.
+  await symlink(fresh, join(root, "lien"));
+  const linked = {
+    CAHIER_ARCHIVE_DATABASE_FILE: join(root, "lien/cahier.sqlite"),
+  };
+  for (const args of [commands[1], ["scripts/backup.ts", join(root, "copie")]])
+    assert.equal(
+      spawnSync(process.execPath, args, {
+        env: { ...env, DATA_DIR: fresh, ...linked },
+      }).status,
+      0,
+      args[0],
+    );
 });
 
 test("installation migration retains private settings and reopens the existing archive", async (t) => {

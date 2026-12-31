@@ -4,7 +4,7 @@ Le nom affiché est « Cahier de corpus » par défaut. Pour le personnaliser, r
 
 ## Docker et backend Node
 
-`docker compose up -d --build` démarre Next.js et le backend Node pour les notes et documents locaux, sur `127.0.0.1:3000`. Le volume `cahier-data` contient SQLite et les clés locales. Conserver ce volume lors des mises à jour et tester la restauration de ses sauvegardes séparément. Derrière un proxy HTTPS, définir l’origine publique de l’instance et lancer Compose avec `SECURE_COOKIES=true`. Pour tester une seconde instance sur la même machine, lui attribuer un projet Compose, un `CAHIER_HOST_PORT` et une `PUBLIC_APP_ORIGIN` distincts.
+`docker compose up -d --build` démarre Next.js et le backend Node pour les notes et documents locaux, sur `127.0.0.1:3000`. Le volume `cahier-data` contient SQLite et les clés locales. Conserver ce volume lors des mises à jour et tester la restauration de ses sauvegardes séparément. Derrière un proxy HTTPS, lancer Compose avec `PUBLIC_APP_ORIGIN=https://adresse-du-site` et `SECURE_COOKIES=true`. Sans `PUBLIC_APP_ORIGIN`, le site s’ouvre sur `http://127.0.0.1` et le port `CAHIER_HOST_PORT`. Cette origine est aussi inscrite dans l’interface à sa construction : relancer la commande avec `--build` après l’avoir changée. Pour tester une seconde instance sur la même machine, lui attribuer un projet Compose et un `CAHIER_HOST_PORT` distincts.
 
 Le relais utilise par défaut l’adresse de la connexion. Activer `CAHIER_TRUSTED_PROXY=true` uniquement si le relais Node est accessible exclusivement depuis le proxy HTTPS de confiance, y compris sur le réseau Docker. Configurer ce proxy pour qu’il renseigne l’adresse du client en dernière position dans `X-Forwarded-For`.
 
@@ -18,7 +18,7 @@ CAHIER_CORPUS_DIR=/chemin/vers/corpus docker compose -f compose.yaml -f compose.
 
 Hors Compose, démarrer Node avec les réglages ci-dessous. Le profil historique utilise `DATA_DIR/archive.sqlite` et le profil portable `DATA_DIR/cahier.sqlite`. Chacun conserve ses tâches, l’historique, les originaux et les accès dans son volume privé. Utiliser une seule instance d’API par volume. `LIBRARY_DIR` alimente les Documents avec le flux historique sous Linux lorsque `/proc/self/fd` est accessible. `CORPUS_SOURCE` alimente le corpus versionné.
 
-L’import manuel d’un dossier avec `npm run import -- /chemin/du/dossier` requiert le même accès aux descripteurs de fichiers. Sur les autres plateformes, importer une archive ZIP ou un export JSON avec `npm run import -- /chemin/du/fichier`.
+`npm run import` et `npm run publish` concernent le profil historique. Ils refusent de démarrer si les réglages ou le contenu de `DATA_DIR` désignent une installation portable : importer et publier alors depuis l’administration. L’import manuel d’un dossier avec `npm run import -- /chemin/du/dossier` requiert le même accès aux descripteurs de fichiers. Sur les autres plateformes, importer une archive ZIP ou un export JSON avec `npm run import -- /chemin/du/fichier`.
 
 | Source       | Réglages côté API                                                                                                                                                                                                                                                                                                                                                                                                                        |
 | ------------ | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
@@ -39,7 +39,7 @@ Pour initialiser OneDrive, enregistrer une application Entra avec la plateforme 
 DATA_DIR=/chemin/des/donnees node scripts/backup.ts /chemin/des/sauvegardes
 ```
 
-La commande fonctionne pendant que l’instance tourne. Pour le profil historique, elle crée un fichier `.sqlite` qui contient aussi les originaux. Pour le profil portable, elle crée un dossier avec `cahier.sqlite` et `originaux/`. Pour le restaurer, arrêter l’instance, copier le contenu de ce dossier dans un `DATA_DIR` vide, puis démarrer avec les mêmes réglages de source. Avec PostgreSQL ou MariaDB, sauvegarder la base avec les outils du moteur, puis le dossier `originaux` de `DATA_DIR`.
+La commande fonctionne pendant que l’instance tourne. Si `DATA_DIR` contient à la fois des données historiques et portables, elle s’arrête sans rien copier : déplacer d’abord hors de ce dossier celles que le site n’utilise pas. Pour le profil historique, elle crée un fichier `.sqlite` qui contient aussi les originaux. Pour le profil portable, elle crée un dossier avec `cahier.sqlite` et `originaux/`. Pour le restaurer, arrêter l’instance, copier le contenu de ce dossier dans un `DATA_DIR` vide, puis démarrer avec les mêmes réglages de source. Avec PostgreSQL ou MariaDB, sauvegarder la base avec les outils du moteur, puis le dossier `originaux` de `DATA_DIR`.
 
 Les clés d’accès (`admin-token` et `viewer-token`) et les jetons des sources ne sont pas copiés. Les conserver séparément. La sauvegarde contient les documents privés : la placer dans un stockage privé et tester sa restauration. Seul le compte qui lance la commande peut lire les fichiers créés. Les sauvegardes et les bases créées par une version antérieure gardent leurs droits : les vérifier avec `ls -l`, puis les réserver à ce compte avec `chmod -R go-rwx`, sur le fichier ou le dossier de sauvegarde et, instance arrêtée, sur le dossier de données.
 
@@ -61,8 +61,11 @@ Pour une source distante dans Docker, utiliser `compose.remote.yaml` avec un fic
 
 ```sh
 CAHIER_CONTAINER_ENV_FILE=/chemin/vers/instance.env \
-  docker compose -p corpus-de-recherche -f compose.yaml -f compose.remote.yaml up -d --build
+  docker compose -p corpus-de-recherche --env-file /chemin/vers/instance.env \
+  -f compose.yaml -f compose.remote.yaml up -d --build
 ```
+
+Indiquer le même fichier aux deux endroits. `CAHIER_CONTAINER_ENV_FILE` le transmet au conteneur, où ses valeurs l’emportent sur celles du terminal, sauf `PRIVATE_MODE`, toujours actif. `--env-file` le transmet à la construction de l’image, où le nom affiché et l’origine publique sont inscrits dans l’interface, et à Compose pour `CAHIER_HOST_PORT` ou `CAHIER_DATA_VOLUME`. Pour ces deux derniers usages, une variable déjà définie dans le terminal reste prioritaire. Avec `--env-file`, Compose ne lit plus le fichier `.env` à la racine : reporter ses réglages dans le fichier privé.
 
 Pour Google Drive ou OneDrive, ajouter au service `cahier` un montage en lecture seule pour les fichiers de credentials référencés sous `/run/secrets`. Pour OneDrive, placer le jeton initial dans le volume `/data` avec des droits en écriture pour l’utilisateur du service, puis utiliser `CORPUS_ONEDRIVE_REFRESH_TOKEN_FILE=/data/onedrive-refresh-token`. Pour S3, utiliser le rôle du service ou fournir les variables AWS dans le fichier privé.
 

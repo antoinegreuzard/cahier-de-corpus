@@ -1,10 +1,9 @@
 import { mkdir, rename, rm } from "node:fs/promises";
 import { join } from "node:path";
 import { backup, DatabaseSync } from "node:sqlite";
+import { PORTABLE_DATABASE, PORTABLE_ORIGINALS } from "../archive-database.ts";
 import { privateFileBlobs } from "./node.ts";
 
-export const PORTABLE_DATABASE = "cahier.sqlite";
-export const PORTABLE_ORIGINALS = "originaux";
 const attempts = 3;
 
 function originals(path: string) {
