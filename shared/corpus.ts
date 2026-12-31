@@ -73,6 +73,11 @@ export type CorpusStorageStatus = {
 export function corpusUrl(path: string, snapshot = "") {
   return `/corpus?path=${encodeURIComponent(path)}${snapshot ? `&snapshot=${encodeURIComponent(snapshot)}` : ""}`;
 }
+/**
+ * The same name may be written with composed (NFC) or decomposed (NFD) accents.
+ * Links and stored paths keep the form they were written in: compare this one.
+ */
+export const composed = (path: string) => path.normalize("NFC");
 // Resolve once, segment by segment. Never interpret a filename as a URL origin.
 export function resolveCorpusLink(
   base: string,
@@ -92,15 +97,21 @@ export function resolveCorpusLink(
   }
   if (!raw) return { path: base, fragment };
   if (raw.startsWith("//")) return null;
+  const target = composed(raw);
   const root = roots.reduce<string | undefined>((match, candidate) => {
+    const folder = composed(candidate);
     const matches =
-      raw === candidate ||
-      raw.startsWith(candidate === "/" ? "/" : `${candidate}/`);
-    return matches && (!match || candidate.length > match.length)
+      target === folder ||
+      target.startsWith(folder === "/" ? "/" : `${folder}/`);
+    return matches && (!match || folder.length > composed(match).length)
       ? candidate
       : match;
   }, undefined);
-  if (root) raw = raw.slice(root === "/" ? 1 : root.length + 1);
+  if (root)
+    raw = raw
+      .split("/")
+      .slice(root === "/" ? 1 : root.split("/").length)
+      .join("/");
   else if (raw.startsWith("/")) return null;
   const parts = root ? [] : base.split("/").slice(0, -1);
   const directory = /\/$|(^|\/)\.\.?$/.test(raw);

@@ -3,7 +3,7 @@ import type { Store } from "./archive.ts";
 import type { Corpus } from "./corpus.ts";
 import { sha } from "./corpus.ts";
 import type { CatalogDocument, Category } from "../shared/types.ts";
-import { corpusUrl, isRootArchive } from "../shared/corpus.ts";
+import { composed, corpusUrl, isRootArchive } from "../shared/corpus.ts";
 import {
   fold,
   fileFormat,
@@ -133,6 +133,7 @@ export function documentCatalog(store: Store, corpus?: Corpus) {
   ) {
     const data = all();
     const search = fold(q);
+    const folder = composed(options?.folder || "");
     const content =
       options?.scope === "content" ? reading?.search(q) : undefined;
     const hits = new Map(content?.hits.map((h) => [h.path, h]));
@@ -149,7 +150,7 @@ export function documentCatalog(store: Store, corpus?: Corpus) {
     const documents = data.documents.filter(
       (d) =>
         (!selectedCategory || d.category === selectedCategory) &&
-        (!options?.folder || d.path.startsWith(options.folder)) &&
+        (!folder || composed(d.path).startsWith(folder)) &&
         (!options?.format || fileFormat(d.path) === options.format) &&
         (!search ||
           (options?.scope === "content"
@@ -173,7 +174,9 @@ export function documentCatalog(store: Store, corpus?: Corpus) {
       total: documents.length,
       corpus: data.corpus,
       folders: [
-        ...new Set(data.documents.map((d) => folderOf(d.path)).filter(Boolean)),
+        ...new Set(
+          data.documents.map((d) => folderOf(composed(d.path))).filter(Boolean),
+        ),
       ].sort(),
       formats: [
         ...new Set(data.documents.map((d) => fileFormat(d.path))),

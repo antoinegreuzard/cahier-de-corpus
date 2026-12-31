@@ -820,6 +820,122 @@ test("references do not describe later additions as removals and preserve explic
   assert.equal(reading.relations("audit.md", second).incoming.length, 0);
 });
 
+test("references match stored paths whatever the form of their accents", async (t) => {
+  const { access, reading } = setup(t);
+  reading.configure(true);
+  const forms = ["NFC", "NFD"];
+  // The folder and the file name of one path may use different forms.
+  const paths = forms.flatMap((folder) =>
+    forms.map(
+      (name) =>
+        `${`Séries-${folder}`.normalize(folder)}/${`relevé-${name}.md`.normalize(name)}`,
+    ),
+  );
+  const stable = (path) => path.normalize("NFC");
+  const old = "ancienne-pièce.md";
+  // Both the Kelvin sign and a mixed path are found when written the same way.
+  const kelvin = "300\u212a.md";
+  const mixed = `${"Été".normalize("NFD")}/${"ôté.md".normalize("NFC")}`;
+  const links = forms.flatMap((form) => [
+    ...paths.map((path) => `[pièce](${path.normalize(form)})`),
+    `[route](/corpus?path=${encodeURIComponent(paths[0].normalize(form))})`,
+    `[dossier](${paths[2].split("/")[0].normalize(form)}/)`,
+    `[ancienne](${old.normalize(form)})`,
+    `[absente](jamais-publiée.md)`.normalize(form),
+  ]);
+  const files = [
+    ...paths.map((path, i) => [
+      path,
+      `texte ${i} [retour](${"../é.md".normalize(forms[i % 2])})`,
+    ]),
+    [kelvin, "température"],
+    ["exact.md", `[kelvin](${kelvin}) [kelvin](300K.md) [retiré](${mixed})`],
+  ];
+  const entry = "é.md".normalize("NFD");
+  const first = await access.publish([
+    [entry, links.join(" ")],
+    ...files,
+    [old.normalize("NFD"), "ancienne"],
+    [mixed, "retiré"],
+  ]);
+  while (!reading.status().complete) await reading.step();
+  const second = await access.publish([[entry, links.join(" ")], ...files]);
+  while (!reading.status().complete) await reading.step();
+  for (const form of forms) {
+    const relations = reading.relations("é.md".normalize(form), second);
+    assert.equal(relations.analyzed, true);
+    const states = relations.outgoing.map(({ path, state }) => [
+      stable(path),
+      state,
+    ]);
+    // Both spellings of a link give the same result.
+    assert.deepEqual(states.slice(0, states.length / 2), [
+      ...paths.map((path) => [stable(path), "available"]),
+      [stable(paths[0]), "available"],
+      ["Séries-NFD/", "available"],
+      [old, "removed"],
+      ["jamais-publiée.md", "missing"],
+    ]);
+    assert.deepEqual(
+      states.slice(states.length / 2),
+      states.slice(0, states.length / 2),
+    );
+    assert.deepEqual(
+      relations.incoming.map(({ path }) => path).sort(),
+      [...paths].sort(),
+    );
+    for (const path of paths) {
+      const { incoming, outgoing } = reading.relations(path.normalize(form));
+      assert.deepEqual(
+        incoming.map((source) => source.path),
+        [entry],
+      );
+      assert.equal(outgoing[0].state, "available");
+      const file = access.corpus.find(path.normalize(form), first);
+      assert.equal(file.path, path, "le chemin enregistré ne change pas");
+    }
+    assert.equal(access.corpus.find("jamais-publiée.md".normalize(form)), null);
+    const folder = access.corpus.catalog(
+      undefined,
+      "Séries-NFD/".normalize(form),
+    );
+    assert.equal(folder.total, 2);
+  }
+  assert.deepEqual(
+    reading.relations("exact.md").outgoing.map(({ state }) => state),
+    ["available", "available", "removed"],
+  );
+  assert.equal(access.corpus.find(kelvin).path, kelvin);
+  assert.equal(access.corpus.find("300K.md").path, kelvin);
+});
+
+test("references read the paths of each cited publication once", async (t) => {
+  const { store, access, reading } = setup(t);
+  reading.configure(true);
+  const decomposed = "é.md".normalize("NFD");
+  const runs = [];
+  for (let i = 0; i < 9; i++)
+    runs.push(await access.publish([[decomposed, `version ${i}`]]));
+  const links = Array.from({ length: 5 }, (_, i) =>
+    runs.map((snapshot) => [
+      `[présent](/corpus?${new URLSearchParams({ path: "é.md", snapshot, fragment: `p${i}` })})`,
+      `[absent](/corpus?${new URLSearchParams({ path: `à-${i}.md`, snapshot })})`,
+    ]),
+  ).flat(2);
+  await access.publish([["source.md", links.join(" ")]]);
+  while (!reading.status().complete) await reading.step();
+  const prepare = t.mock.method(store.db, "prepare");
+  const { outgoing } = reading.relations("source.md");
+  assert.deepEqual(
+    outgoing.map(({ state }) => state),
+    links.map((_, i) => (i % 2 ? "missing" : "available")),
+  );
+  const scans = prepare.mock.calls.filter(({ arguments: [sql] }) =>
+    sql.includes("path GLOB"),
+  );
+  assert.equal(scans.length, runs.length);
+});
+
 const utf16 = (text) => Buffer.from(`\ufeff${text}`, "utf16le");
 test("UTF-16 texts are found and a damaged text never passes for complete", async (t) => {
   const { access, reading } = setup(t);

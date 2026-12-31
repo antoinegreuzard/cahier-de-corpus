@@ -74,7 +74,7 @@ export async function nodeCorpus(
     staging: join(dataDirectory, "corpus-staging"),
     stagingLimit: storage.files,
     anticipate: retention.anticipate,
-    cleanupRetryAt: () => retention.status(blobs.pinned()).cleanup.retryAt,
+    cleanup: () => retention.progress().cleanup,
   });
   retention.wake();
   return {

@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { once } from "node:events";
 import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import test from "node:test";
 import {
   contractFiles,
@@ -49,9 +49,11 @@ test("contrat commun des profils : backend portable", async (t) => {
     await rm(root, { recursive: true, force: true });
   });
   const corpus = join(root, "corpus");
-  await mkdir(corpus);
-  for (const [path, body] of contractFiles)
-    await writeFile(join(corpus, path), body);
+  for (const [path, body] of contractFiles) {
+    const location = join(corpus, path);
+    await mkdir(dirname(location), { recursive: true });
+    await writeFile(location, body);
+  }
   const origin = "https://cahier.example.test";
   const runtime = await createPortableRuntime({
     db,

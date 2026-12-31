@@ -5,7 +5,7 @@ import { join } from "node:path";
 import { Readable, Transform } from "node:stream";
 import { pipeline } from "node:stream/promises";
 import type { ReadableStream as NodeReadableStream } from "node:stream/web";
-import type { CorpusFile } from "../shared/corpus.ts";
+import type { CorpusFile, CorpusStorageStatus } from "../shared/corpus.ts";
 import type { Store } from "./archive.ts";
 import {
   CORPUS_FILE_LIMIT,
@@ -29,6 +29,7 @@ import { transferFailure } from "./transfer-failure.ts";
 
 const SOURCE_SETTING = "corpusSourceIdentity";
 const JOB_SETTING = "corpusSourceJob";
+const CLEANUP_RETRY_MS = 60_000;
 const SCHEDULE_SETTING = "corpusSourceDailyDate";
 type Job = {
   state: "queued" | "running" | "complete" | "failed";
@@ -256,7 +257,7 @@ export async function createCorpusSync(options: {
   staging: string;
   stagingLimit?: number;
   anticipate: (runId: string) => void;
-  cleanupRetryAt: () => string | null;
+  cleanup: () => CorpusStorageStatus["cleanup"];
 }) {
   const { source, store, staging } = options;
   await mkdir(staging, { recursive: true, mode: 0o700 });
@@ -285,7 +286,10 @@ export async function createCorpusSync(options: {
       running ||
       !job ||
       !["queued", "running"].includes(job.state) ||
-      (job.retryAt && Date.parse(job.retryAt) > now.getTime())
+      (job.retryAt && Date.parse(job.retryAt) > now.getTime()) ||
+      // Reading the source again would not free any space.
+      (job.error === "CORPUS_RETENTION_RETRY_REQUIRED" &&
+        options.cleanup().state === "running")
     )
       return;
     let attempts = job.attempts || 0;
@@ -309,7 +313,10 @@ export async function createCorpusSync(options: {
         const failureAt = new Date();
         let retryAt: string | null = null;
         if (code === "CORPUS_RETENTION_RETRY_REQUIRED")
-          retryAt = options.cleanupRetryAt();
+          // Cleanup has no date while it waits for an open reading to end.
+          retryAt =
+            options.cleanup().retryAt ??
+            new Date(failureAt.getTime() + CLEANUP_RETRY_MS).toISOString();
         else if (
           attempts < 3 &&
           ["CORPUS_SOURCE_RATE_LIMITED", "CORPUS_SOURCE_UNAVAILABLE"].includes(
@@ -324,7 +331,11 @@ export async function createCorpusSync(options: {
               state: "queued",
               at: failureAt.toISOString(),
               error: code,
-              attempts: attempts + 1,
+              // Waiting for space is not a failure of the source.
+              attempts:
+                code === "CORPUS_RETENTION_RETRY_REQUIRED"
+                  ? attempts
+                  : attempts + 1,
               retryAt,
             }
           : { state: "failed", at: failureAt.toISOString(), error: code };

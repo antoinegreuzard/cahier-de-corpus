@@ -58,6 +58,10 @@ version plus récente, vérifiée, conservée et déjà publiée**. Sont toujour
 - tous les originaux dans la Bibliothèque source : la purge concerne seulement
   les anciennes copies du corpus complet stockées sur le site.
 
+Un transfert remplacé par la validation d'un autre lot ne peut plus être publié :
+il ne protège donc plus les contenus qu'il a reçus. Ceux qu'aucun autre lot ne
+protège sont supprimables. Un transfert ultérieur peut les envoyer de nouveau.
+
 Les métadonnées, empreintes et numéros des versions purgées restent conservés
 pour la traçabilité et les contrôles de cohérence. Les octets sont supprimés
 transactionnellement, avec un bilan `storage.lastPrune` dans `cahier_corpus_status`
@@ -79,7 +83,9 @@ Le nettoyage réservé aux ZIP retirés de la racine dispose de son propre bilan
 `CORPUS_RETENTION_RETRY_REQUIRED` indique à Work d’attendre l’évolution du statut.
 Après une erreur de capacité transitoire, la tâche peut reprendre le même envoi
 dans l’exécution courante dès que le déficit bloquant disparaît, même après ses
-trois reprises ordinaires. `CORPUS_STORAGE_BUDGET_REACHED` correspond aux limites
+trois reprises ordinaires. La synchronisation du profil Node reste en file et
+reprend seule après le nettoyage, même s'il doit attendre la fin d'une lecture.
+Elle n'interroge pas la source pendant ce temps. Cette attente ne compte pas parmi les échecs de la source. `CORPUS_STORAGE_BUDGET_REACHED` correspond aux limites
 d’admission. Le statut indique en octets la place manquante pour l’opération et
 la marge manquante par rapport à la cible. Les métadonnées et les versions
 protégées peuvent finir par occuper à elles seules le budget. La comparaison
@@ -268,7 +274,11 @@ du même envoi, jamais en inventant un reçu.
 
 Les liens Markdown relatifs et ceux ancrés dans le dossier Work d’origine se
 résolvent dans la même publication, y compris avec des fragments, des espaces
-et des accents. Les Markdown, textes,
+et des accents. Un nom accentué peut être composé (NFC) ou décomposé (NFD), comme
+sur macOS : les deux formes désignent le même fichier, dossier ou membre de ZIP.
+Si un ZIP contient les deux, ce sont deux pièces distinctes : le nom exact est
+choisi, l’autre forme ne sert qu’à défaut.
+Les chemins déjà enregistrés et les empreintes ne changent pas. Les Markdown, textes,
 JSON, CSV, images et PDF ont un lecteur ; tous les formats gardent un téléchargement.
 Les scripts du corpus restent du texte et ne sont pas exécutés par l’importeur.
 

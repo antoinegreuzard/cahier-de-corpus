@@ -412,6 +412,28 @@ test("manifest rejects incomplete, duplicate, escaped and outside paths; absent 
   assert.equal(resolveCorpusLink("a.md", "https://example.com"), null);
   assert.equal(resolveCorpusLink("a.md", "//example.com"), null);
   assert.equal(resolveCorpusLink("a.md", "%zz"), null);
+  assert.deepEqual(
+    resolveCorpusLink("a.md", "/Été/Élé/A/note.md".normalize("NFC"), [
+      "/Été/Élé".normalize("NFD"),
+      "/Été/Élé/A".normalize("NFC"),
+    ]),
+    { path: "note.md", fragment: "" },
+  );
+  // The root matches both forms of its accents; the rest is kept as written.
+  for (const [root, link] of [
+    ["NFC", "NFD"],
+    ["NFD", "NFC"],
+  ]) {
+    const folder = "/Élan/Été".normalize(root);
+    const name = "é/ô.md".normalize(link);
+    assert.deepEqual(
+      resolveCorpusLink("a.md", `${folder.normalize(link)}/${name}`, [
+        "/",
+        folder,
+      ]),
+      { path: name, fragment: "" },
+    );
+  }
   assert.equal(resolveCorpusLink("a.md", "/other"), null);
   assert.deepEqual(resolveCorpusLink("a/b.md", "#ici"), {
     path: "a/b.md",

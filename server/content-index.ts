@@ -3,7 +3,7 @@ import type { Store } from "./archive.ts";
 import type { CorpusAccess } from "./corpus-blobs.ts";
 import { blobKey } from "./corpus-blobs.ts";
 import { boundedBody } from "./corpus-reader.ts";
-import { corpusUrl } from "../shared/corpus.ts";
+import { composed, corpusUrl } from "../shared/corpus.ts";
 import {
   type ContentResults,
   type IndexStatus,
@@ -555,90 +555,103 @@ export function contentIndex(
             ]),
         ),
       };
-    const files = new Map(index.files.map((f) => [f.path, f]));
+    const files = new Map(index.files.map((f) => [composed(f.path), f]));
+    path = composed(path);
     const file = files.get(path),
       row =
         file &&
         relationCache.rows.get(file.sha256 + ":" + Number(html(file.path)));
     const outgoing: Relations["outgoing"] = [];
     const roots = access.corpus.linkRoots();
-    for (const href of row?.links || []) {
-      const target = resolveDocumentLink(path, href, roots);
-      if (
-        !target ||
-        (target.path === path &&
-          !target.member &&
-          (!target.snapshot || target.snapshot === index.snapshot))
-      )
-        continue;
-      let state: Relations["outgoing"][number]["state"] = "missing";
-      const targetSnapshot = target.snapshot || index.snapshot!;
+    type Target = NonNullable<ReturnType<typeof resolveDocumentLink>>;
+    type LinkState = Relations["outgoing"][number]["state"];
+    const linkState = (target: Target, snapshot: string): LinkState => {
       let f =
-        targetSnapshot === index.snapshot ? files.get(target.path) : undefined;
-      if (targetSnapshot !== index.snapshot) {
+        snapshot === index.snapshot
+          ? files.get(composed(target.path))
+          : undefined;
+      if (snapshot !== index.snapshot) {
         try {
-          f = access.corpus.find(target.path, targetSnapshot) || undefined;
+          f = access.corpus.find(target.path, snapshot) || undefined;
         } catch (error) {
-          state =
-            error instanceof Error && error.message === "CORPUS_VERSION_PRUNED"
-              ? "pruned"
-              : "unavailable";
+          return error instanceof Error &&
+            error.message === "CORPUS_VERSION_PRUNED"
+            ? "pruned"
+            : "unavailable";
         }
       }
       if (f) {
-        const pruned = db
-          .prepare("SELECT 1 FROM corpus_pruned_content WHERE sha256=?")
-          .get(f.sha256);
-        if (pruned) state = "pruned";
-        else {
-          const key = blobKey(f.sha256);
-          const available =
-            db.prepare("SELECT 1 FROM corpus_blobs WHERE key=?").get(key) ||
-            access.hasOriginal?.(key);
-          state = available ? "available" : "unavailable";
-        }
-      } else if (
-        state === "missing" &&
+        if (
+          db
+            .prepare("SELECT 1 FROM corpus_pruned_content WHERE sha256=?")
+            .get(f.sha256)
+        )
+          return "pruned";
+        const key = blobKey(f.sha256);
+        return db.prepare("SELECT 1 FROM corpus_blobs WHERE key=?").get(key) ||
+          access.hasOriginal?.(key)
+          ? "available"
+          : "unavailable";
+      }
+      if (
         (!target.path || target.path.endsWith("/")) &&
-        db
-          .prepare(
-            "SELECT 1 FROM corpus_entries WHERE run_id=? AND path>=? AND path<? LIMIT 1",
-          )
-          .get(targetSnapshot, target.path, target.path + "\uffff")
+        access.corpus.hasFolder(target.path, snapshot)
       )
-        state = "available";
-      else if (
-        state === "missing" &&
-        db
-          .prepare(
-            "SELECT 1 FROM corpus_runs r CROSS JOIN corpus_entries e ON e.run_id=r.id AND e.path=? WHERE r.state='published' AND (r.created_at,r.rowid)<(SELECT created_at,rowid FROM corpus_runs WHERE id=?) LIMIT 1",
-          )
-          .get(target.path, targetSnapshot)
-      )
-        state = "removed";
+        return "available";
+      // Earlier runs are not read in full: a path which mixes both forms is only
+      // recognized as removed when the link is written the same way.
+      return db
+        .prepare(
+          "SELECT 1 FROM corpus_runs r CROSS JOIN corpus_entries e ON e.run_id=r.id AND e.path IN (?,?,?) WHERE r.state='published' AND (r.created_at,r.rowid)<(SELECT created_at,rowid FROM corpus_runs WHERE id=?) LIMIT 1",
+        )
+        .get(
+          target.path,
+          composed(target.path),
+          target.path.normalize("NFD"),
+          snapshot,
+        )
+        ? "removed"
+        : "missing";
+    };
+    const targets = (row?.links || []).flatMap((href) => {
+      const target = resolveDocumentLink(path, href, roots);
+      return !target ||
+        (composed(target.path) === path &&
+          !target.member &&
+          (!target.snapshot || target.snapshot === index.snapshot))
+        ? []
+        : [{ target, snapshot: target.snapshot || index.snapshot! }];
+    });
+    // Look up one publication at a time: each may need its own list of paths.
+    const states = new Map<Target, LinkState>();
+    for (const { target, snapshot } of targets.toSorted((a, b) =>
+      a.snapshot < b.snapshot ? -1 : Number(a.snapshot > b.snapshot),
+    ))
+      states.set(target, linkState(target, snapshot));
+    for (const { target, snapshot } of targets)
       outgoing.push({
         ...target,
         href:
-          corpusUrl(target.path, targetSnapshot) +
+          corpusUrl(target.path, snapshot) +
           (target.member
             ? `&member=${encodeURIComponent(target.member)}`
             : "") +
           (target.fragment
             ? `&fragment=${encodeURIComponent(target.fragment)}`
             : ""),
-        state,
+        state: states.get(target)!,
       });
-    }
     const incoming: Relations["incoming"] = [];
     for (const source of index.files) {
       if (
-        source.path !== path &&
+        composed(source.path) !== path &&
         relationCache.rows
           .get(source.sha256 + ":" + Number(html(source.path)))
           ?.links.some((h) => {
             const ref = resolveDocumentLink(source.path, h, roots);
             return (
-              ref?.path === path &&
+              ref &&
+              composed(ref.path) === path &&
               (!ref.snapshot || ref.snapshot === index.snapshot)
             );
           })

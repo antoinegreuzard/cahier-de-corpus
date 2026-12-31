@@ -9,6 +9,7 @@ import {
 import { localDate, localParts, nextPublication } from "./schedule.ts";
 import { fold, fileFormat, type SearchOptions } from "../shared/search.ts";
 import {
+  composed,
   isCorpusRoot,
   isRootArchive,
   type CorpusFile,
@@ -755,6 +756,39 @@ export function createCorpus(
     };
     return { snapshot: key, ...cachedIndex };
   }
+  // Manifests may have stored decomposed paths, which SQL cannot compare. A
+  // published run never changes: keep the paths concerned for a few of them.
+  const decomposedPaths = new Map<string, Map<string, string>>();
+  function decomposed(key: string) {
+    const known = decomposedPaths.get(key);
+    if (known) return known;
+    const paths = new Map(
+      db
+        .prepare<{ path: string }>(
+          "SELECT path FROM corpus_entries WHERE run_id=? AND path GLOB '*[^ -~]*'",
+        )
+        .all(key)
+        .filter(({ path }) => path !== composed(path))
+        .map(({ path }) => [composed(path), path]),
+    );
+    if (decomposedPaths.size >= 8)
+      decomposedPaths.delete(decomposedPaths.keys().next().value!);
+    decomposedPaths.set(key, paths);
+    return paths;
+  }
+  /** Whether a published run has files under this folder. */
+  function hasFolder(folder: string, key: string) {
+    folder = composed(folder);
+    return (
+      Boolean(
+        db
+          .prepare(
+            "SELECT 1 FROM corpus_entries WHERE run_id=? AND path>=? AND path<? LIMIT 1",
+          )
+          .get(key, folder, folder + "\uffff"),
+      ) || [...decomposed(key).keys()].some((path) => path.startsWith(folder))
+    );
+  }
   function catalog(
     id?: string,
     prefix = "",
@@ -765,11 +799,12 @@ export function createCorpus(
   ) {
     const { snapshot: key, files: all } = index(id);
     if (!key) return { snapshot: null, total: 0, files: [], folders: [] };
-    const within = all.filter((e) => e.path.startsWith(prefix));
+    prefix = composed(prefix);
+    const within = all.filter((e) => composed(e.path).startsWith(prefix));
     const folders = [
       ...new Set(
         within
-          .map((e) => e.path.slice(prefix.length))
+          .map((e) => composed(e.path).slice(prefix.length))
           .filter((p) => p.includes("/"))
           .map((p) => prefix + p.split("/")[0] + "/"),
       ),
@@ -782,7 +817,7 @@ export function createCorpus(
           ? content
             ? content.has(e.path)
             : fold(e.path).includes(fold(q))
-          : recursive || !e.path.slice(prefix.length).includes("/")),
+          : recursive || !composed(e.path).slice(prefix.length).includes("/")),
     );
     found.sort(
       (a, b) =>
@@ -809,11 +844,14 @@ export function createCorpus(
     if (!visible(path)) return null;
     const key = snapshot(id);
     if (!key) return null;
-    const e = db
-      .prepare<EntryRow>(
-        "SELECT * FROM corpus_entries WHERE run_id=? AND path=?",
-      )
-      .get(key, path);
+    const entry = db.prepare<EntryRow>(
+      "SELECT * FROM corpus_entries WHERE run_id=? AND path=?",
+    );
+    let e = entry.get(key, path) ?? entry.get(key, composed(path));
+    if (!e) {
+      const stored = decomposed(key).get(composed(path));
+      if (stored) e = entry.get(key, stored);
+    }
     requireCorpus(
       !e ||
         !db
@@ -868,6 +906,7 @@ export function createCorpus(
     catalog,
     index,
     find,
+    hasFolder,
     snapshot,
     history,
   };
