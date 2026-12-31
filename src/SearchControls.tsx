@@ -1,6 +1,6 @@
 "use client";
 import { useRouter, usePathname } from "next/navigation";
-import { useEffect, useState, useRef, useId } from "react";
+import { useCallback, useEffect, useState, useRef, useId } from "react";
 import { SlidersHorizontal, RotateCcw, ChevronDown } from "lucide-react";
 import { composed } from "../shared/corpus.ts";
 import { NO_EXTENSION } from "../shared/search.ts";
@@ -12,10 +12,30 @@ export function useSearchControls(query: string) {
   const [search, setSearch] = useState(current);
   const submitted = useRef(current);
   const debounce = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
+  // The last address asked for. A slow page still shows the previous one, and
+  // the next choice must not lose those it is about to apply.
+  const requested = useRef<string | null>(null);
+  const pending = useCallback(
+    () => new URLSearchParams(requested.current ?? query),
+    [query],
+  );
+  const navigate = useCallback(
+    (method: "push" | "replace", next: URLSearchParams, text: string) => {
+      submitted.current = text;
+      requested.current = next.toString();
+      router[method](`${pathname}${next.size ? `?${next}` : ""}`, {
+        scroll: false,
+      });
+    },
+    [pathname, router],
+  );
   useEffect(() => {
     // Next keeps this page mounted while fetching the destination. Cancel at
     // navigation start, before the pending search can replace that destination.
-    const cancel = () => clearTimeout(debounce.current);
+    const cancel = () => {
+      clearTimeout(debounce.current);
+      requested.current = null;
+    };
     window.addEventListener("cahier:navigate", cancel);
     window.addEventListener("popstate", cancel);
     return () => {
@@ -24,34 +44,50 @@ export function useSearchControls(query: string) {
     };
   }, []);
   useEffect(() => {
+    if (requested.current === query) requested.current = null;
+    // An earlier page may still arrive before the one asked for last.
+    if (requested.current !== null) return;
+    // The address decides, also when it replaces a search never displayed.
     if (current !== submitted.current) setSearch(current);
     submitted.current = current;
-  }, [current]);
+  }, [query, current]);
   useEffect(() => {
     if (search === current || search === submitted.current) return;
     debounce.current = setTimeout(() => {
-      const next = new URLSearchParams(query);
+      const next = pending();
       next.set("q", search);
       next.delete("offset");
-      submitted.current = search;
-      router.replace(`${pathname}?${next}`, { scroll: false });
+      navigate("replace", next, search);
     }, 250);
     return () => clearTimeout(debounce.current);
-  }, [search, current, query, pathname, router]);
+  }, [search, current, pending, navigate]);
   const change = (key: string, value: string) => {
+    if (key === "offset") {
+      // This position belongs to the list on screen: ignore it once another
+      // list is on its way.
+      const [wanted, shown] = [pending(), new URLSearchParams(query)];
+      wanted.delete("offset");
+      shown.delete("offset");
+      if (
+        search !== submitted.current ||
+        wanted.toString() !== shown.toString()
+      )
+        return;
+    }
     clearTimeout(debounce.current);
-    const next = new URLSearchParams(query);
-    if (search) next.set("q", search);
-    else next.delete("q");
-    submitted.current = search;
+    const next = pending();
     if (value) next.set(key, value);
     else next.delete(key);
-    if (key !== "offset") next.delete("offset");
-    router.push(`${pathname}?${next}`, { scroll: false });
+    if (key !== "offset") {
+      if (search) next.set("q", search);
+      else next.delete("q");
+      next.delete("offset");
+    }
+    navigate("push", next, search);
   };
   const reset = () => {
     clearTimeout(debounce.current);
-    const next = new URLSearchParams(query);
+    const next = pending();
     for (const key of [
       "q",
       "folder",
@@ -62,9 +98,8 @@ export function useSearchControls(query: string) {
       "offset",
     ])
       next.delete(key);
-    submitted.current = "";
     setSearch("");
-    router.push(`${pathname}${next.size ? `?${next}` : ""}`, { scroll: false });
+    navigate("push", next, "");
   };
   return {
     params,

@@ -54,6 +54,19 @@ export function Highlight({ text, query }: { text: string; query?: string }) {
     </>
   );
 }
+/**
+ * The address keeps the section in its query. Opening the same section again
+ * does not change it, and Next would go back to the top: scroll here instead.
+ */
+export const sectionLink = (id: string) => ({
+  scroll: false,
+  onNavigate: () => {
+    const section = document.getElementById(id);
+    if (section) section.scrollIntoView();
+    // Like the browser, which gives this name to the top of any page.
+    else if (id.toLowerCase() === "top") scrollTo(0, 0);
+  },
+});
 // Reuse actual rehype-slug IDs, including duplicate headings, without parsing twice.
 export function ReadingOutline({
   children,
@@ -116,6 +129,7 @@ export function ReadingOutline({
                       href={
                         sectionHref?.(h.id) || `#${encodeURIComponent(h.id)}`
                       }
+                      {...(sectionHref ? sectionLink(h.id) : {})}
                     >
                       {h.text}
                     </AppLink>

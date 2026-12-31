@@ -20,8 +20,15 @@ export function AppLink({
   href = "",
   children,
   progress = true,
+  scroll,
+  onNavigate,
   ...props
-}: ComponentProps<"a"> & { progress?: boolean }) {
+}: ComponentProps<"a"> & {
+  progress?: boolean;
+  scroll?: boolean;
+  /** Called when the link opens in this page, not in another tab. */
+  onNavigate?: () => void;
+}) {
   const target = canonicalHref(href);
   return target.startsWith("/") &&
     !target.startsWith("//") &&
@@ -32,7 +39,11 @@ export function AppLink({
       {...props}
       href={target}
       prefetch={false}
-      onNavigate={() => window.dispatchEvent(new Event("cahier:navigate"))}
+      scroll={scroll}
+      onNavigate={() => {
+        window.dispatchEvent(new Event("cahier:navigate"));
+        onNavigate?.();
+      }}
     >
       {children}
       {progress && <LinkProgress />}
