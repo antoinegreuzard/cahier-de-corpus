@@ -5,6 +5,7 @@ import {
   useContext,
   useEffect,
   useId,
+  useRef,
   useState,
   type ReactNode,
 } from "react";
@@ -119,7 +120,15 @@ export function DataProvider({
     </PublicDemo.Provider>
   );
 }
-export function useData<T>(path: string | null, refresh = 0): DataState<T> {
+/**
+ * With a revision, a refresh only asks for the data again when it changed or
+ * when the last request failed.
+ */
+export function useData<T>(
+  path: string | null,
+  refresh = 0,
+  revision?: string,
+): DataState<T> {
   const id = useId();
   const { report } = useContext(Stale);
   const seeds = useContext(InitialData);
@@ -129,19 +138,25 @@ export function useData<T>(path: string | null, refresh = 0): DataState<T> {
     refresh: number;
     state: DataState<T>;
   } | null>(null);
+  const received = useRef<string | null>(null);
   useEffect(() => {
     if (!path || (refresh === 0 && initial)) return;
+    const wanted =
+      revision === undefined ? null : JSON.stringify([path, revision]);
+    if (wanted && received.current === wanted) return;
     const abort = new AbortController();
     api<T>(path, { signal: abort.signal })
-      .then((data) =>
+      .then((data) => {
+        received.current = wanted;
         setLoaded({
           path,
           refresh,
           state: { data, loading: false, error: "" },
-        }),
-      )
+        });
+      })
       .catch((e) => {
         if (aborted(e)) return;
+        received.current = null;
         setLoaded((previous) => {
           const shown = previous?.path === path ? previous.state : initial;
           // Keep what is on screen through an outage. A refusal or a removed
@@ -161,7 +176,7 @@ export function useData<T>(path: string | null, refresh = 0): DataState<T> {
         });
       });
     return () => abort.abort();
-  }, [path, refresh, initial]);
+  }, [path, refresh, revision, initial]);
   const stale = loaded?.path === path && loaded.state.stale === true;
   useEffect(() => {
     if (!stale) return;

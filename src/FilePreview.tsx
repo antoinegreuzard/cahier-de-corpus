@@ -1,5 +1,5 @@
 "use client";
-import React, { useMemo, useState, type ReactNode } from "react";
+import React, { memo, useMemo, useState, type ReactNode } from "react";
 import Papa from "papaparse";
 import { createLowlight } from "lowlight";
 import python from "highlight.js/lib/languages/python";
@@ -462,7 +462,7 @@ function JsonRecord({
   );
 }
 
-export function NoteTextPreview({
+export const NoteTextPreview = memo(function NoteTextPreview({
   path,
   body,
   highlight,
@@ -473,7 +473,7 @@ export function NoteTextPreview({
 }) {
   const excerpt = useMemo(() => textExcerpt(body), [body]);
   return <TextDocument path={path} {...excerpt} highlight={highlight} />;
-}
+});
 
 function TextDocument({
   path,

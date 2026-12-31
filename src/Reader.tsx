@@ -6,7 +6,7 @@ import {
 import { errorMessage } from "../shared/errors.ts";
 import type { DocumentDetail } from "../shared/types.ts";
 
-import React, { useEffect, useRef, useState } from "react";
+import { memo, useEffect, useRef, useState } from "react";
 import dynamic from "next/dynamic";
 import { previewKind } from "../shared/file-preview.ts";
 
@@ -32,6 +32,100 @@ import { bytes, categories, date, Empty, State, time } from "./ui.tsx";
 
 const differencePrefixes = { added: "+ ", removed: "− ", unchanged: "  " };
 
+// Reading a long text again takes about a second: only do it when it changes.
+const NoteMarkdown = memo(function NoteMarkdown({
+  body,
+  filename,
+  linkRoots,
+  highlight,
+}: {
+  body: string;
+  filename: string;
+  linkRoots?: readonly string[];
+  highlight: string;
+}) {
+  return (
+    <div className="markdown">
+      <Markdown
+        remarkPlugins={[remarkGfm]}
+        rehypePlugins={[rehypeSlug, [rehypeHighlight, { query: highlight }]]}
+        skipHtml
+        components={{
+          table: MarkdownTable,
+          img: ({ alt }) => (
+            <span className="image-reference">
+              [Illustration référencée : {alt || "sans légende"} — consulter le
+              fichier original]
+            </span>
+          ),
+          a: ({ href, children }) => {
+            const route = applicationHref(href || "");
+            if (route || (href?.startsWith("#") && !href.startsWith("#/")))
+              return <AppLink href={route || href}>{children}</AppLink>;
+            const ref = resolveCorpusLink(filename, href || "", linkRoots);
+            return (
+              <AppLink
+                href={
+                  ref
+                    ? corpusUrl(ref.path) +
+                      `&fragment=${encodeURIComponent(ref.fragment)}`
+                    : href
+                }
+                target={ref ? undefined : "_blank"}
+                rel="noopener noreferrer"
+              >
+                {children}
+              </AppLink>
+            );
+          },
+        }}
+      >
+        {body}
+      </Markdown>
+    </div>
+  );
+});
+
+const VersionComparison = memo(function VersionComparison({
+  version,
+  previous,
+  current,
+}: {
+  version: number;
+  previous: string;
+  current: string;
+}) {
+  const parts = compareDocumentLines(previous, current);
+  return (
+    <>
+      <h2>Différences avec la version {version}</h2>
+      {parts ? (
+        <>
+          <p className="muted">Ajouts en vert (+), retraits en rouge (−).</p>
+          <pre className="diff">
+            {parts.map((part, i) => (
+              <span
+                key={i}
+                className={part.kind === "unchanged" ? "" : part.kind}
+              >
+                {part.value
+                  .split("\n")
+                  .map((line) => `${differencePrefixes[part.kind]}${line}\n`)
+                  .join("")}
+              </span>
+            ))}
+          </pre>
+        </>
+      ) : (
+        <p>
+          Ces versions sont trop différentes pour être comparées ici.
+          Téléchargez leurs fichiers originaux pour les comparer.
+        </p>
+      )}
+    </>
+  );
+});
+
 export function Reader({ id, query }: { id: string; query?: string }) {
   const { refresh } = useRefresh();
   const router = useRouter();
@@ -46,8 +140,25 @@ export function Reader({ id, query }: { id: string; query?: string }) {
     refresh,
   );
   const contentPath = `${detailPath}${version ? `?version=${encodeURIComponent(version)}` : ""}`;
-  const content = useData<DocumentDetail>(contentPath, refresh);
-  const state = content.data || content.error ? content : metadata;
+  const { data: latest, error: refused } = metadata;
+  // The metadata tells when the text changes, without sending it every minute.
+  // Once it is refused, ask for the text too: it may have been withdrawn.
+  const content = useData<DocumentDetail>(
+    latest || refused ? contentPath : null,
+    refresh,
+    latest ? JSON.stringify([latest.version, latest.hash]) : undefined,
+  );
+  const text = content.data;
+  const state =
+    text && latest?.version === text.version
+      ? {
+          ...content,
+          data: { ...latest, body: text.body, linkRoots: text.linkRoots },
+        }
+      : text || content.error
+        ? content
+        : metadata;
+  const highlight = new URLSearchParams(query).get("highlight") || "";
   const [compare, setCompare] = useState(false),
     [previous, setPrevious] = useState<DocumentDetail | null>(null),
     [error, setError] = useState("");
@@ -72,6 +183,7 @@ export function Reader({ id, query }: { id: string; query?: string }) {
     }
   }, [content.data, contentPath]);
   async function toggle(doc: DocumentDetail) {
+    setError("");
     if (compare) {
       setCompare(false);
       return;
@@ -104,34 +216,17 @@ export function Reader({ id, query }: { id: string; query?: string }) {
             </div>
             <div className="reader-layout">
               <article className="paper">
-                {error && <div className="notice error">{error}</div>}
+                {error && (
+                  <div className="notice error" role="alert">
+                    {error}
+                  </div>
+                )}
                 {compare && previous ? (
-                  <>
-                    <h2>Différences avec la version {previous.version}</h2>
-                    <p className="muted">
-                      Ajouts en vert (+), retraits en rouge (−).
-                    </p>
-                    <pre className="diff">
-                      {compareDocumentLines(previous.body, doc.body).map(
-                        (part, i) => (
-                          <span
-                            key={i}
-                            className={
-                              part.kind === "unchanged" ? "" : part.kind
-                            }
-                          >
-                            {part.value.split("\n").map((line, j) => (
-                              <React.Fragment key={j}>
-                                {differencePrefixes[part.kind]}
-                                {line}
-                                {"\n"}
-                              </React.Fragment>
-                            ))}
-                          </span>
-                        ),
-                      )}
-                    </pre>
-                  </>
+                  <VersionComparison
+                    version={previous.version}
+                    previous={previous.body}
+                    current={doc.body}
+                  />
                 ) : content.loading ? (
                   <p role="status">Chargement du texte…</p>
                 ) : doc.body && previewKind(doc.filename) === "text" ? (
@@ -139,71 +234,16 @@ export function Reader({ id, query }: { id: string; query?: string }) {
                     key={`${id}:${doc.version}`}
                     path={doc.filename}
                     body={doc.body}
-                    highlight={
-                      new URLSearchParams(query).get("highlight") || ""
-                    }
+                    highlight={highlight}
                   />
                 ) : doc.body ? (
                   <ReadingOutline contentKey={doc.body}>
-                    <div className="markdown">
-                      <Markdown
-                        remarkPlugins={[remarkGfm]}
-                        rehypePlugins={[
-                          rehypeSlug,
-                          [
-                            rehypeHighlight,
-                            {
-                              query:
-                                new URLSearchParams(query).get("highlight") ||
-                                "",
-                            },
-                          ],
-                        ]}
-                        skipHtml
-                        components={{
-                          table: MarkdownTable,
-                          img: ({ alt }) => (
-                            <span className="image-reference">
-                              [Illustration référencée : {alt || "sans légende"}{" "}
-                              — consulter le fichier original]
-                            </span>
-                          ),
-                          a: ({ href, children }) => {
-                            const route = applicationHref(href || "");
-                            if (
-                              route ||
-                              (href?.startsWith("#") && !href.startsWith("#/"))
-                            )
-                              return (
-                                <AppLink href={route || href}>
-                                  {children}
-                                </AppLink>
-                              );
-                            const ref = resolveCorpusLink(
-                              doc.filename,
-                              href || "",
-                              doc.linkRoots,
-                            );
-                            return (
-                              <AppLink
-                                href={
-                                  ref
-                                    ? corpusUrl(ref.path) +
-                                      `&fragment=${encodeURIComponent(ref.fragment)}`
-                                    : href
-                                }
-                                target={ref ? undefined : "_blank"}
-                                rel="noopener noreferrer"
-                              >
-                                {children}
-                              </AppLink>
-                            );
-                          },
-                        }}
-                      >
-                        {doc.body}
-                      </Markdown>
-                    </div>
+                    <NoteMarkdown
+                      body={doc.body}
+                      filename={doc.filename}
+                      linkRoots={doc.linkRoots}
+                      highlight={highlight}
+                    />
                   </ReadingOutline>
                 ) : (
                   <Empty title="Consulter le fichier original" action={false}>
