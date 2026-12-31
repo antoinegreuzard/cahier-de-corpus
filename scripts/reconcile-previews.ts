@@ -179,7 +179,14 @@ for (const pr of open.sort((a, b) => a.number - b.number)) {
     (a: { name: string; expired: boolean }) =>
       a.name === "preview-worker" && !a.expired,
   );
-  if (!artifact) continue;
+  if (!artifact) {
+    // No workflow of this repository builds it: never skip a preview silently.
+    console.error(
+      `PR ${pr.number} non déployée : l’exécution ${run.id} de la CI ne fournit pas l’artefact « preview-worker ». Voir docs/previews.md.`,
+    );
+    process.exitCode = 1;
+    continue;
+  }
   assert.ok(artifact.size_in_bytes <= 16 * 1024 * 1024);
   const redirect = await fetch(
     `https://api.github.com/repos/${targets.repo}/actions/artifacts/${artifact.id}/zip`,
