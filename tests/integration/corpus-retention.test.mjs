@@ -496,6 +496,10 @@ test("background cleanup persists partial progress and defers daily quota failur
   assert.equal(waiting.cleanup.quotaCode, "CORPUS_DAILY_WRITE_LIMIT");
   const reset = Date.parse("2026-10-26T00:00:01Z");
   assert.equal(resumed.next(), reset);
+  // A refusal in the last second of the pause does not add a day to it.
+  for (const kind of ["READ", "WRITE"])
+    resumed.pauseForQuota(`CORPUS_DAILY_${kind}_LIMIT`, reset - 500);
+  assert.equal(resumed.next(), reset);
   assert.throws(
     () => resumed.makeRoom(2, 2, undefined, secondPass + 1),
     /CORPUS_DAILY_WRITE_LIMIT/,

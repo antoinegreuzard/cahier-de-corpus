@@ -10,6 +10,7 @@ import {
   CORPUS_STORAGE_BUDGET,
   CORPUS_DATABASE_BUDGET,
 } from "./corpus-retention.ts";
+import { isDailyCorpusQuota, transferFailure } from "./transfer-failure.ts";
 export {
   CORPUS_STORAGE_BUDGET,
   CORPUS_DATABASE_BUDGET,
@@ -76,10 +77,15 @@ export function createCorpusBlobs(
   };
   // Constructor runs once behind the DO concurrency barrier. Interrupted
   // uploads have no verified blob record and can safely be retried.
-  for (const row of db
-    .prepare<{ id: string }>("SELECT id FROM corpus_blob_uploads")
-    .all())
-    db.transaction(() => discard(row.id));
+  try {
+    for (const row of db
+      .prepare<{ id: string }>("SELECT id FROM corpus_blob_uploads")
+      .all())
+      db.transaction(() => discard(row.id));
+  } catch (error) {
+    // Reading does not need this cleanup: leave it to the next start.
+    if (!isDailyCorpusQuota(transferFailure(error))) throw error;
+  }
   const object = (key: string) =>
     db
       .prepare<{ upload_id: string; bytes: number }>(

@@ -309,6 +309,44 @@ test("instance index limits govern storage and daily indexing", async (t) => {
   assert.equal((await restarted.step()).paused, "daily-budget");
   assert.equal(restarted.status().indexed, 0);
 });
+for (const reads of ["accepted", "refused"])
+  test(`a daily quota of the provider pauses the index until the next day only, reads ${reads}`, async (t) => {
+    const { store, access, reading } = setup(t);
+    await access.publish([["a.txt", "Texte de contrôle"]]);
+    reading.configure(true);
+    // The text is written, then its checkpoint is refused.
+    store.db.exec(`CREATE TRIGGER quota BEFORE UPDATE ON settings
+      WHEN NEW.key='readingIndex' AND json_extract(NEW.value,'$.indexed')=1
+      BEGIN SELECT RAISE(ABORT, 'Exceeded allowed rows written'); END;
+      CREATE TRIGGER quota_after BEFORE UPDATE ON settings
+      WHEN NEW.key='readingIndex' AND json_extract(NEW.value,'$.paused')<>''
+      BEGIN SELECT RAISE(ABORT, 'Exceeded allowed rows written'); END`);
+    const { getSetting, setSetting } = store;
+    if (reads === "refused")
+      store.setSetting = (...args) => {
+        try {
+          return setSetting(...args);
+        } catch (error) {
+          store.getSetting = () => {
+            throw Error("Exceeded allowed rows read");
+          };
+          throw error;
+        }
+      };
+    await assert.rejects(
+      reading.step(new Date("2026-10-25T18:00:00Z")),
+      /rows written/,
+    );
+    Object.assign(store, { getSetting, setSetting });
+    store.db.exec("DROP TRIGGER quota; DROP TRIGGER quota_after");
+    const next = Date.parse("2026-10-26T00:01:00Z");
+    assert.equal(reading.status().paused, "daily-budget");
+    assert.equal(reading.next(), next);
+    const resumed = await reading.step(new Date(next));
+    assert.equal(resumed.paused, "");
+    assert.equal(resumed.indexed, 1);
+    assert.equal(reading.search("contrôle").hits.length, 1);
+  });
 test("missing blobs, concurrent batches and index errors leave a resumable checkpoint", async (t) => {
   const { store, access, reading } = setup(t);
   await access.publish([["a.md", "hello"]]);

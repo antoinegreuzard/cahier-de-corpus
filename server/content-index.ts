@@ -16,6 +16,7 @@ import {
   resolveDocumentLink,
 } from "./document-links.ts";
 import { decodeText, isDamaged, type DecodedText } from "./text-encoding.ts";
+import { isDailyCorpusQuota, transferFailure } from "./transfer-failure.ts";
 
 export { INDEX_LIMITS };
 // Entries written before this reading of the texts are checked once.
@@ -82,10 +83,23 @@ export function contentIndex(
     obsolete: [],
     todo: [],
   });
-  const state: Saved =
-    JSON.parse(store.getSetting("readingIndex") || "null") || fresh();
+  let saved = store.getSetting("readingIndex");
+  const state: Saved = JSON.parse(saved || "null") || fresh();
   let busy = false;
-  const save = () => store.setSetting("readingIndex", JSON.stringify(state));
+  // Always the last statement of its transaction.
+  const save = () => {
+    const next = JSON.stringify(state);
+    store.setSetting("readingIndex", next);
+    saved = next;
+  };
+  const lastSaved = () => {
+    try {
+      return store.getSetting("readingIndex");
+    } catch {
+      // A spent quota can refuse this read too.
+      return saved;
+    }
+  };
   const metrics = () =>
     db.metrics?.() || {
       reads: 0,
@@ -435,15 +449,18 @@ export function contentIndex(
           save();
         });
       }
-    } catch {
+    } catch (error) {
       const { day, reads, writes } = state;
       Object.assign(
         state,
         // The saved state omits these fields when they are not set.
         { reading: undefined, check: undefined },
-        JSON.parse(store.getSetting("readingIndex") || "null") || fresh(),
+        JSON.parse(lastSaved() || "null") || fresh(),
       );
-      if (correcting) {
+      if (isDailyCorpusQuota(transferFailure(error)))
+        // The provider's quota also ends with the day: resume after it.
+        Object.assign(state, { day, reads, writes, paused: "daily-budget" });
+      else if (correcting) {
         // A failed check does not stop the index, which is otherwise ready. It
         // still counts in the budget of the day, and a pause of the previous
         // day stays lifted.

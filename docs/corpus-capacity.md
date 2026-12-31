@@ -23,6 +23,12 @@ par objet, tandis que la FAQ mentionne 1 GB par objet en Free. Vérifier la limi
 effectivement appliquée au namespace avant de dimensionner le corpus au-delà de
 1 GB. Les plafonds de 3 et 4 Gio sont ceux de l’application. [Limites Durable Objects](https://developers.cloudflare.com/durable-objects/platform/limits/), [tarifs Durable Objects](https://developers.cloudflare.com/durable-objects/platform/pricing/).
 
+Selon ces tarifs, une fois le quota journalier de lignes lues ou écrites dépassé,
+Cloudflare ne démarre plus les objets du compte avant 0 h UTC. L’API répond alors 503. Un objet qui fonctionne encore quand ses écritures sont refusées continue de
+servir la lecture aux sessions ouvertes. Les publications et l’indexation
+reprennent après le renouvellement. Si Cloudflare a aussi refusé l’alarme, la
+première requête reçue ensuite la programme de nouveau.
+
 ## Estimation de coût R2 Standard
 
 Au 12 décembre 2026, R2 requiert un abonnement distinct et inclut, à l’échelle du
