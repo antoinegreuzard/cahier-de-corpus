@@ -135,6 +135,7 @@ export async function syncCorpusSource({
   signal,
   exportBytes,
   anticipate,
+  received = () => {},
 }: {
   source: CorpusSource;
   corpus: Corpus;
@@ -144,6 +145,7 @@ export async function syncCorpusSource({
   signal: AbortSignal;
   exportBytes: (id: string, transportId: string) => number | undefined;
   anticipate: (runId: string) => void;
+  received?: () => void;
 }) {
   const sourceId = sourceIdentity(source);
   const originals = await source.inventory();
@@ -230,6 +232,7 @@ export async function syncCorpusSource({
           file.bytes,
           () => corpus.received(runId, file.libraryId, file, item.hash),
         );
+        received();
         await rm(item.location);
       }
     }
@@ -285,12 +288,16 @@ export async function createCorpusSync(options: {
       (job.retryAt && Date.parse(job.retryAt) > now.getTime())
     )
       return;
-    const attempts = job.attempts || 0;
+    let attempts = job.attempts || 0;
     save({ state: "running", at: now.toISOString(), attempts });
     running = syncCorpusSource({
       ...options,
       signal: abort.signal,
       exportBytes: originalBytes,
+      // Only consecutive failures exhaust the retries.
+      received: () => {
+        attempts = 0;
+      },
     })
       .then(() => save({ state: "complete", at: new Date().toISOString() }))
       .catch((error: unknown) => {

@@ -99,6 +99,9 @@ export async function initializePortableSchema(db: SqlDatabase) {
     `CREATE TABLE IF NOT EXISTS cahier_search_terms (
       term_hash VARCHAR(64) NOT NULL, content_hash VARCHAR(64) NOT NULL, kind INTEGER NOT NULL,
       PRIMARY KEY (term_hash,content_hash,kind))`,
+    // Contents whose text could not be read without loss.
+    `CREATE TABLE IF NOT EXISTS cahier_search_partial (
+      content_hash VARCHAR(64) NOT NULL, kind INTEGER NOT NULL, PRIMARY KEY (content_hash,kind))`,
     `CREATE TABLE IF NOT EXISTS cahier_links (
       content_hash VARCHAR(64) NOT NULL, kind INTEGER NOT NULL, link_hash VARCHAR(64) NOT NULL,
       href ${text} NOT NULL, PRIMARY KEY (content_hash,kind,link_hash))`,
@@ -124,12 +127,29 @@ export async function initializePortableSchema(db: SqlDatabase) {
     `CREATE TABLE IF NOT EXISTS cahier_corpus_usage (
       id INTEGER PRIMARY KEY, stored BIGINT NOT NULL, reserved BIGINT NOT NULL)`,
   ];
-  for (const statement of schemas)
+  let collation = "";
+  for (const statement of schemas) {
     await db.execute(
       db.dialect === "mariadb"
-        ? `${statement} DEFAULT CHARACTER SET utf8mb4`
+        ? `${statement} DEFAULT CHARACTER SET utf8mb4${collation}`
         : statement,
     );
+    // The default collation of a server changes with its version. A table added
+    // by an update must still compare with those created before.
+    if (
+      db.dialect === "mariadb" &&
+      statement.includes("EXISTS cahier_entries ")
+    ) {
+      const fields = await db.query<{
+        Field: string;
+        Collation: string | null;
+      }>("SHOW FULL COLUMNS FROM cahier_entries");
+      const current = fields.find(
+        ({ Field }) => Field === "content_hash",
+      )?.Collation;
+      if (current?.startsWith("utf8mb4_")) collation = ` COLLATE ${current}`;
+    }
+  }
   await db.execute(
     "CREATE INDEX IF NOT EXISTS cahier_entries_history ON cahier_entries(file_id,version_no)",
   );
@@ -167,6 +187,9 @@ export async function initializePortableSchema(db: SqlDatabase) {
     "collectorActivity",
     "mariaDbUtf8Text",
     "streams",
+    "failedRun",
+    "searchText",
+    "noteText",
   ]) {
     const statement =
       db.dialect === "mariadb"
@@ -197,10 +220,27 @@ export async function setSetting(db: SqlExecutor, name: string, value: string) {
   ]);
 }
 
+/**
+ * MariaDB fixes what a transaction sees at its first read. Taking every lock
+ * before it shows what the previous holders of those locks committed.
+ */
+export async function lockSettings(db: SqlExecutor, ...names: string[]) {
+  for (const name of names)
+    await db.execute("UPDATE cahier_config SET value=value WHERE name=?", [
+      name,
+    ]);
+}
+
 export async function lockedSetting(db: SqlExecutor, name: string) {
-  await db.execute("UPDATE cahier_config SET value=value WHERE name=?", [name]);
+  await lockSettings(db, name);
   return setting(db, name);
 }
+
+/** A pattern match that never takes one character for another. */
+export const exactLike = (db: SqlDatabase, column: string) =>
+  db.dialect === "mariadb"
+    ? `${column} COLLATE utf8mb4_bin LIKE ?`
+    : `${column} LIKE ?`;
 
 export async function insertRows(
   db: SqlExecutor,

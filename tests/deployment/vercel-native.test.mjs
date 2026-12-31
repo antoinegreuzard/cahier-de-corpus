@@ -9,6 +9,7 @@ import { fileURLToPath } from "node:url";
 import { setTimeout as wait } from "node:timers/promises";
 import { vercelBlobStore } from "../../deploy/vercel/blob-store.ts";
 import {
+  corpusWake,
   dailyCorpusTimes,
   startDailyCorpus,
 } from "../../deploy/vercel/corpus-cron.ts";
@@ -164,6 +165,16 @@ test("Vercel Cron authenticates first and schedules distinct Paris reception and
     "2026-10-25T18:30:00.000Z",
     "2026-10-25T19:00:00.000Z",
   ]);
+  // A deadline further than a day belongs to the following workflows.
+  assert.equal(corpusWake(null, summer), null);
+  for (const [hours, kept] of [
+    [-1, true],
+    [23, true],
+    [25, false],
+  ]) {
+    const at = new Date(summer.getTime() + hours * 3_600_000).toISOString();
+    assert.equal(corpusWake(at, summer), kept ? at : null);
+  }
   const expected = "cron-test-secret";
   const requests = [];
   const start = async (at) => requests.push(at);

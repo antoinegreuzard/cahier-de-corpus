@@ -7,6 +7,7 @@ import { setTimeout } from "node:timers/promises";
 import test from "node:test";
 import { createApp } from "../../server/app.ts";
 import { createCorpus } from "../../server/corpus.ts";
+import { CorpusSourceError } from "../../server/corpus-sources/source.ts";
 import { directorySource } from "../../server/corpus-sources/directory.ts";
 import { configuredCorpusSource } from "../../server/corpus-sources/index.ts";
 import { nodeCorpus } from "../../server/node-corpus.ts";
@@ -207,6 +208,50 @@ test("an interrupted transfer resumes verified files and rejects a changing inve
   );
   assert.equal(access.corpus.snapshot(), published);
   assert.equal(access.corpus.pending(), null);
+});
+
+test("provider failures spaced by received files do not exhaust the retries", async (t) => {
+  const { state, db } = await fixture(t);
+  const store = openStore(db);
+  t.after(() => store.close());
+  let downloads = 0;
+  const { sync } = await nodeCorpus(
+    store,
+    {
+      kind: "directory",
+      identity: "fixture",
+      async inventory() {
+        return Array.from({ length: 6 }, (_, index) => ({
+          id: String(index),
+          path: `${index}.txt`,
+          revision: "1",
+          bytes: 1,
+          mime: "text/plain",
+          modifiedAt: null,
+        }));
+      },
+      async open({ id }) {
+        if (++downloads % 2 === 0)
+          throw new CorpusSourceError("CORPUS_SOURCE_RATE_LIMITED");
+        return new Response(id).body;
+      },
+    },
+    state,
+  );
+  t.after(() => sync.stop());
+  sync.queue();
+  let failures = 0;
+  for (let attempt = 0; attempt < 500; attempt++) {
+    const { job } = sync.status();
+    if (["complete", "failed"].includes(job.state)) break;
+    if (job.state === "queued" && job.retryAt) {
+      failures++;
+      sync.tick(new Date(job.retryAt));
+    }
+    await setTimeout(10);
+  }
+  assert.equal(sync.status().job.state, "complete");
+  assert.equal(failures, 5);
 });
 
 test("a generic source cannot silently replace a legacy Work snapshot", async (t) => {

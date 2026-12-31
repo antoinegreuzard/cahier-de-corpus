@@ -12,6 +12,7 @@ const writeLeaseMs = 60 * 60 * 1000;
 const readLeaseMs = 60 * 60 * 1000;
 const deletionLeaseMs = 60 * 1000;
 const demandMs = 10 * 60 * 1000;
+const failedRunMs = 7 * 24 * 60 * 60 * 1000;
 const after = (date: Date, ms: number) =>
   new Date(date.getTime() + ms).toISOString();
 const lock = (tx: SqlExecutor) => lockedSetting(tx, "storageReady");
@@ -22,6 +23,12 @@ type Stored = {
   state: "ready" | "reserved" | "deleting";
 };
 type Demand = { bytes: number; until: string };
+export type FailedRun = {
+  id: string;
+  until: string;
+  /** How far the following run has taken over these copies. */
+  reuse?: { run: string; after: string; complete: boolean };
+};
 export class CorpusStorageRetry extends CorpusError {
   readonly bytes: number;
   readonly retryAt: string;
@@ -38,7 +45,7 @@ const notPinned = `NOT EXISTS (SELECT 1 FROM cahier_corpus_pins pin
 const unused = `NOT EXISTS (
   SELECT 1 FROM cahier_entries used JOIN cahier_runs ur ON ur.id=used.run_id
   WHERE used.storage_key=o.storage_key AND (
-    ur.stage IN ('ready','published') OR (ur.id=? AND ur.stage IN ('queued','staging','sealing'))
+    ur.stage IN ('ready','published') OR ur.id=? OR (ur.id=? AND ur.stage IN ('queued','staging','sealing'))
   )
 ) AND NOT EXISTS (
   SELECT 1 FROM cahier_parts part JOIN cahier_runs tr ON tr.id=part.run_id
@@ -111,6 +118,36 @@ export function portableRetention(
     await setSetting(tx, "storageDirty", "1");
   }
 
+  async function failedRun(tx: SqlExecutor = db) {
+    return JSON.parse(
+      (await setting(tx, "failedRun")) || "null",
+    ) as FailedRun | null;
+  }
+
+  // The next run can reuse what a failed one received, unless space runs out
+  // or no run succeeds in time.
+  async function keepFailed(tx: SqlExecutor, id: string, now: Date) {
+    await lock(tx);
+    const kept = await failedRun(tx);
+    // This run had not taken over all the copies of the previous one.
+    if (kept && (kept.reuse?.run !== id || !kept.reuse.complete)) return;
+    await setSetting(
+      tx,
+      "failedRun",
+      JSON.stringify({
+        id,
+        until: after(now, failedRunMs),
+      } satisfies FailedRun),
+    );
+  }
+
+  async function releaseFailed(tx: SqlExecutor) {
+    if (!(await failedRun(tx))) return;
+    await lock(tx);
+    await setSetting(tx, "failedRun", "");
+    await setSetting(tx, "storageDirty", "1");
+  }
+
   async function usage(tx: SqlExecutor) {
     const [row] = await tx.query<{ stored: number; reserved: number }>(
       "SELECT stored,reserved FROM cahier_corpus_usage WHERE id=1",
@@ -170,14 +207,20 @@ export function portableRetention(
   ) {
     const active = await setting(tx, "active");
     const at = now.toISOString();
-    const garbage = await tx.query<Stored>(
-      `SELECT o.storage_key,o.byte_count,o.state FROM cahier_corpus_objects o
-       WHERE ${notPinned} AND ((o.state IN ('reserved','deleting') AND o.until_at<=?)
-        OR (o.state='ready' AND ${unused}))
-       ORDER BY o.created_at,o.storage_key LIMIT ?`,
-      [at, at, active, active, limit],
-    );
-    if (garbage.length || desired + stored <= fileLimit) return garbage;
+    const garbage = (kept: string) =>
+      tx.query<Stored>(
+        `SELECT o.storage_key,o.byte_count,o.state FROM cahier_corpus_objects o
+         WHERE ${notPinned} AND ((o.state IN ('reserved','deleting') AND o.until_at<=?)
+          OR (o.state='ready' AND ${unused}))
+         ORDER BY o.created_at,o.storage_key LIMIT ?`,
+        [at, at, kept, active, active, limit],
+      );
+    const kept = (await failedRun(tx))?.id || "";
+    const removable = await garbage(kept);
+    if (removable.length || desired + stored <= fileLimit) return removable;
+    // Copies kept for a later run give way before the published history.
+    const abandoned = kept ? await garbage("") : [];
+    if (abandoned.length) return abandoned;
     return tx.query<Stored>(
       `SELECT o.storage_key,o.byte_count,o.state FROM cahier_corpus_objects o
       WHERE o.state='ready' AND ${notPinned} AND ${unprotected}
@@ -197,6 +240,8 @@ export function portableRetention(
     const plan = await db.transaction(async (tx) => {
       await lock(tx);
       const at = now.toISOString();
+      const failed = await failedRun(tx);
+      if (failed && failed.until <= at) await releaseFailed(tx);
       const dirty = Boolean(await setting(tx, "storageDirty"));
       const expired = await tx.query<{ id: string }>(
         "SELECT id FROM cahier_corpus_pins WHERE expires_at<=? ORDER BY expires_at LIMIT ?",
@@ -496,7 +541,14 @@ export function portableRetention(
     const maintenance = (await setting(tx, "storageDirty"))
       ? now.toISOString()
       : null;
-    const due = [row.due, collector, pin?.due || null, maintenance]
+    const failed = await failedRun(tx);
+    const due = [
+      row.due,
+      collector,
+      pin?.due || null,
+      maintenance,
+      failed?.until || null,
+    ]
       .filter((value) => value !== null)
       .sort();
     return due[0] || null;
@@ -554,6 +606,9 @@ export function portableRetention(
   return {
     initialize,
     markDirty,
+    keepFailed,
+    failedRun,
+    releaseFailed,
     pin,
     reserve: (key: string, wanted: number, now: Date, exact = true) =>
       allocate(key, wanted, now, exact ? "exact" : "partial"),

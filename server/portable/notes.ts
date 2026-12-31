@@ -15,7 +15,10 @@ import { validateRecord } from "../archive.ts";
 import { requireCorpus } from "../corpus.ts";
 import type { SqlDatabase, SqlExecutor } from "../portable-db/database.ts";
 import { dueDate, localDate, nextPublication } from "../schedule.ts";
+import { decodeText, withoutNul } from "../text-encoding.ts";
 import type { PortableBlobStore } from "./blobs.ts";
+import { backgroundRepair } from "./repair.ts";
+import { exactLike } from "./schema.ts";
 
 type NoteVersion = Omit<DocumentDetail, "body" | "versions"> & {
   storage_key: string;
@@ -46,6 +49,8 @@ const excerpt = (text: string) =>
     .replace(/[*_`#]/g, "")
     .trim()
     .slice(0, 240);
+const decoded = async (body: ReadableStream<Uint8Array>) =>
+  decodeText(new Uint8Array(await new Response(body).arrayBuffer())).text;
 const stream = (bytes: Uint8Array) =>
   new ReadableStream<Uint8Array>({
     start(controller) {
@@ -148,6 +153,39 @@ export function createPortableNotes(
     );
   }
 
+  // Earlier versions read UTF-16 notes as UTF-8. The two bytes of the mark
+  // became replacement characters. They also kept U+0000.
+  const misread = async (after: string) =>
+    (
+      await db.query<Pick<NoteVersion, "id" | "filename" | "storage_key">>(
+        `SELECT v.id,v.filename,v.storage_key FROM cahier_note_versions v
+         WHERE v.id>? AND (${exactLike(db, "v.excerpt")} OR EXISTS
+           (SELECT 1 FROM cahier_note_search chunk
+            WHERE chunk.revision_id=v.id AND ${contains}>0))
+         ORDER BY v.id LIMIT 8`,
+        [Number(after), "\ufffd\ufffd%", Buffer.from([0])],
+      )
+    ).map((row) => ({ ...row, key: String(row.id) }));
+  const repair = backgroundRepair(db, {
+    name: "noteText",
+    done: "utf-16",
+    needed: async () => (await misread("0")).length > 0,
+    next: misread,
+    prepare: readText,
+    async apply(tx, { key }, text) {
+      if (!text) return;
+      await lock(tx);
+      await tx.execute("UPDATE cahier_note_versions SET excerpt=? WHERE id=?", [
+        excerpt(text),
+        Number(key),
+      ]);
+      // The next search indexes the text again.
+      await tx.execute("DELETE FROM cahier_note_search WHERE revision_id=?", [
+        Number(key),
+      ]);
+    },
+  });
+
   async function lock(transaction: SqlExecutor) {
     await transaction.execute(
       "UPDATE cahier_note_state SET next_revision=next_revision WHERE id=1",
@@ -164,7 +202,7 @@ export function createPortableNotes(
   ) {
     if (!textFile(version.filename)) return "";
     const body = await blobs.open(version.storage_key);
-    return body ? new Response(body).text() : "";
+    return body ? decoded(body) : "";
   }
 
   async function indexText(
@@ -174,7 +212,7 @@ export function createPortableNotes(
     body: string,
     filename: string,
   ) {
-    const text = Buffer.from(fold(`${title} ${body} ${filename}`));
+    const text = Buffer.from(fold(withoutNul(`${title} ${body} ${filename}`)));
     const parts = Array.from(
       { length: Math.ceil(text.length / searchChunkBytes) },
       (_, part) => {
@@ -207,7 +245,7 @@ export function createPortableNotes(
       if ((await db.query(marker, [id])).length) return true;
       const body = await blobs.open(row.storage_key);
       if (!body) return false;
-      const text = await new Response(body).text();
+      const text = await decoded(body);
       await db.transaction(async (tx) => {
         await lock(tx);
         if (!(await tx.query(marker, [id])).length)
@@ -367,7 +405,7 @@ export function createPortableNotes(
               transaction,
               revisionId,
               record.title,
-              record.body.replace(/^\uFEFF/, ""),
+              record.body,
               record.filename,
             );
           retained.add(key);
@@ -400,7 +438,9 @@ export function createPortableNotes(
   } = {}): Promise<DocumentSummary[]> {
     const terms = [
       ...new Set(
-        fold(q.slice(0, searchQueryLimit)).split(/\s+/).filter(Boolean),
+        fold(withoutNul(q.slice(0, searchQueryLimit)))
+          .split(/\s+/)
+          .filter(Boolean),
       ),
     ];
     const indexState = terms.length
@@ -741,6 +781,7 @@ export function createPortableNotes(
 
   return {
     initialize,
+    repair,
     list,
     publishedPaths,
     document,

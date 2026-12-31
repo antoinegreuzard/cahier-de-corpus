@@ -17,6 +17,7 @@ import {
 } from "../shared/branding.ts";
 import { fold } from "../shared/search.ts";
 import { localDate } from "./schedule.ts";
+import { decodeText, withoutNul } from "./text-encoding.ts";
 
 export const CATEGORIES = [
   "travaux",
@@ -31,8 +32,12 @@ export const STATUSES = ["a_verifier", "documente", "indecidable", "hypothese"];
 export const MAX_FILE_SIZE = 10 * 1024 * 1024;
 const hash = (value: string | Uint8Array) =>
   createHash("sha256").update(value).digest("hex");
-const clean = (s: unknown, max = 500) =>
+const cleanAsBefore = (s: unknown, max = 500) =>
   typeof s === "string" ? s.trim().slice(0, max) : "";
+const clean = (s: unknown, max = 500) =>
+  cleanAsBefore(typeof s === "string" ? withoutNul(s) : s, max);
+const isText = (filename: string) =>
+  /\.(md|markdown|txt|csv|json)$/i.test(filename);
 
 export function validateRecord(input: unknown, previousImportOrigin?: string) {
   if (!input || typeof input !== "object" || Array.isArray(input))
@@ -64,14 +69,25 @@ export function validateRecord(input: unknown, previousImportOrigin?: string) {
   else throw new Error("Le contenu du document est requis.");
   if (blob.length > MAX_FILE_SIZE)
     throw new Error("Un document dépasse la limite de 10 Mo.");
-  const filename = clean(record.filename || sourceKey.split("/").at(-1), 200);
-  const text = /\.(md|markdown|txt|csv|json)$/i.test(filename);
-  const body = text ? blob.toString("utf8") : "";
-  const title = clean(
-    record.title ||
-      body.match(/^#\s+(.+)$/m)?.[1] ||
-      filename.replace(/\.[^.]+$/, "").replace(/[_-]/g, " "),
-    200,
+  const describe = (read: typeof clean, decode: () => string) => {
+    const filename = read(record.filename || sourceKey.split("/").at(-1), 200);
+    const body = isText(filename) ? decode() : "";
+    return {
+      filename,
+      body,
+      title: read(
+        record.title ||
+          body.match(/^#\s+(.+)$/m)?.[1] ||
+          filename.replace(/\.[^.]+$/, "").replace(/[_-]/g, " "),
+        200,
+      ),
+      sourceUrl: read(record.sourceUrl, 2000) || null,
+      origin: read(record.origin || "Import manuel", 200),
+    };
+  };
+  const { filename, body, title, sourceUrl, origin } = describe(
+    clean,
+    () => decodeText(blob).text,
   );
   const category = record.category || "sources";
   const status = record.status || "a_verifier";
@@ -92,7 +108,6 @@ export function validateRecord(input: unknown, previousImportOrigin?: string) {
       new Date(sourceDate).toISOString().slice(0, 10) !== sourceDate)
   )
     throw new Error("Date de source invalide.");
-  const sourceUrl = clean(record.sourceUrl, 2000) || null;
   if (sourceUrl) {
     let url;
     try {
@@ -107,7 +122,6 @@ export function validateRecord(input: unknown, previousImportOrigin?: string) {
     )
       throw new Error("URL de source invalide.");
   }
-  const origin = clean(record.origin || "Import manuel", 200);
   const sourceRevision = clean(record.sourceRevision, 200) || null;
   const metadata = {
     title,
@@ -118,12 +132,9 @@ export function validateRecord(input: unknown, previousImportOrigin?: string) {
     origin,
     filename,
   };
-  const fingerprint = (label: string) =>
-    createHash("sha256")
-      .update(JSON.stringify({ ...metadata, origin: label }))
-      .update(blob)
-      .digest("hex");
-  const recordHash = fingerprint(origin);
+  const fingerprint = (described: string) =>
+    createHash("sha256").update(described).update(blob).digest("hex");
+  const recordHash = fingerprint(JSON.stringify(metadata));
   const importOrigins = [
     ...new Set(
       [
@@ -136,13 +147,22 @@ export function validateRecord(input: unknown, previousImportOrigin?: string) {
   let equivalents: string[] | undefined;
   // The actual provenance remains part of the stored fingerprint. A configured
   // historical label is equivalent only for file import deduplication.
-  const hashesForComparison = () =>
-    (equivalents ??= [
-      recordHash,
-      ...(importOrigins.includes(origin)
-        ? importOrigins.filter((label) => label !== origin).map(fingerprint)
-        : []),
-    ]);
+  const hashesForComparison = () => {
+    if (equivalents) return equivalents;
+    // Earlier versions kept U+0000 and read UTF-16 as UTF-8.
+    const { body: _, ...before } = describe(cleanAsBefore, () =>
+      blob.toString("utf8"),
+    );
+    const descriptions = [metadata, { ...metadata, ...before }].flatMap(
+      (described) =>
+        (importOrigins.includes(described.origin)
+          ? [described.origin, ...importOrigins]
+          : [described.origin]
+        ).map((label) => JSON.stringify({ ...described, origin: label })),
+    );
+    equivalents = [...new Set(descriptions)].map(fingerprint);
+    return equivalents;
+  };
   return {
     sourceKey,
     sourceRevision,
@@ -205,8 +225,6 @@ export function createStore(db: Database, previousImportOrigin?: string) {
       .get(revision.id);
     return Buffer.from(legacy?.blob || []);
   }
-  const isText = (filename: string) =>
-    /\.(md|markdown|txt|csv|json)$/i.test(filename);
   const store = {
     db,
     close() {
@@ -339,12 +357,12 @@ export function createStore(db: Database, previousImportOrigin?: string) {
         ORDER BY coalesce(r.source_date,r.imported_at) DESC, r.id DESC`,
         )
         .all();
-      const search = fold(q).split(/\s+/).filter(Boolean);
+      const search = fold(withoutNul(q)).split(/\s+/).filter(Boolean);
       const found = [];
       for (const { legacy_bytes: _legacyBytes, ...r } of rows) {
         if (category && r.category !== category) continue;
         const data = payload({ id: r.revision_id });
-        const body = isText(r.filename) ? data.toString("utf8") : "";
+        const body = isText(r.filename) ? decodeText(data).text : "";
         if (search.length) {
           const searched = fold(`${r.title} ${body} ${r.filename}`);
           if (!search.every((term) => searched.includes(term))) continue;
@@ -385,7 +403,7 @@ export function createStore(db: Database, previousImportOrigin?: string) {
       return {
         ...record,
         origin: displayOrigin(record.origin),
-        body: isText(record.filename) ? blob.toString("utf8") : "",
+        body: isText(record.filename) ? decodeText(blob).text : "",
         bytes: blob.length,
         versions: db
           .prepare<Version>(

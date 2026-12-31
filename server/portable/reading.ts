@@ -31,16 +31,16 @@ import {
 import { DOCUMENT_LINK_LIMIT, resolveDocumentLink } from "../document-links.ts";
 import { docxPreview, textPreview } from "../file-preview.ts";
 import type { SqlDatabase } from "../portable-db/database.ts";
+import { decodeText } from "../text-encoding.ts";
+import { portableFile, type portableCorpus } from "./corpus.ts";
+import { setting, type PortableEntry, type PortableRun } from "./schema.ts";
 import {
   indexablePath,
-  portableFile,
   portableIndexKind,
   PORTABLE_INDEX_EXTENSIONS,
   PORTABLE_INDEX_LIMIT,
   terms,
-  type portableCorpus,
-} from "./corpus.ts";
-import { setting, type PortableEntry, type PortableRun } from "./schema.ts";
+} from "./search-index.ts";
 
 const integer = (
   query: URLSearchParams,
@@ -67,6 +67,8 @@ const indexKind =
   "CASE WHEN LOWER(e.path) LIKE '%.html' OR LOWER(e.path) LIKE '%.htm' THEN 1 ELSE 0 END";
 const searchBodies = `LEFT JOIN cahier_search_bodies s ON s.content_hash=e.content_hash AND s.kind=${indexKind}
   LEFT JOIN cahier_search legacy ON legacy.content_hash=e.content_hash AND s.kind IS NULL`;
+const damaged = `EXISTS (SELECT 1 FROM cahier_search_partial p
+  WHERE p.content_hash=e.content_hash AND p.kind=${indexKind})`;
 const searchHitLimit = 2000;
 const snippetBatchSize = 32;
 
@@ -162,11 +164,11 @@ export function portableReading(
             `SELECT COUNT(*) total,
         COUNT(DISTINCT CASE WHEN kind=0 THEN indexed_hash END) +
         COUNT(DISTINCT CASE WHEN kind=1 THEN indexed_hash END) indexed_count,
-        COUNT(DISTINCT CASE WHEN kind=0 AND byte_count>? THEN indexed_hash END) +
-        COUNT(DISTINCT CASE WHEN kind=1 AND byte_count>? THEN indexed_hash END) partial_count,
+        COUNT(DISTINCT CASE WHEN kind=0 AND (byte_count>? OR damaged=1) THEN indexed_hash END) +
+        COUNT(DISTINCT CASE WHEN kind=1 AND (byte_count>? OR damaged=1) THEN indexed_hash END) partial_count,
         COALESCE(SUM(byte_count),0) bytes
       FROM (
-        SELECT e.byte_count,${indexKind} kind,
+        SELECT e.byte_count,${indexKind} kind,CASE WHEN ${damaged} THEN 1 ELSE 0 END damaged,
           CASE WHEN ${indexableFilter} THEN COALESCE(s.content_hash,legacy.content_hash) END indexed_hash
         FROM cahier_entries e ${searchBodies} WHERE e.run_id=?
       ) indexed_entries`,
@@ -539,10 +541,10 @@ export function portableReading(
         return preview === "docx"
           ? docxPreview(data)
           : textPreview(data, !member && file.bytes > limit);
-      if (mode === "text") return { body: data.toString("utf8") };
+      if (mode === "text") return { body: decodeText(data).text };
       const entries = member ? [] : await corpus.rows(run.id);
       const files = new Map(entries.map((entry) => [entry.path, entry]));
-      const body = data.toString("utf8");
+      const body = decodeText(data).text;
       const render = (resource?: Parameters<typeof renderCorpusHtml>[4]) =>
         renderCorpusHtml(
           body,
@@ -655,12 +657,16 @@ export function portableReading(
     const { run, path, file } = await fileContext(query);
     const pathHash = sha(path);
     const kind = portableIndexKind(path);
-    const [indexed, references, backlinks, partialSources, index] =
+    const [indexed, damage, references, backlinks, partialSources, index] =
       await Promise.all([
         db.query(
           `SELECT 1 FROM cahier_search_bodies WHERE content_hash=? AND kind=?
            UNION ALL SELECT 1 FROM cahier_search WHERE content_hash=? LIMIT 1`,
           [file.sha256, kind, file.sha256],
+        ),
+        db.query(
+          "SELECT 1 FROM cahier_search_partial WHERE content_hash=? AND kind=?",
+          [file.sha256, kind],
         ),
         db.query<{ href: string }>(
           "SELECT href FROM cahier_links WHERE content_hash=? AND kind=? ORDER BY link_hash",
@@ -675,7 +681,7 @@ export function portableReading(
         db.query(
           `SELECT 1 FROM cahier_entries e ${searchBodies}
          WHERE e.run_id=? AND e.path_hash<>? AND (${indexableFilter}) AND (
-           (e.byte_count>? AND COALESCE(s.content_hash,legacy.content_hash) IS NOT NULL) OR EXISTS (
+           (e.byte_count>? AND COALESCE(s.content_hash,legacy.content_hash) IS NOT NULL) OR ${damaged} OR EXISTS (
              SELECT 1 FROM cahier_links l WHERE l.content_hash=e.content_hash AND l.kind=${indexKind}
              LIMIT 1 OFFSET ?
            )
@@ -777,6 +783,7 @@ export function portableReading(
     const analyzed = indexed.length > 0 && indexablePath(path);
     const textLimited = analyzed && file.bytes > PORTABLE_INDEX_LIMIT;
     const linkLimited = analyzed && references.length >= DOCUMENT_LINK_LIMIT;
+    const misread = analyzed && damage.length > 0;
     const coverage: NonNullable<Relations["coverage"]> = {
       outgoing: [],
       incoming: [],
@@ -788,6 +795,7 @@ export function portableReading(
       );
     if (textLimited) coverage.outgoing.push("text-limit");
     if (linkLimited) coverage.outgoing.push("link-limit");
+    if (misread) coverage.outgoing.push("text-encoding");
     if (partialSources.length) coverage.incoming.push("corpus-partial");
     if (incoming.length > 100) coverage.incoming.push("mentions-limit");
     if (backlinks.length > 5000) coverage.incoming.push("scan-limit");
@@ -798,7 +806,7 @@ export function portableReading(
         .slice(0, 100)
         .map((path) => ({ path, href: corpusUrl(path, run.id) })),
       analyzed,
-      partial: textLimited || linkLimited,
+      partial: textLimited || linkLimited || misread,
       incomingPartial: coverage.incoming.length > 0,
       index: coverage.index,
       coverage,

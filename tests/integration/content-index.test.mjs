@@ -781,3 +781,262 @@ test("references do not describe later additions as removals and preserve explic
   assert.equal(links[1].member, "piece.md");
   assert.equal(reading.relations("audit.md", second).incoming.length, 0);
 });
+
+const utf16 = (text) => Buffer.from(`\ufeff${text}`, "utf16le");
+test("UTF-16 texts are found and a damaged text never passes for complete", async (t) => {
+  const { access, reading } = setup(t);
+  await access.publish([
+    ["petit.txt", utf16("Comparaison singulière")],
+    ["page.html", utf16('<a href="petit.txt">suite</a>')],
+    ["nul.txt", "Avant\0Après [suite](petit.txt)"],
+    ["latin.txt", Buffer.from("Relevé côtier", "latin1")],
+    ["saut.txt", "Première page\fDeuxième page"],
+  ]);
+  reading.configure(true);
+  await reading.step();
+  const paths = (q) => reading.search(q).hits.map(({ path }) => path);
+  assert.deepEqual(paths("singuliere"), ["petit.txt"]);
+  assert.deepEqual(paths("deuxieme"), ["saut.txt"]);
+  assert.equal(reading.status().complete, true);
+  assert.equal(reading.status().partial, 2);
+  assert.equal(reading.search("AvantAprès").hits[0].partial, true);
+  assert.equal(reading.search("singuliere").hits[0].partial, false);
+  for (const path of ["nul.txt", "latin.txt"])
+    assert.deepEqual(reading.relations(path).coverage.outgoing, [
+      "text-encoding",
+    ]);
+  assert.deepEqual(
+    reading
+      .relations("petit.txt")
+      .incoming.map(({ path }) => path)
+      .sort(),
+    ["nul.txt", "page.html"],
+  );
+});
+// The checkpoint an earlier version left.
+function outdate(store, changes = {}) {
+  const saved = JSON.parse(store.getSetting("readingIndex"));
+  delete saved.reading;
+  store.setSetting("readingIndex", JSON.stringify({ ...saved, ...changes }));
+}
+// The rows of an earlier version, which read every text as UTF-8.
+function misread({ store, access }, files) {
+  for (const [path, body] of files) {
+    const { id } = store.db
+      .prepare("SELECT id FROM reading_content WHERE sha=?")
+      .get(access.corpus.find(path).sha256);
+    store.db
+      .prepare("UPDATE reading_content SET links='[]',partial=0 WHERE id=?")
+      .run(id);
+    store.db
+      .prepare("UPDATE reading_fts SET body=? WHERE rowid=?")
+      .run(Buffer.from(body).toString("utf8"), id);
+  }
+  store.db
+    .prepare(
+      "UPDATE settings SET value=json_set(value,'$.partial',(SELECT count(*) FROM reading_content WHERE partial>0)) WHERE key='readingIndex'",
+    )
+    .run();
+  outdate(store);
+}
+async function prepared(t, files) {
+  const context = setup(t);
+  await context.access.publish(files);
+  context.reading.configure(true);
+  while (!context.reading.status().complete) await context.reading.step();
+  return context;
+}
+// Runs the steps an instance would schedule, before the given end if any.
+async function settle(
+  reading,
+  now = new Date("2030-07-01T10:00:00Z"),
+  end = Infinity,
+) {
+  const { now: actual } = Date;
+  let time = now.getTime();
+  Date.now = () => time;
+  try {
+    for (let steps = 0; steps < 200; steps++) {
+      const due = reading.next();
+      if (due === null || due >= end) return;
+      time = due;
+      await reading.step(new Date(time));
+    }
+  } finally {
+    Date.now = actual;
+  }
+  assert.fail("The index did not settle.");
+}
+test("contents an earlier version misread are indexed again once", async (t) => {
+  const files = [
+    ...Array.from({ length: 70 }, (_, i) => [
+      `ancien${i}.txt`,
+      utf16(`Comparaison numéro ${i}`),
+    ]),
+    ["page.html", utf16('<a href="ancien0.txt">suite</a>')],
+    ["latin.html", Buffer.from("<p>Relevé côtier</p>", "latin1")],
+    ["nul.txt", "Avant\0Après"],
+    ["marque.txt", Buffer.from("Mesure boréale", "utf16le")],
+    ["octet.html", "x"],
+    ["vide.html", ""],
+    ["simple.html", "<p>Sans lien</p>"],
+    ["simple.txt", "Texte ordinaire"],
+  ];
+  const context = await prepared(t, files);
+  const { store, access, reading } = context;
+  const before = reading.status();
+  assert.equal(before.partial, 3);
+  misread(context, files.slice(0, 74));
+
+  const upgraded = contentIndex(store, access);
+  assert.equal(upgraded.status().partial, 0);
+  assert.equal(upgraded.search("comparaison").hits.length, 0);
+  const get = t.mock.method(access.blobs, "get");
+  await upgraded.step();
+  // A restart in the middle keeps the progress.
+  const resumed = contentIndex(store, access);
+  await settle(resumed);
+  assert.equal(get.mock.callCount(), 76);
+  assert.equal(resumed.search("comparaison").hits.length, 70);
+  assert.equal(resumed.search("AvantAprès").hits[0].partial, true);
+  assert.equal(resumed.search("ordinaire").hits.length, 1);
+  assert.deepEqual(
+    resumed.relations("ancien0.txt").incoming.map(({ path }) => path),
+    ["page.html"],
+  );
+  assert.deepEqual(resumed.relations("latin.html").coverage.outgoing, [
+    "text-encoding",
+  ]);
+  const { indexed, partial, bytes, total, cursor } = resumed.status();
+  assert.deepEqual(
+    { indexed, partial, bytes, total, cursor },
+    {
+      indexed: before.indexed,
+      partial: before.partial,
+      bytes: before.bytes,
+      total: 78,
+      cursor: 78,
+    },
+  );
+  assert.equal(resumed.next(), null);
+});
+test("the check of an earlier index survives a long failure of the originals", async (t) => {
+  const files = [
+    ["absent.txt", Buffer.from("Relevé absent", "latin1")],
+    ["illisible.txt", utf16("Comparaison singulière")],
+    ["page.html", utf16('<a href="simple.txt">suite</a>')],
+    ["saine.html", '<a href="simple.txt">suite</a>'],
+    ["simple.txt", "Texte ordinaire"],
+  ];
+  const context = await prepared(t, files);
+  const { store, access } = context;
+  misread(context, files.slice(0, 3));
+  const absent = `sha256/${access.corpus.find("absent.txt").sha256}`;
+  const checked = new Set(
+    files
+      .slice(1, 4)
+      .map(([path]) => `sha256/${access.corpus.find(path).sha256}`),
+  );
+  const start = new Date("2030-07-01T10:00:00Z");
+  const restored = new Date("2030-07-08T10:00:00Z");
+  const { get } = access.blobs;
+  let attempts = 0;
+  access.blobs.get = (name, ...rest) => {
+    if (name === absent) return null;
+    if (checked.has(name) && Date.now() < restored) {
+      attempts++;
+      throw new Error("Blob provider failure");
+    }
+    return get(name, ...rest);
+  };
+  t.mock.method(console, "error", () => {});
+  // New documents come first and do not wait for the unreadable ones.
+  await access.publish([...files, ["nouveau.txt", "Texte nouveau"]]);
+  const upgraded = contentIndex(store, access);
+  await upgraded.step(start);
+  assert.equal(upgraded.search("nouveau").hits.length, 1);
+  await settle(upgraded, start, restored);
+  // Soon at first, then once a day.
+  assert.equal(attempts, 3 * 14);
+  assert.equal(upgraded.status().complete, true);
+  assert.equal(upgraded.status().paused, "");
+  // Only what is known to be misread counts as incomplete.
+  assert.equal(upgraded.status().partial, 2);
+  assert.equal(upgraded.search("absent").hits[0].partial, true);
+  assert.deepEqual(upgraded.relations("saine.html").coverage.outgoing, []);
+
+  await settle(upgraded, restored);
+  assert.equal(upgraded.status().partial, 1);
+  assert.equal(upgraded.search("singuliere").hits[0].partial, false);
+  assert.deepEqual(
+    upgraded
+      .relations("simple.txt")
+      .incoming.map(({ path }) => path)
+      .sort(),
+    ["page.html", "saine.html"],
+  );
+});
+for (const paused of ["storage-budget", "original-unavailable", "index-error"])
+  test(`an index stopped by ${paused} is corrected and resumes with a publication`, async (t) => {
+    const files = Array.from({ length: 70 }, (_, i) => [
+      `texte${i}.txt`,
+      utf16(`Comparaison ${i}`),
+    ]);
+    const context = await prepared(t, files);
+    const { store, access } = context;
+    misread(context, files);
+    outdate(store, { paused });
+    const upgraded = contentIndex(store, access);
+    await settle(upgraded);
+    assert.equal(upgraded.status().paused, paused);
+    assert.equal(upgraded.search("comparaison").hits.length, 70);
+    await access.publish([...files, ["nouveau.txt", "Texte nouveau"]]);
+    // One wake-up, as after a publication.
+    await upgraded.step();
+    assert.equal(upgraded.search("nouveau").hits.length, 1);
+    assert.equal(upgraded.next(), null);
+  });
+test("a failed check of an earlier index keeps its saved progress", async (t) => {
+  const files = [["ancien.txt", utf16("Comparaison singulière")]];
+  const context = await prepared(t, files);
+  const { store, access } = context;
+  misread(context, files);
+  const upgraded = contentIndex(store, access);
+  const { transaction } = store.db;
+  store.db.transaction = (run) =>
+    transaction(() => {
+      run();
+      throw new Error("Temporary database failure");
+    });
+  await upgraded.step();
+  store.db.transaction = transaction;
+  assert.equal(upgraded.search("singuliere").hits.length, 0);
+  await settle(upgraded);
+  assert.equal(upgraded.search("singuliere").hits.length, 1);
+  // The index was ready before the failure and still follows publications.
+  assert.equal(upgraded.status().paused, "");
+  await access.publish([...files, ["nouveau.txt", "Texte nouveau"]]);
+  await settle(upgraded);
+  assert.equal(upgraded.search("nouveau").hits.length, 1);
+});
+
+test("a check that keeps failing after a daily pause waits between attempts", async (t) => {
+  const files = [["ancien.txt", utf16("Comparaison singulière")]];
+  const context = await prepared(t, files);
+  const { store, access } = context;
+  misread(context, files);
+  outdate(store, { paused: "daily-budget", day: "2030-06-30" });
+  store.db
+    .prepare(
+      "CREATE TRIGGER refus BEFORE UPDATE ON reading_content BEGIN SELECT RAISE(ABORT,'full'); END",
+    )
+    .run();
+  const upgraded = contentIndex(store, access);
+  const now = new Date("2030-07-01T10:00:00Z");
+  t.mock.method(Date, "now", () => now.getTime());
+  // The pause of the previous day is over.
+  assert.ok(upgraded.next() < now.getTime());
+  await upgraded.step(now);
+  assert.equal(upgraded.next(), now.getTime() + 60_000);
+  assert.equal(upgraded.status().day, "2030-07-01");
+});
